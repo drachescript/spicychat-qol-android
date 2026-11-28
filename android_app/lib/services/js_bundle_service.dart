@@ -5,6 +5,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'android_private_storage.dart';
 import 'qol_update_service.dart';
 
 class JsBundleService extends ChangeNotifier {
@@ -210,7 +211,8 @@ class JsBundleService extends ChangeNotifier {
     }
     // DS_ANDROID_033_PRIVATE_ENGINE_V1: only the exact reviewed exporter is
     // adapted; unknown/future source keeps the original native fallback.
-    if (relative == 'content/chat-export.js' && _extensionVersion == '0.3.3') {
+    if (relative == 'content/chat-export.js' &&
+        AndroidPrivateStorage.supportsVersion(_extensionVersion)) {
       final normalized = source.replaceAll('\r\n', '\n');
       final bytes = utf8.encode(normalized);
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
@@ -230,10 +232,28 @@ class JsBundleService extends ChangeNotifier {
       return '// Creator Tools (SCT) is unavailable on Android.';
     }
     if (file.endsWith('/feature-panels/creator-tools-integration.js')) {
-      // DS_ANDROID_QOL_032_LARGE_PROTOCOL_V1: the new panel requests Inspector
-      // status immediately on construction. Do not request it on Android.
-      final localOnly = source.replaceFirst("void request('DS_SCT_INSPECTOR_STATUS');", '');
-      return '$localOnly\n;(() => { const card = document.getElementById("creatorToolsIntegrationCard"); if (card) { card.hidden = true; card.style.setProperty("display", "none", "important"); card.querySelectorAll("a").forEach(a => a.remove()); } })();';
+      // DS_ANDROID_034_SCT_GUARD: no connection UI, requests, or credentials.
+      // Preserve the two shared preference readers without executing the panel.
+      return r'''(() => {
+        const host = document.getElementById('ds-feature-panel-creator-tools-integration');
+        if (!host) return;
+        const card = document.createElement('section');
+        card.className = 'card';
+        card.id = 'creatorToolsIntegrationCard';
+        card.hidden = true;
+        card.style.setProperty('display', 'none', 'important');
+        const readers = window.__DSQ_FEATURE_SETTINGS_READERS__ ||= Object.create(null);
+        const loaders = window.__DSQ_FEATURE_SETTINGS_LOADERS__ ||= Object.create(null);
+        for (const key of ['creatorToolsIntegrationEnabled', 'creatorToolsDiagnostics']) {
+          const el = document.createElement('input');
+          el.type = 'checkbox';
+          el.id = key;
+          card.append(el);
+          readers[key] = () => checked(key);
+          loaders[key] = settings => setChecked(key, !!settings[key]);
+        }
+        host.replaceWith(card);
+      })();''';
     }
 
     // DS_ANDROID_V289_EXACT_COUNTS_NATIVE_BRIDGE: the existing MAIN-world

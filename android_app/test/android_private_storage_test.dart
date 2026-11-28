@@ -20,8 +20,22 @@ void main() {
       expect(AndroidPrivateStorage.matchesChat(Uri.parse(url), message), isFalse);
     }
   });
+  test('only reviewed releases share the private storage contract', () {
+    expect(AndroidPrivateStorage.supportsVersion('0.3.3'), isTrue);
+    expect(AndroidPrivateStorage.supportsVersion('0.3.4'), isTrue);
+    for (final version in ['0.3.2', '0.3.5', '0.3.40', 'v0.3.4', '']) {
+      expect(AndroidPrivateStorage.supportsVersion(version), isFalse);
+    }
+  });
+  test('0.3.4 proceeds to the same scope validation as 0.3.3', () async {
+    final invalid = await AndroidPrivateStorage.request(
+      {'type': 'DS_CHAT_EXPORT_CHECKPOINT'},
+      url: 'https://spicychat.ai/chat/invalid', version: '0.3.4',
+    );
+    expect(invalid, contains('Invalid private storage scope'));
+  });
   test('unknown QoL versions and invalid settings action fail before native request', () async {
-    final incompatible = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: 'https://spicychat.ai', version: '0.3.4');
+    final incompatible = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: 'https://spicychat.ai', version: '0.3.5');
     expect(incompatible, contains('requires reviewed QoL'));
     final invalid = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: '', version: '0.3.3', settings: true);
     expect(invalid, contains('Invalid Settings operation'));

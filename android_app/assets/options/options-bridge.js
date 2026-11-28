@@ -236,7 +236,7 @@
   function sendAndroidMainTabMessage(message) {
     // DS_ANDROID_QOL_032_LARGE_PROTOCOL_V1: decode the serialized native
     // response only once in the destination WebView, not on the Flutter UI.
-    if (String(message?.type || "").startsWith("DS_SCT_INSPECTOR_")) {
+    if (String(message?.type || "").startsWith("DS_SCT_")) {
       return Promise.resolve({ ok: false, status: "unsupported-on-android" });
     }
     return call(

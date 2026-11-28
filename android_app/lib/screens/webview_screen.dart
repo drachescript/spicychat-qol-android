@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/settings_service.dart';
 import '../services/android_private_storage.dart';
+import '../services/android_options_changes.dart';
 import '../services/android_lorebook_jobs.dart';
 import '../services/js_bundle_service.dart';
 import '../services/qol_update_service.dart';
@@ -2933,19 +2934,22 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
 
   Future<void> _openOptionsPageLocked() async {
     String? requestedSpicyChatUrl;
+    final changes = AndroidOptionsChanges();
 
     try {
-      requestedSpicyChatUrl = await Navigator.of(context).push<String>(
-        MaterialPageRoute<String>(
-          builder: (_) => OptionsScreen(
-            onSettingsChanged: _pushSettingsToWebView,
-            extensionVersion: widget.bundleService.extensionVersion,
-            bundleService: widget.bundleService,
-            onQueryMainTab: _queryAndroidMainTab,
-            onSendMainTabMessage: _sendAndroidMainTabMessage,
-          ),
+      final route = MaterialPageRoute<String>(
+        builder: (_) => OptionsScreen(
+          storageChanges: changes,
+          extensionVersion: widget.bundleService.extensionVersion,
+          bundleService: widget.bundleService,
+          onQueryMainTab: _queryAndroidMainTab,
+          onSendMainTabMessage: _sendAndroidMainTabMessage,
         ),
       );
+      requestedSpicyChatUrl = await Navigator.of(context).push<String>(route);
+      // A popped route can still receive callbacks until its exit transition
+      // ends. Allow those writes to finish before closing the mutation lane.
+      await route.completed;
     } catch (e, stackTrace) {
       unawaited(
         _appLog.log(
@@ -2957,22 +2961,26 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         ),
       );
     } finally {
-      _optionsPageOpen = false;
-      _AndroidOptionsRouteGate.release();
-      if (mounted) {
-        try {
+      try {
+        // DS_ANDROID_034_OPTIONS_REFRESH: refresh once, after writes settle.
+        // Read-only Settings visits do not load the main WebView state again.
+        final changed = await changes.finish();
+        if (mounted && changed && !_rendererExitBlocksCurrentWebView) {
           await _pushSettingsToWebView();
-        } catch (e, stackTrace) {
-          unawaited(
-            _appLog.log(
-              'AndroidOptions',
-              'Could not refresh settings after Android Options closed',
-              level: 'WARN',
-              error: e,
-              stackTrace: stackTrace,
-            ),
-          );
         }
+      } catch (e, stackTrace) {
+        unawaited(
+          _appLog.log(
+            'AndroidOptions',
+            'Could not refresh settings after Android Options closed',
+            level: 'WARN',
+            error: e,
+            stackTrace: stackTrace,
+          ),
+        );
+      } finally {
+        _optionsPageOpen = false;
+        _AndroidOptionsRouteGate.release();
       }
     }
 
@@ -3312,7 +3320,7 @@ $source
           final type = message is Map ? (message['type'] ?? '').toString() : '';
           // DS_ANDROID_033_PRIVATE_ENGINE_V1: document-bound quota and chat capture.
           if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM'}.contains(type)) {
-            if (widget.bundleService.extensionVersion != AndroidPrivateStorage.supportedVersion) {
+            if (!AndroidPrivateStorage.supportsVersion(widget.bundleService.extensionVersion)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
             final key = _webViewKey;
@@ -3340,7 +3348,7 @@ $source
             return response;
           }
           // DS_ANDROID_QOL_032_LARGE_PROTOCOL_V1: no monolithic fallback.
-          if (type.startsWith('DS_SCT_INSPECTOR_')) {
+          if (type.startsWith('DS_SCT_')) {
             return jsonEncode({'ok': false, 'status': 'unsupported-on-android'});
           }
           if (message is Map) {

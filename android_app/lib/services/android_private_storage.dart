@@ -10,7 +10,10 @@ import 'package:path_provider/path_provider.dart';
 // DS_ANDROID_033_PRIVATE_ENGINE_V1: same transactional QoL logic, separate
 // local WebView origin. Never forward arbitrary runtime messages to it.
 class AndroidPrivateStorage {
-  static const supportedVersion = '0.3.3';
+  // DS_ANDROID_034_REVIEWED_VERSIONS: the 0.3.4 quota/storage/export sources
+  // are byte-identical to 0.3.3. Keep one engine and the same database origin.
+  static const supportedVersions = <String>{'0.3.3', '0.3.4'};
+  static bool supportsVersion(String version) => supportedVersions.contains(version);
   static const channel = MethodChannel('uk.drache.spicychatqol/app_info');
   static final instance = AndroidPrivateStorage._();
   AndroidPrivateStorage._();
@@ -29,8 +32,8 @@ class AndroidPrivateStorage {
   }
 
   static Future<String> request(Map<dynamic, dynamic> message, {required String url, required String version, bool settings = false}) async {
-    if (version != supportedVersion) {
-      return jsonEncode({'ok': false, 'error': 'Private storage contract requires reviewed QoL $supportedVersion'});
+    if (!supportsVersion(version)) {
+      return jsonEncode({'ok': false, 'error': 'Private storage contract requires reviewed QoL 0.3.3 or 0.3.4'});
     }
     final type = message['type'];
     if (settings) {

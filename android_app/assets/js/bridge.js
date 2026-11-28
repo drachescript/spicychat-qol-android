@@ -252,6 +252,12 @@
     },
 
     sendMessage(message, callback) {
+      // DS_ANDROID_034_SCT_GUARD: block desktop-only SCT at the JS boundary.
+      if (String(message?.type || "").startsWith("DS_SCT_")) {
+        const response = { ok: false, status: "unsupported-on-android" };
+        if (typeof callback === "function") queueMicrotask(() => callback(response));
+        return Promise.resolve(response);
+      }
       // Full Favorites recovery uses the desktop background Typesense worker.
       // Do not silently pretend a missing result means the bot was deleted.
       if (message?.type === "DS_FAVORITES_RECOVERY_SEARCH") {

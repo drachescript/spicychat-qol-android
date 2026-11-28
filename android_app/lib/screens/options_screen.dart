@@ -13,6 +13,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/settings_service.dart';
 import '../services/android_private_storage.dart';
+import '../services/android_options_changes.dart';
 import '../services/app_log_service.dart';
 import '../services/js_bundle_service.dart';
 
@@ -21,7 +22,7 @@ import '../services/js_bundle_service.dart';
 /// This intentionally uses the same HTML/CSS/JS as the desktop extension so
 /// newly added QOL settings do not need to be recreated as Flutter widgets.
 class OptionsScreen extends StatefulWidget {
-  final Future<void> Function() onSettingsChanged;
+  final AndroidOptionsChanges storageChanges;
   final String extensionVersion;
   final JsBundleService bundleService;
   final Future<Map<String, dynamic>?> Function() onQueryMainTab;
@@ -29,7 +30,7 @@ class OptionsScreen extends StatefulWidget {
 
   const OptionsScreen({
     super.key,
-    required this.onSettingsChanged,
+    required this.storageChanges,
     required this.extensionVersion,
     required this.bundleService,
     required this.onQueryMainTab,
@@ -43,17 +44,9 @@ class OptionsScreen extends StatefulWidget {
 class _OptionsScreenState extends State<OptionsScreen> {
   bool _isLoading = true;
   double _progress = 0;
-  bool _storageChanged = false;
+  // DS_ANDROID_034_OPTIONS_REFRESH: owned by the route.
   bool _nativeSaveBusy = false;
   DateTime? _lastNativeStorageSample;
-
-  @override
-  void dispose() {
-    if (_storageChanged) {
-      widget.onSettingsChanged();
-    }
-    super.dispose();
-  }
 
   String _safeNativeFilename(dynamic value, {required String fallback}) {
     var filename = (value ?? '').toString().trim();
@@ -310,10 +303,9 @@ class _OptionsScreenState extends State<OptionsScreen> {
           final decoded = jsonDecode(args.first.toString());
           if (decoded is! Map) return null;
 
-          await settingsService.storageSet(
+          await widget.storageChanges.track(() => settingsService.storageSet(
             Map<String, dynamic>.from(decoded),
-          );
-          _storageChanged = true;
+          ));
         } catch (e) {
           debugPrint('[Options] storageSet error: $e');
         }
@@ -329,8 +321,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           final keys = rawKeys == null || rawKeys.isEmpty
               ? const <dynamic>[]
               : jsonDecode(rawKeys);
-          await settingsService.storageRemove(keys);
-          _storageChanged = true;
+          await widget.storageChanges.track(() => settingsService.storageRemove(keys));
         } catch (e) {
           debugPrint('[Options] storageRemove error: $e');
         }
@@ -358,8 +349,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       handlerName: 'optionsStorageClear',
       callback: (args) async {
         try {
-          await settingsService.storageClear();
-          _storageChanged = true;
+          await widget.storageChanges.track(settingsService.storageClear);
         } catch (e) {
           debugPrint('[Options] storageClear error: $e');
         }
@@ -419,33 +409,27 @@ class _OptionsScreenState extends State<OptionsScreen> {
               return jsonDecode(await AndroidPrivateStorage.request(decoded,
                   url: '', version: widget.extensionVersion, settings: true));
             }
-            if (type.startsWith('DS_SCT_INSPECTOR_')) {
+            if (type.startsWith('DS_SCT_')) {
               return {'ok': false, 'status': 'unsupported-on-android'};
             }
             if (type == 'DS_LARGE_STORAGE_GET') {
               return await settingsService.storageLargeValuesJson(decoded['keys']);
             }
             if (type == 'DS_LARGE_STORAGE_SET') {
-              final result = await settingsService.storageLargeReplace(decoded['values']);
-              _storageChanged = true;
-              return result;
+              return await widget.storageChanges.track(() => settingsService.storageLargeReplace(decoded['values']));
             }
             if (type == 'DS_LARGE_STORAGE_REMOVE_RECORDS') {
-              final result = await settingsService.storageLargeRemoveRecords(decoded['key'], decoded['ids']);
-              _storageChanged = true;
-              return result;
+              return await widget.storageChanges.track(() => settingsService.storageLargeRemoveRecords(decoded['key'], decoded['ids']));
             }
             if (type == 'DS_LARGE_STORAGE_REMOVE') {
-              final result = await settingsService.storageLargeClear(decoded['keys']);
-              _storageChanged = true;
-              return result;
+              return await widget.storageChanges.track(() => settingsService.storageLargeClear(decoded['keys']));
             }
           }
           // DS_ANDROID_RECORD_MERGE_V2: no main WebView relay for native writes.
           if (decoded is Map && decoded['type'] == 'DS_LARGE_STORAGE_MERGE') {
-            return await settingsService.storageLargeMerge(
+            return await widget.storageChanges.track(() => settingsService.storageLargeMerge(
               decoded['key'], decoded['entries'],
-            );
+            ));
           }
           if (decoded is Map && decoded['type'] == 'DS_LARGE_STORAGE_GET_RECORDS') {
             return jsonDecode(await settingsService.storageLargeRecordsJson(
