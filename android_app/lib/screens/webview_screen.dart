@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/settings_service.dart';
 import '../services/android_private_storage.dart';
+import '../services/android_optimization_guide.dart';
 import '../services/android_options_changes.dart';
 import '../services/android_lorebook_jobs.dart';
 import '../services/js_bundle_service.dart';
@@ -3411,6 +3412,31 @@ $source
             );
             if (!current()) {
               return jsonEncode({'ok': false, 'error': 'Document changed; reopen the saved job to verify its checkpoint.'});
+            }
+            return jsonEncode(result);
+          }
+          // DS_ANDROID_035_GUIDE: fixed public endpoint, no editor content.
+          if (type == 'DS_CHARACTER_OPTIMIZATION_GUIDE_FETCH') {
+            final key = _webViewKey;
+            final nav = _navigationSequence;
+            final spa = _spaRouteSequence;
+            final token = args.length > 1 ? args[1].toString() : '';
+            bool current() => mounted && key == _webViewKey &&
+                nav == _navigationSequence && spa == _spaRouteSequence &&
+                _webController == controller && !_rendererExitBlocksCurrentWebView &&
+                _lastInjectionVerified && token.isNotEmpty &&
+                token == _lastInjectedDocumentToken;
+            if (!current() || message is! Map) {
+              return jsonEncode({'ok': false, 'error': 'Open a supported editor first'});
+            }
+            final live = await controller.getUrl().timeout(const Duration(seconds: 3));
+            final uri = Uri.tryParse(live?.toString() ?? '');
+            if (!current() || uri == null || !AndroidOptimizationGuide.allows(uri, message)) {
+              return jsonEncode({'ok': false, 'error': 'Guide request is not from a supported editor'});
+            }
+            final result = await AndroidOptimizationGuide.instance.fetch();
+            if (!current()) {
+              return jsonEncode({'ok': false, 'error': 'Editor changed; reopen the optimizer'});
             }
             return jsonEncode(result);
           }

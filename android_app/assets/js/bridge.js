@@ -278,6 +278,17 @@
         return operation;
       }
 
+      // DS_ANDROID_035_GUIDE: only a top-level, document-bound request.
+      if (message?.type === "DS_CHARACTER_OPTIMIZATION_GUIDE_FETCH") {
+        const operation = window.top !== window
+          ? Promise.resolve({ok:false,error:"Top-level document required"})
+          : window.flutter_inappwebview.callHandler("runtimeMessage", JSON.stringify(message),
+              String(window.__spicyChatQolAndroidDocumentToken || ""))
+            .then(raw => typeof raw === "string" ? JSON.parse(raw) : raw)
+            .catch(() => ({ok:false,error:"Archive guide unavailable"}));
+        if (typeof callback === "function") operation.then(callback);
+        return operation;
+      }
       // DS_ANDROID_031_RELIABILITY_V1: private native Lorebook job scope.
       if (message?.type === "DS_LOREBOOK_IMPORT_JOB" || ["DS_GENERATION_QUOTA_RESEARCH", "DS_CHAT_EXPORT_CHECKPOINT", "DS_ANDROID_CHAT_EXPORT_STREAM"].includes(message?.type)) { // DS_ANDROID_033_PRIVATE_ENGINE_V1
         if (window.top !== window) return Promise.resolve({ok:false,error:"Top-level document required"});

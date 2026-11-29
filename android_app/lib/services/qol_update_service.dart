@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'verified_qol_assets.dart';
+
 enum QolUpdateStatus {
   idle,
   checking,
@@ -415,6 +417,18 @@ class QolUpdateService extends ChangeNotifier {
   // DS_ANDROID_V291_HASH_METRICS: verification still runs; this is timing only.
   String _lastHashVerificationTiming = 'not-measured';
   bool _activeHasHashes = false;
+  // DS_ANDROID_035_VERIFIED_ASSETS: process-local, never a disk trust shortcut.
+  Map<String, String> _verifiedAssetText = const {};
+  String _verifiedAssetSha = '';
+  int _assetReadEpoch = 0;
+  bool _assetReadsBlocked = false;
+
+  void _invalidateVerifiedAssets({bool blockReads = false}) {
+    _assetReadEpoch++;
+    _verifiedAssetText = const {};
+    _verifiedAssetSha = '';
+    _assetReadsBlocked = blockReads;
+  }
   List<String> _runtimeJs = const [];
   List<String> _runtimeCss = const [];
   List<String> _webResources = const [];
@@ -488,6 +502,7 @@ class QolUpdateService extends ChangeNotifier {
   }
 
   Future<void> _loadActiveMetadata() async {
+    _invalidateVerifiedAssets(blockReads: true);
     final validationClock = Stopwatch()..start();
     var fileChecks = 0;
     _lastHashVerificationTiming = 'not-measured';
@@ -543,44 +558,38 @@ class QolUpdateService extends ChangeNotifier {
         ..._optionDependenciesFromHtml(optionsHtml),
       ]);
 
-      for (final relative in _orderedUnique([
+      final requiredPaths = _orderedUnique([
         'manifest.json',
         ...runtimeJs,
         ...runtimeCss,
         ...webResources,
         ...verifiedOptions,
-      ])) {
-        final file = File(_pathFor(current, relative));
-        if (!await file.exists()) {
-          _clearActiveMetadata();
-          return;
-        }
-        fileChecks++;
-        // Old v1 downloads are readable, but all newly downloaded v2
-        // bundles must have every asset verified byte for byte.
-        if (requiresHashes || hashes.isNotEmpty) {
-          final expected = (hashes[relative] ?? '').toString();
-          if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(expected) ||
-              sha256.convert(await file.readAsBytes()).toString() !=
-                  expected) {
-            _clearActiveMetadata();
-            return;
-          }
-        }
-      }
+      ]);
+      // Keep full byte verification on each activation/start. A single worker
+      // hashes the bundle without allocating every large file on the UI isolate.
+      final verifiedTexts = await compute(verifyQolAssetFiles, <String, dynamic>{
+        'files': {for (final relative in requiredPaths) relative: _pathFor(current, relative)},
+        'hashes': hashes,
+        'verify': requiresHashes || hashes.isNotEmpty,
+        'cachePriority': _orderedUnique([
+          'manifest.json', 'options.html', 'content/on-demand-modules.js',
+          ...webResources.where((p) => p.startsWith('content/') && p.endsWith('.js') && !androidUnavailableOptionalModules.contains(p)),
+        ]),
+      });
+      fileChecks = requiredPaths.length;
 
       // Revalidate an existing downloaded bundle after installing a
       // newer APK; cached updates may predate the stronger contract check.
       final currentManifestFile = File(_pathFor(current, 'manifest.json'));
       final currentManifestRaw =
-          jsonDecode(await currentManifestFile.readAsString());
+          jsonDecode(verifiedTexts['manifest.json'] ?? await currentManifestFile.readAsString());
       if (currentManifestRaw is! Map) {
         throw const FormatException('Cached QoL manifest is invalid.');
       }
       final currentManifest = Map<String, dynamic>.from(currentManifestRaw);
       final currentLoader = runtimeJs.contains('content/on-demand-modules.js')
-          ? await File(_pathFor(current, 'content/on-demand-modules.js'))
-              .readAsString()
+          ? (verifiedTexts['content/on-demand-modules.js'] ??
+              await File(_pathFor(current, 'content/on-demand-modules.js')).readAsString())
           : null;
       final declaredOptional =
           _checkOptionalLoaderCompatibility(currentManifest, currentLoader);
@@ -592,7 +601,7 @@ class QolUpdateService extends ChangeNotifier {
             ? 'requires desktop background or browser tabs'
             : optionalModuleRejectionReason(
                 relative,
-                await File(_pathFor(current, relative)).readAsString(),
+                verifiedTexts[relative] ?? await File(_pathFor(current, relative)).readAsString(),
               );
         if (reason != null && skippedOptional.length < 32) {
           skippedOptional[relative] = reason;
@@ -608,10 +617,13 @@ class QolUpdateService extends ChangeNotifier {
       _activeVersion = (map['version'] ?? '').toString().trim();
       _activeSha = sha;
       _activeHasHashes = requiresHashes;
+      _verifiedAssetText = Map<String, String>.unmodifiable(verifiedTexts);
+      _verifiedAssetSha = sha;
+      _assetReadsBlocked = false;
       _lastHashVerificationTiming = 'files=$fileChecks; '
           'sha256=${requiresHashes || hashes.isNotEmpty}; '
           'elapsedMs=${validationClock.elapsedMilliseconds}; '
-          'result=valid';
+          'cachedTexts=${verifiedTexts.length}; result=valid';
       _runtimeJs = runtimeJs;
       _runtimeCss = runtimeCss;
       _webResources = webResources;
@@ -623,6 +635,7 @@ class QolUpdateService extends ChangeNotifier {
   }
 
   void _clearActiveMetadata() {
+    _invalidateVerifiedAssets();
     _activeHasHashes = false;
     _activeVersion = '';
     _activeSha = '';
@@ -1067,21 +1080,31 @@ class QolUpdateService extends ChangeNotifier {
       await backup.delete(recursive: true);
     }
 
-    if (await current.exists()) {
-      await current.rename(backup.path);
-    }
-
+    _invalidateVerifiedAssets(blockReads: true);
+    var movedCurrent = false;
+    var activated = false;
     try {
-      await staging.rename(current.path);
-      // Retain previous until another successfully staged update.
-    } catch (_) {
       if (await current.exists()) {
-        await current.delete(recursive: true);
+        await current.rename(backup.path);
+        movedCurrent = true;
       }
-      if (await backup.exists()) {
-        await backup.rename(current.path);
+      await staging.rename(current.path);
+      activated = true;
+      // Retain previous until another successfully staged update.
+      // Metadata validation unblocks reads once the new assets are verified.
+    } catch (_) {
+      if (movedCurrent) {
+        try {
+          if (await current.exists()) await current.delete(recursive: true);
+          await backup.rename(current.path);
+        } catch (_) {
+          _clearActiveMetadata();
+          rethrow;
+        }
       }
       rethrow;
+    } finally {
+      if (!activated) _assetReadsBlocked = false;
     }
   }
 
@@ -1110,7 +1133,13 @@ class QolUpdateService extends ChangeNotifier {
       '${root.path}${Platform.pathSeparator}rejected-${DateTime.now().millisecondsSinceEpoch}',
     );
     final existed = await current.exists();
-    if (existed) await current.rename(rejected.path);
+    _invalidateVerifiedAssets(blockReads: true);
+    try {
+      if (existed) await current.rename(rejected.path);
+    } catch (_) {
+      _assetReadsBlocked = false;
+      rethrow;
+    }
     try {
       await previous.rename(current.path);
       await _loadActiveMetadata();
@@ -1137,29 +1166,35 @@ class QolUpdateService extends ChangeNotifier {
   /// Emergency fallback to the immutable JS/CSS bundled in the APK.
   Future<void> disableDownloadedBundle() async {
     final current = _currentDir;
-    if (current != null && await current.exists()) {
-      await current.delete(recursive: true);
+    _invalidateVerifiedAssets(blockReads: true);
+    try {
+      if (current != null && await current.exists()) {
+        await current.delete(recursive: true);
+      }
+    } finally {
+      _clearActiveMetadata();
+      notifyListeners();
     }
-    _clearActiveMetadata();
-    notifyListeners();
   }
 
   // Only web-accessible image resources may be requested as APK data URLs.
   // The v2 metadata and SHA-256 checks have already verified these bytes.
   Future<List<int>?> readDownloadedImage(String relative) async {
     final current = _currentDir;
-    if (!hasDownloadedBundle || current == null ||
+    if (_assetReadsBlocked || !hasDownloadedBundle || current == null ||
         !_webResources.contains(relative) ||
         !RegExp(r'\.(?:png|jpe?g|webp|gif|ico)$', caseSensitive: false)
             .hasMatch(relative)) {
       return null;
     }
+    final epoch = _assetReadEpoch;
     try {
       final file = File(_pathFor(current, relative));
       if (!await file.exists() || await file.length() > 2 * 1024 * 1024) {
         return null;
       }
-      return await file.readAsBytes();
+      final bytes = await file.readAsBytes();
+      return !_assetReadsBlocked && epoch == _assetReadEpoch ? bytes : null;
     } catch (_) {
       return null;
     }
@@ -1167,12 +1202,17 @@ class QolUpdateService extends ChangeNotifier {
 
   Future<String?> readDownloadedText(String relative) async {
     final current = _currentDir;
-    if (current == null || !hasDownloadedBundle) return null;
-
+    if (_assetReadsBlocked || current == null || !hasDownloadedBundle) return null;
+    final epoch = _assetReadEpoch;
+    if (_verifiedAssetSha == _activeSha) {
+      final cached = _verifiedAssetText[relative];
+      if (cached != null) return cached;
+    }
     try {
       final file = File(_pathFor(current, relative));
       if (!await file.exists()) return null;
-      return await file.readAsString();
+      final text = await file.readAsString();
+      return !_assetReadsBlocked && epoch == _assetReadEpoch ? text : null;
     } catch (_) {
       return null;
     }
