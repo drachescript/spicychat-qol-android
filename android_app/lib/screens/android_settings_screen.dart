@@ -847,7 +847,7 @@ class AndroidSettingsScreen extends StatelessWidget {
               title: const Text('Maximum chat tabs'),
               subtitle: Text(
                 tabs.enabled
-                    ? '${tabs.maxChatTabs} chat tabs + Home'
+                    ? '${tabs.maxChatTabs} chat tabs + Home (pins may exceed limit)'
                     : 'Enable Multiple Android chat tabs first',
               ),
               trailing: DropdownButton<int>(
@@ -859,7 +859,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                         }
                       }
                     : null,
-                items: const [3, 5, 8, 12]
+                items: const [3, 5, 8, 12, 16, 24, 32]
                     .map(
                       (value) => DropdownMenuItem<int>(
                         value: value,

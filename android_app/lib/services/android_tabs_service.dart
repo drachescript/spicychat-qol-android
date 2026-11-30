@@ -29,6 +29,64 @@ class AndroidTabsService extends ChangeNotifier {
   bool _restoreAfterRestart = true;
   int _maxChatTabs = 8;
   final List<AndroidChatTab> _tabs = <AndroidChatTab>[];
+  // Session-local undo, no extra history is written to disk.
+  final List<AndroidChatTab> _recentlyClosed = <AndroidChatTab>[];
+  List<AndroidChatTab> get recentlyClosed => List.unmodifiable(_recentlyClosed);
+
+  void togglePin(String id) {
+    final tab = tabById(id);
+    if (!_enabled || tab == null || tab.isHome) return;
+    if (!tab.pinned && _tabs.where((item) => item.pinned && !item.isHome).length >= 31) {
+      return;
+    }
+    tab.pinned = !tab.pinned;
+    _trimToLimit();
+    _persistSoon();
+    notifyListeners();
+  }
+
+  void moveTab(String id, int delta) {
+    if (!_enabled || (delta != -1 && delta != 1)) return;
+    final from = _tabs.indexWhere((tab) => tab.id == id);
+    final to = from + delta;
+    if (from <= 0 || to <= 0 || to >= _tabs.length) return;
+    final tab = _tabs.removeAt(from);
+    _tabs.insert(to, tab);
+    _persistSoon();
+    notifyListeners();
+  }
+
+  void _rememberClosed(AndroidChatTab tab) {
+    if (tab.isHome) return;
+    _recentlyClosed.removeWhere((item) => item.id == tab.id);
+    _recentlyClosed.insert(0, AndroidChatTab.fromJson(tab.toJson()));
+    if (_recentlyClosed.length > 12) _recentlyClosed.removeLast();
+  }
+
+  AndroidChatTab? reopenLastClosed() {
+    if (!_enabled || _recentlyClosed.isEmpty) return null;
+    final tab = _recentlyClosed.removeAt(0);
+    final existing = _findChat(tab.url);
+    if (existing != null) {
+      notifyListeners();
+      return existing;
+    }
+    // Reopening a saved route must not evict the currently displayed tab.
+    if (chatTabCount >= _maxChatTabs &&
+        !_tabs.any((item) => !item.isHome && !item.pinned && item.id != _activeTabId)) {
+      _recentlyClosed.insert(0, tab);
+      notifyListeners();
+      return null;
+    }
+    if (tab.pinned && _tabs.where((item) => item.pinned && !item.isHome).length >= 31) {
+      tab.pinned = false;
+    }
+    _makeRoomForNewChat();
+    _tabs.add(tab);
+    _persistSoon();
+    notifyListeners();
+    return tab;
+  }
   String _activeTabId = homeId;
   String? _previousTabId;
 
@@ -128,6 +186,8 @@ class AndroidTabsService extends ChangeNotifier {
     return !_hasConversationId(target) || _hasConversationId(actual);
   }
 
+  static bool isResolvedChat(String raw) => isChatUrl(raw) && _hasConversationId(raw);
+
   static bool _hasConversationId(String raw) {
     return _chatIdentityParts(raw).length >= 2;
   }
@@ -168,7 +228,7 @@ class AndroidTabsService extends ChangeNotifier {
   }
 
   int _normalizeMax(int value) {
-    const allowed = <int>[3, 5, 8, 12];
+    const allowed = <int>[3, 5, 8, 12, 16, 24, 32];
     return allowed.contains(value) ? value : 8;
   }
 
@@ -272,6 +332,7 @@ class AndroidTabsService extends ChangeNotifier {
     if (_enabled == value) return;
 
     _enabled = value;
+    _recentlyClosed.clear();
     _previousTabId = null;
     _tabs
       ..clear()
@@ -316,11 +377,12 @@ class AndroidTabsService extends ChangeNotifier {
   void _trimToLimit() {
     while (chatTabCount > _maxChatTabs) {
       final candidates = _tabs
-          .where((tab) => !tab.isHome && tab.id != _activeTabId)
+          .where((tab) => !tab.isHome && !tab.pinned && tab.id != _activeTabId)
           .toList()
         ..sort((a, b) => a.lastUsedAtMs.compareTo(b.lastUsedAtMs));
 
       if (candidates.isEmpty) break;
+      _rememberClosed(candidates.first);
       _tabs.remove(candidates.first);
     }
   }
@@ -329,17 +391,19 @@ class AndroidTabsService extends ChangeNotifier {
     if (chatTabCount < _maxChatTabs) return;
 
     final candidates = _tabs
-        .where((tab) => !tab.isHome && tab.id != _activeTabId)
+        .where((tab) => !tab.isHome && !tab.pinned && tab.id != _activeTabId)
         .toList()
       ..sort((a, b) => a.lastUsedAtMs.compareTo(b.lastUsedAtMs));
 
     if (candidates.isNotEmpty) {
+      _rememberClosed(candidates.first);
       _tabs.remove(candidates.first);
       return;
     }
 
     final active = activeTab;
-    if (active != null && !active.isHome) {
+    if (active != null && !active.isHome && !active.pinned) {
+      _rememberClosed(active);
       _tabs.remove(active);
       _activeTabId = homeId;
     }
@@ -372,6 +436,10 @@ class AndroidTabsService extends ChangeNotifier {
     if (isChatUrl(url)) {
       final existing = _findChat(url);
       if (existing != null) {
+        if (existing.url != normalizedRoute(url)) {
+          existing.messageAnchor = null;
+          existing.anchorOffset = 0;
+        }
         existing.url = normalizedRoute(url);
         existing.scrollY = scrollY;
         if (title != null && title.trim().isNotEmpty) {
@@ -453,6 +521,10 @@ class AndroidTabsService extends ChangeNotifier {
           // and create a temporary tab instead.
           !(!incomingHasConversation && activeHasConversation)) {
         target = previousActive;
+        if (target.url != normalizedRoute(newUrl)) {
+          target.messageAnchor = null;
+          target.anchorOffset = 0;
+        }
         target.url = normalizedRoute(newUrl);
       } else {
         final existing = _findChat(newUrl);
@@ -491,6 +563,9 @@ class AndroidTabsService extends ChangeNotifier {
     String? title,
     bool notify = false,
     String? expectedTabId,
+    bool anchorObserved = false,
+    String? messageAnchor,
+    double anchorOffset = 0,
   }) async {
     if (!_enabled) {
       return;
@@ -508,14 +583,22 @@ class AndroidTabsService extends ChangeNotifier {
     final cleanedTitle = title?.trim() ?? '';
     final titleChanged = !tab.isHome && cleanedTitle.isNotEmpty &&
         tab.title != cleanedTitle;
+    final anchor = AndroidChatTab.validAnchor(messageAnchor);
+    final offset = AndroidChatTab.safeOffset(anchorOffset);
+    final anchorChanged = anchorObserved &&
+        (tab.messageAnchor != anchor || (tab.anchorOffset - offset).abs() > 1);
     final changed = tab.url != normalized ||
-        (tab.scrollY - scrollY).abs() > 1 || titleChanged;
+        (tab.scrollY - scrollY).abs() > 1 || titleChanged || anchorChanged;
     final now = DateTime.now().millisecondsSinceEpoch;
     final writeNeeded = changed || now - tab.lastUsedAtMs >= 60000;
     if (!writeNeeded) {
       return;
     }
 
+    if (anchorObserved || tab.url != normalized) {
+      tab.messageAnchor = anchorObserved ? anchor : null;
+      tab.anchorOffset = anchorObserved ? offset : 0;
+    }
     tab.url = normalized;
     tab.scrollY = scrollY;
     if (titleChanged) {
@@ -543,6 +626,8 @@ class AndroidTabsService extends ChangeNotifier {
     if (!_enabled || id == homeId) return activeTab;
 
     final wasActive = _activeTabId == id;
+    final closing = tabById(id);
+    if (closing != null) _rememberClosed(closing);
     _tabs.removeWhere((tab) => tab.id == id);
 
     if (wasActive) {
@@ -565,8 +650,11 @@ class AndroidTabsService extends ChangeNotifier {
   void closeOtherChatTabs(String keepId) {
     if (!_enabled) return;
 
+    for (final tab in _tabs.where((tab) => !tab.isHome && !tab.pinned && tab.id != keepId)) {
+      _rememberClosed(tab);
+    }
     _tabs.removeWhere(
-      (tab) => !tab.isHome && tab.id != keepId,
+      (tab) => !tab.isHome && !tab.pinned && tab.id != keepId,
     );
 
     if (tabById(_activeTabId) == null) {
@@ -581,6 +669,7 @@ class AndroidTabsService extends ChangeNotifier {
   }
 
   Future<void> clearTabs() async {
+    _recentlyClosed.clear();
     _tabs
       ..clear()
       ..add(_newHome());

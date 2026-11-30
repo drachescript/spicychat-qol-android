@@ -12,6 +12,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../services/settings_service.dart';
+import '../services/android_read_diagnostics.dart';
 import '../services/android_private_storage.dart';
 import '../services/android_options_changes.dart';
 import '../services/app_log_service.dart';
@@ -257,6 +258,8 @@ class _OptionsScreenState extends State<OptionsScreen> {
       callback: (args) async {
         // DS_ANDROID_031_RELIABILITY_V1: measure native execution, not JS wait.
         final clock = Stopwatch()..start();
+        final diagnostics = AndroidReadDiagnostics.instance;
+        final stamp = diagnostics.start();
         try {
           final rawKeys = args.isNotEmpty ? args.first?.toString() : null;
           final keys = rawKeys == null || rawKeys.isEmpty
@@ -264,18 +267,27 @@ class _OptionsScreenState extends State<OptionsScreen> {
               : jsonDecode(rawKeys);
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final result = await settingsService.storageGetJson(keys);
+          final result = await settingsService.storageGetJson(keys, isCurrent: () => mounted);
           final response = result.response;
           final total = clock.elapsedMilliseconds;
           final now = DateTime.now();
           final previous = _lastNativeStorageSample;
-          if (total >= 100 && (previous == null || now.difference(previous) >= const Duration(seconds: 15))) {
+          final sample = diagnostics.finish(stamp, stale: !mounted);
+          if (!sample.eligible || (total >= 100 && (previous == null || now.difference(previous) >= const Duration(seconds: 15)))) {
             _lastNativeStorageSample = now;
             unawaited(AppLogService.instance.log('NativeStorage', 'Options read total=${total}ms '
-                'decodeKeys=${readStart}ms projection=${total - readStart}ms keys=${result.keyCount} chars=${response.length}'));
+                'decodeKeys=${readStart}ms projection=${total - readStart}ms '
+                'snapshotMs=${result.snapshotMs} queueMs=${result.queueMs} '
+                'workerElapsedMs=${result.workerMs} dispatchWaitMs=${result.dispatchMs} '
+                '${sample.fields} keys=${result.keyCount} chars=${response.length}'));
           }
-          return response;
+          return mounted ? response : '{}';
+        } on AndroidReadCanceled catch (e) {
+          final sample = diagnostics.finish(stamp, canceled: true);
+          unawaited(AppLogService.instance.log('NativeStorage', 'Options read canceled reason=${e.reason} ${sample.fields}'));
+          return '{}';
         } catch (e) {
+          diagnostics.finish(stamp, canceled: true);
           debugPrint('[Options] storageGet error: $e');
           return '{}';
         }

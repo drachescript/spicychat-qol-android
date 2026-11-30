@@ -246,7 +246,8 @@ class MainActivity : FlutterActivity() {
                                 ?: emptyList()
                             val rows = exits.filter { it.processName == packageName }
                                 .take(5).map { info ->
-                                    mapOf("pid" to info.pid, "timestampMs" to info.timestamp,
+                                    mapOf("processName" to info.processName,
+                                        "pid" to info.pid, "timestampMs" to info.timestamp,
                                         "reason" to info.reason, "status" to info.status,
                                         "importance" to info.importance, "pssKb" to info.pss,
                                         "rssKb" to info.rss)

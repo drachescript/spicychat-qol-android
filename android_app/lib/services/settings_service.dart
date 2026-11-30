@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/settings.dart';
+import 'android_read_diagnostics.dart';
 
 // DS_ANDROID_QOL_299_RECORD_COUNTS_V1: worker-isolate count-only snapshot.
 Map<String, int> _countQolRecords(Map<String, Object?> snapshots) {
@@ -71,6 +72,13 @@ String projectNativeStorageJson(Map<String, dynamic> input) {
   }
   result.addAll(input['defaults'] as Map<String, dynamic>);
   return jsonEncode(result);
+}
+
+// Isolate elapsed time includes OS scheduling and is not CPU time.
+({String response, int workerMs}) projectNativeStorageTimed(Map<String, dynamic> input) {
+  final clock = Stopwatch()..start();
+  final response = projectNativeStorageJson(input);
+  return (response: response, workerMs: clock.elapsedMilliseconds);
 }
 
 // DS_ANDROID_RECORD_MERGE_V2: preserve the existing JSON envelope and metadata.
@@ -552,7 +560,15 @@ class SettingsService extends ChangeNotifier {
     return result.future;
   }
 
-  Future<({String response, int keyCount})> storageGetJson(dynamic keys) async {
+  Future<({String response, int keyCount, int snapshotMs, int queueMs, int workerMs, int dispatchMs})>
+      storageGetJson(dynamic keys, {bool Function()? isCurrent}) async {
+      final clock = Stopwatch()..start();
+      void check() {
+        if (isCurrent != null && !isCurrent()) {
+          throw const AndroidReadCanceled('document-changed');
+        }
+      }
+      check();
       final raw = <String, Object?>{};
       final defaults = <String, dynamic>{};
       final requested = _requestedKeys(keys);
@@ -568,10 +584,31 @@ class SettingsService extends ChangeNotifier {
         }
       }
       final input = <String, dynamic>{'raw': raw, 'defaults': defaults};
-      final response = chars >= 128 * 1024
-          ? await _projectInOrder(() => compute(projectNativeStorageJson, input))
-          : projectNativeStorageJson(input);
-      return (response: response, keyCount: raw.length + defaults.length);
+      final snapshotMs = clock.elapsedMilliseconds;
+      var queueMs = 0;
+      var dispatchMs = 0;
+      late ({String response, int workerMs}) projected;
+      if (chars >= 128 * 1024) {
+        // Never release the shared lane while a worker is actually running.
+        // Discard stale queued work before starting compute, and reject stale
+        // replies afterwards. A slow but current read must not become {}.
+        projected = await _projectInOrder(() async {
+          check();
+          queueMs = clock.elapsedMilliseconds - snapshotMs;
+          final workerStart = clock.elapsedMilliseconds;
+          final result = await compute(projectNativeStorageTimed, input);
+          dispatchMs = (clock.elapsedMilliseconds - workerStart - result.workerMs)
+              .clamp(0, clock.elapsedMilliseconds).toInt();
+          check();
+          return result;
+        });
+      } else {
+        projected = projectNativeStorageTimed(input);
+      }
+      check();
+      return (response: projected.response, keyCount: raw.length + defaults.length,
+          snapshotMs: snapshotMs, queueMs: queueMs, workerMs: projected.workerMs,
+          dispatchMs: dispatchMs);
   }
 
   Future<String> storageLargeRecordsJson(dynamic key, dynamic ids) {

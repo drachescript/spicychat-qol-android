@@ -11,6 +11,8 @@ import 'services/settings_service.dart';
 import 'services/js_bundle_service.dart';
 import 'services/qol_update_service.dart';
 import 'services/app_log_service.dart';
+import 'services/android_read_diagnostics.dart';
+import 'services/android_process_exit_history.dart';
 import 'services/android_tabs_service.dart';
 import 'services/android_ui_service.dart';
 import 'services/android_update_service.dart';
@@ -18,6 +20,7 @@ import 'screens/webview_screen.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AndroidReadDiagnostics.instance.install();
 
   final appLog = AppLogService.instance;
   await appLog.init();
@@ -31,9 +34,19 @@ void main() async {
             .invokeListMethod<dynamic>('getRecentAppExitReasons')
             .timeout(const Duration(seconds: 3));
         if (rows != null) {
-          for (final row in rows) {
-            await appLog.log('ProcessExit', '$row');
+          final history = await AndroidProcessExitHistory.record(rows);
+          for (final row in history.added) {
+            final reason = row['reason'] as int;
+            await appLog.log('ProcessExit', 'historical application process exit '
+                'reason=${AndroidProcessExitHistory.reasonLabel(reason)} '
+                'confirmedCrash=${AndroidProcessExitHistory.confirmedCrash(reason)} $row');
           }
+          final crashes = history.retained.where((row) =>
+              AndroidProcessExitHistory.confirmedCrash(row['reason'] as int)).length;
+          await appLog.log('ProcessExit', 'newHistoricalRecordsThisStartup=${history.added.length}; '
+              'retainedUniqueApplicationExits=${history.retained.length}; '
+              'retainedConfirmedApplicationCrashes=$crashes; '
+              'historyBound=${AndroidProcessExitHistory.maxRetained}; not renderer exits');
         }
       } catch (_) {
         await appLog.log('ProcessExit', 'Android exit history unavailable');

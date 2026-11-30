@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/settings_service.dart';
+import '../services/android_read_diagnostics.dart';
 import '../services/android_private_storage.dart';
 import '../services/android_optimization_guide.dart';
 import '../services/android_options_changes.dart';
@@ -97,6 +98,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Timer? _startupFallbackTimer;
   int _startupFallbackSerial = 0;
   bool _startupFallbackRunning = false;
+  int _startupFallbackAttempts = 0;
+  int _startupFallbackVerified = 0;
   bool _startupFallbackRetryAvailable = true;
   bool _startupProgressSignalArmed = false;
   bool _lastInjectionVerified = false;
@@ -142,6 +145,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   int _androidTabSwitchEpoch = 0;
   Timer? _androidTabSwitchTimer;
   bool _androidTabRestoreRunning = false;
+  // Drafts are session memory only, never preferences, exports or logs.
+  final Map<String, String> _androidTabDrafts = <String, String>{};
   bool _tabsEnabledAtSettingsOpen = false;
 
   // Native top-bar cog geometry. Sample only on load/route/settings changes;
@@ -410,6 +415,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     // A page commit may represent a new document even with a stale
     // _lastInjectedDocumentToken. The page-global token decides deduplication.
     _startupFallbackRunning = true;
+    _startupFallbackAttempts++;
+    final fallbackClock = Stopwatch()..start();
     var needsLaterCheck = false;
     try {
       final raw = await controller.evaluateJavascript(source: r'''(() => JSON.stringify({
@@ -458,10 +465,12 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _scheduleHealthCheck('startup-fallback', delay: const Duration(seconds: 5));
       _scheduleVisualGuardForCurrentPage('startup-fallback');
       _scheduleActiveAndroidTabTitleRefresh();
+      if (verified) _startupFallbackVerified++;
       unawaited(_appLog.log(
         'Injection',
         'Ready document recovered without onLoadStop; trigger=$trigger; '
         'qolVerified=$verified; nav=$_navigationSequence; '
+        'fallbackElapsedMs=${fallbackClock.elapsedMilliseconds}; '
         'route=${_isChatUrl(href) ? "chat" : "other"}',
         level: verified ? 'INFO' : 'WARN',
       ));
@@ -2007,14 +2016,62 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final spa = _spaRouteSequence;
     final key = _webViewKey;
     final title = includeTitle ? await _readAndroidTabTitle() : null;
+    Map<String, dynamic>? anchor;
+    // One bounded viewport probe on explicit switching, not on every scroll.
+    if (includeTitle && allowDuringSwitch && AndroidTabsService.isResolvedChat(route) &&
+        mounted && key == _webViewKey && nav == _navigationSequence && spa == _spaRouteSequence) {
+      try {
+        final expectedRoute = jsonEncode(AndroidTabsService.normalizedRoute(route));
+        final raw = await _webController?.evaluateJavascript(source: '''(() => {
+          const current = new URL(location.href); current.hash = '';
+          if (current.href !== new URL($expectedRoute).href) return null;
+          const result = {};
+          const composers = [...document.querySelectorAll('textarea[placeholder="Message..."],textarea[maxlength="10000"]')]
+            .filter(el => el.isConnected && el.getClientRects().length && el.getAttribute('aria-hidden') !== 'true' &&
+              el.getAttribute('data-testid') !== 'MarkdownTextarea-AutosizeMeasure' &&
+              !el.closest('[id^="message-"],#ds-qol-panel,#ds-chat-export-modal'));
+          if (composers.length === 1 && composers[0].value.length <= 10000) result.draft = composers[0].value;
+          const xs = [0.5, 0.25, 0.75], ys = [0.35, 0.5, 0.65];
+          for (const y of ys) for (const x of xs) {
+            const el = document.elementFromPoint(innerWidth*x, innerHeight*y);
+            const row = el?.closest('[id^="message-"]');
+            if (row && /^message-[A-Za-z0-9_-]{1,128}\$/.test(row.id)) {
+              result.id = row.id; result.offset = row.getBoundingClientRect().top;
+              return JSON.stringify(result);
+            }
+          }
+          return JSON.stringify(result);
+        })()''').timeout(const Duration(seconds: 1));
+        if (raw is String) {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) anchor = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        // Existing pixel restoration remains available.
+      }
+    }
     if (!mounted || key != _webViewKey || nav != _navigationSequence ||
         spa != _spaRouteSequence || route != _lastKnownUrl ||
         tabId != tabsService.activeTabId ||
         (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) {
       return;
     }
+    final draft = anchor?['draft'];
+    if (draft is String && draft.length <= 10000) {
+      final draftRoute = AndroidTabsService.normalizedRoute(route);
+      _androidTabDrafts.remove(draftRoute);
+      if (draft.isNotEmpty) {
+        _androidTabDrafts[draftRoute] = draft;
+        if (_androidTabDrafts.length > 64) {
+          _androidTabDrafts.remove(_androidTabDrafts.keys.first);
+        }
+      }
+    }
     await tabsService.updateActiveState(
       url: route, scrollY: scrollY, title: title, expectedTabId: tabId,
+      anchorObserved: anchor != null,
+      messageAnchor: AndroidChatTab.validAnchor(anchor?['id']),
+      anchorOffset: AndroidChatTab.safeOffset(anchor?['offset']),
     );
   }
 
@@ -2189,10 +2246,30 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           final route = actual.toString();
           final expected = jsonEncode(AndroidTabsService.normalizedRoute(route));
           final y = restoreY.isFinite && restoreY > 0 ? restoreY.round() : 0;
+          final anchorId = jsonEncode(AndroidChatTab.validAnchor(target.messageAnchor));
+          final anchorOffset = AndroidChatTab.safeOffset(target.anchorOffset);
           final value = await controller.evaluateJavascript(source: '''(() => {
             const u = new URL(location.href); u.hash = '';
             const target = new URL($expected); target.hash = '';
             if (u.href !== target.href || document.readyState === 'loading') return null;
+            const anchorId = $anchorId;
+            if (anchorId) {
+              const row = document.getElementById(anchorId);
+              if (row && row.isConnected) {
+                let parent = row.parentElement;
+                while (parent && parent !== document.body) {
+                  const style = getComputedStyle(parent);
+                  if (/auto|scroll/.test(style.overflowY) && parent.scrollHeight > parent.clientHeight + 4) {
+                    parent.scrollTop += row.getBoundingClientRect().top - $anchorOffset;
+                    return Number(window.scrollY || 0);
+                  }
+                  parent = parent.parentElement;
+                }
+                window.scrollBy(0, row.getBoundingClientRect().top - $anchorOffset);
+                return Number(window.scrollY || 0);
+              }
+              if ($attempt < 3) return null;
+            }
             const el = document.scrollingElement;
             if (!el) return null;
             const max = Math.max(0, el.scrollHeight - el.clientHeight);
@@ -2391,6 +2468,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           }
 
           if (_tabsEnabledAtSettingsOpen && !current.enabled) {
+            _androidTabDrafts.clear();
             _finishAndroidTabSwitch(_androidTabSwitchEpoch);
             ++_androidTabSwitchEpoch;
           }
@@ -2400,6 +2478,54 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     _scheduleAndroidTopBarGearPosition(reason: 'settings');
           if (mounted) setState(() {});
         });
+  }
+
+  Future<void> _restoreAndroidTabDraft() async {
+    if (!mounted || _switchingAndroidTab) return;
+    final tabs = context.read<AndroidTabsService>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final controller = _webController;
+    final tab = tabs.activeTab;
+    if (controller == null || tab == null || !AndroidTabsService.isResolvedChat(tab.url)) return;
+    final route = AndroidTabsService.normalizedRoute(tab.url);
+    final draft = _androidTabDrafts[route];
+    if (draft == null || draft.isEmpty) return;
+    final nav = _navigationSequence, spa = _spaRouteSequence;
+    bool current() => mounted && !_switchingAndroidTab && tabs.activeTabId == tab.id &&
+        controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence;
+    bool restored = false;
+    try {
+      final actual = await controller.getUrl().timeout(const Duration(seconds: 2));
+      if (!current() || actual == null || AndroidTabsService.normalizedRoute(actual.toString()) != route) return;
+      final expected = jsonEncode(route);
+      final text = jsonEncode(draft);
+      final value = await controller.evaluateJavascript(source: '''(() => {
+        const url = new URL(location.href); url.hash = '';
+        if (url.href !== new URL($expected).href) return false;
+        const composers = [...document.querySelectorAll('textarea[placeholder="Message..."],textarea[maxlength="10000"]')]
+          .filter(el => el.isConnected && el.getClientRects().length && el.getAttribute('aria-hidden') !== 'true' &&
+            el.getAttribute('data-testid') !== 'MarkdownTextarea-AutosizeMeasure' &&
+            !el.closest('[id^="message-"],#ds-qol-panel,#ds-chat-export-modal'));
+        if (composers.length !== 1) return false;
+        const el = composers[0];
+        if (el.value || el.disabled || el.readOnly || (el.maxLength > 0 && $text.length > el.maxLength)) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (!setter) return false;
+        setter.call(el, $text);
+        el.dispatchEvent(new Event('input', {bubbles:true}));
+        return el.value === $text;
+      })()''').timeout(const Duration(seconds: 2));
+      if (!current()) return;
+      restored = value == true;
+      // Keep the backup until the next successful capture; React may rerender.
+    } catch (_) {
+      // Never log draft content or automatically retry a write.
+    }
+    if (current() && messenger != null && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(content: Text(restored
+          ? 'Draft restored. Review it before sending.'
+          : 'Draft kept. Open its exact chat with an empty composer and retry.')));
+    }
   }
 
   void _showAndroidTabs() {
@@ -2496,7 +2622,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                             leading: Icon(
                               tab.isHome
                                   ? Icons.home_outlined
-                                  : Icons.chat_bubble_outline,
+                                  : tab.pinned ? Icons.push_pin : Icons.chat_bubble_outline,
                               color: active
                                   ? Colors.deepPurpleAccent
                                   : Colors.white70,
@@ -2523,16 +2649,44 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                                         color: Colors.deepPurpleAccent,
                                       )
                                     : null)
-                                : IconButton(
+                                : Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      PopupMenuButton<String>(
+                                        tooltip: 'Tab actions',
+                                        onSelected: (action) {
+                                          if (_switchingAndroidTab) return;
+                                          if (action == 'pin') tabs.togglePin(tab.id);
+                                          if (action == 'up') tabs.moveTab(tab.id, -1);
+                                          if (action == 'down') tabs.moveTab(tab.id, 1);
+                                        },
+                                        itemBuilder: (_) => [
+                                          PopupMenuItem(value: 'pin', child: Text(tab.pinned ? 'Unpin' : 'Pin')),
+                                          const PopupMenuItem(value: 'up', child: Text('Move up')),
+                                          const PopupMenuItem(value: 'down', child: Text('Move down')),
+                                        ],
+                                      ),
+                                      IconButton(
                                     tooltip: 'Close tab',
                                     icon: const Icon(Icons.close),
-                                    onPressed: () {
+                                    onPressed: () async {
                                       if (_switchingAndroidTab) return;
-                                      final wasActive =
-                                          tabs.activeTabId == tab.id;
+                                      final wasActive = tabs.activeTabId == tab.id;
+                                      if (wasActive) {
+                                        try {
+                                          await _saveActiveAndroidTabState(allowDuringSwitch: true)
+                                              .timeout(const Duration(seconds: 4));
+                                        } catch (_) {
+                                          return;
+                                        }
+                                        if (!mounted || !sheetContext.mounted || _switchingAndroidTab ||
+                                            tabs.activeTabId != tab.id) {
+                                          return;
+                                        }
+                                      }
                                       final next = tabs.closeTab(tab.id);
 
-                                      if (wasActive && next != null) {
+                                      if (wasActive && next != null && sheetContext.mounted) {
                                         Navigator.pop(sheetContext);
                                         _switchToAndroidTab(
                                           next,
@@ -2540,6 +2694,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                                         );
                                       }
                                     },
+                                      ),
+                                    ],
                                   ),
                             onTap: () {
                               Navigator.pop(sheetContext);
@@ -2553,11 +2709,34 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     ListTile(
                       leading: const Icon(Icons.filter_1_outlined),
                       title: const Text('Close other chat tabs'),
-                      subtitle: const Text('Home is always kept'),
+                      subtitle: const Text('Home and pinned chats are kept'),
                       onTap: () {
                         tabs.closeOtherChatTabs(tabs.activeTabId);
                       },
                     ),
+                    if (_androidTabDrafts.containsKey(AndroidTabsService.normalizedRoute(tabs.activeTab?.url ?? '')))
+                      ListTile(
+                        leading: const Icon(Icons.edit_note),
+                        title: const Text('Restore saved draft'),
+                        subtitle: const Text('Session only; never overwrites current text'),
+                        onTap: () {
+                          Navigator.pop(sheetContext);
+                          unawaited(_restoreAndroidTabDraft());
+                        },
+                      ),
+                    if (tabs.recentlyClosed.isNotEmpty)
+                      ListTile(
+                        leading: const Icon(Icons.undo),
+                        title: const Text('Reopen last closed chat'),
+                        subtitle: Text(tabs.recentlyClosed.first.title,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        onTap: () {
+                          if (_switchingAndroidTab) return;
+                          final restored = tabs.reopenLastClosed();
+                          Navigator.pop(sheetContext);
+                          if (restored != null) _switchToAndroidTab(restored);
+                        },
+                      ),
                     ListTile(
                       leading: const Icon(Icons.settings_outlined),
                       title: const Text('Android tab settings'),
@@ -3334,24 +3513,44 @@ $source
       handlerName: 'storageGet',
       callback: (args) async {
         final clock = Stopwatch()..start();
-        if (!await _isCurrentUrlTrusted(controller)) return '{}';
+        final diagnostics = AndroidReadDiagnostics.instance;
+        final stamp = diagnostics.start();
+        final key = _webViewKey;
+        final nav = _navigationSequence;
+        // Generic storage is document-scoped, not SPA-route-scoped. Let
+        // reads finish on same-document route changes rather than return {}.
+        bool current() => mounted && key == _webViewKey && nav == _navigationSequence &&
+            controller == _webController && !_rendererExitBlocksCurrentWebView;
+        if (!await _isCurrentUrlTrusted(controller) || !current()) {
+          diagnostics.finish(stamp, stale: true);
+          return '{}';
+        }
         final trustedMs = clock.elapsedMilliseconds;
         try {
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final result = await settingsService.storageGetJson(keys);
+          final result = await settingsService.storageGetJson(keys, isCurrent: current);
           final response = result.response;
           final total = clock.elapsedMilliseconds;
-          if (total >= 100 && _shouldPersistDiagnostic('native-storage-get',
-              cooldown: const Duration(seconds: 15))) {
+          final stale = !current();
+          final sample = diagnostics.finish(stamp, stale: stale);
+          if (!sample.eligible || (total >= 100 && _shouldPersistDiagnostic('native-storage-get',
+              cooldown: const Duration(seconds: 15)))) {
             unawaited(_appLog.log('NativeStorage', 'main read total=${total}ms '
                 'trust=${trustedMs}ms decodeKeys=${readStart - trustedMs}ms '
-                'projection=${total - readStart}ms '
+                'projection=${total - readStart}ms snapshotMs=${result.snapshotMs} '
+                'queueMs=${result.queueMs} workerElapsedMs=${result.workerMs} '
+                'dispatchWaitMs=${result.dispatchMs} ${sample.fields} '
                 'keys=${result.keyCount} chars=${response.length}'));
           }
-          return response;
+          return stale ? '{}' : response;
+        } on AndroidReadCanceled catch (e) {
+          final sample = diagnostics.finish(stamp, canceled: true);
+          unawaited(_appLog.log('NativeStorage', 'main read canceled reason=${e.reason} ${sample.fields}'));
+          return '{}';
         } catch (e) {
+          diagnostics.finish(stamp, canceled: true);
           debugPrint('[Bridge] storageGet error: $e');
           return '{}';
         }
@@ -6178,11 +6377,13 @@ $source
         '${updates.androidCompatibilityReport}; loader=$loader; '
         'assetLoad=${widget.bundleService.lastAssetLoadTiming}; '
         'hashVerification=${updates.lastHashVerificationTiming}');
+    await _appLog.log('NativeStorage', 'Session read summary: ${AndroidReadDiagnostics.instance.summary}');
     await _appLog.log('NativeLifecycle',
         'webViewsCreated=$_nativeWebViewsCreated; '
         'rendererExits=$_nativeRendererExits; '
         'backgroundRendererExits=$_nativeBackgroundRendererExits; '
-        'confirmedCrashes=$_nativeConfirmedCrashes; '
+        'confirmedCrashes=$_nativeConfirmedCrashes; counterScope=webview-renderer-only; '
+        'startupFallbackAttempts=$_startupFallbackAttempts; startupFallbackVerified=$_startupFallbackVerified; '
         'recoveryAttempts=$_nativeRecoveryRequests; '
         'bridgeUnready=$_nativeBridgeUnready; '
         'bridgeStale=$_nativeBridgeStale; '
