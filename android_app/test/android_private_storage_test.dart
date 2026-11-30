@@ -24,7 +24,9 @@ void main() {
     expect(AndroidPrivateStorage.supportsVersion('0.3.3'), isTrue);
     expect(AndroidPrivateStorage.supportsVersion('0.3.4'), isTrue);
     expect(AndroidPrivateStorage.supportsVersion('0.3.5'), isTrue);
-    for (final version in ['0.3.2', '0.3.6', '0.3.50', 'v0.3.5', '']) {
+    expect(AndroidPrivateStorage.supportsVersion('0.3.6'), isTrue);
+    expect(AndroidPrivateStorage.supportsVersion('0.3.7'), isTrue);
+    for (final version in ['0.3.2', '0.3.8', '0.3.50', 'v0.3.5', '']) {
       expect(AndroidPrivateStorage.supportsVersion(version), isFalse);
     }
   });
@@ -35,8 +37,22 @@ void main() {
     );
     expect(invalid, contains('Invalid private storage scope'));
   });
+  test('0.3.6 proceeds to the same scope validation', () async {
+    final invalid = await AndroidPrivateStorage.request(
+      {'type': 'DS_CHAT_EXPORT_CHECKPOINT'},
+      url: 'https://spicychat.ai/chat/invalid', version: '0.3.6',
+    );
+    expect(invalid, contains('Invalid private storage scope'));
+  });
+  test('0.3.7 still rejects an invalid conversation scope', () async {
+    final invalid = await AndroidPrivateStorage.request(
+      {'type': 'DS_CHAT_EXPORT_CHECKPOINT'},
+      url: 'https://spicychat.ai/chat/invalid', version: '0.3.7',
+    );
+    expect(invalid, contains('Invalid private storage scope'));
+  });
   test('unknown QoL versions and invalid settings action fail before native request', () async {
-    final incompatible = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: 'https://spicychat.ai', version: '0.3.6');
+    final incompatible = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: 'https://spicychat.ai', version: '0.3.8');
     expect(incompatible, contains('requires reviewed QoL'));
     final invalid = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: '', version: '0.3.3', settings: true);
     expect(invalid, contains('Invalid Settings operation'));

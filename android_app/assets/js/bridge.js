@@ -253,7 +253,9 @@
 
     sendMessage(message, callback) {
       // DS_ANDROID_034_SCT_GUARD: block desktop-only SCT at the JS boundary.
-      if (String(message?.type || "").startsWith("DS_SCT_")) {
+      if (String(message?.type || "").startsWith("DS_SCT_") ||
+          String(message?.type || "").startsWith("DSQ_STATS_") ||
+          String(message?.type || "").startsWith("DSQ_YOUR_STATS_")) {
         const response = { ok: false, status: "unsupported-on-android" };
         if (typeof callback === "function") queueMicrotask(() => callback(response));
         return Promise.resolve(response);

@@ -37,7 +37,7 @@ internal class QolPrivateStorage(private val context: Context) {
     private var installed = false
     private var timeout: Runnable? = null
     private val idle = Runnable { if (active == null && queue.isEmpty()) dropWebView() }
-    private val quotaActions = setOf("record", "summary", "bind", "scopeInfo", "gap", "clear", "resetEstimate", "export", "historyTime", "nativeNotice")
+    private val quotaActions = setOf("record", "summary", "bind", "scopeInfo", "gap", "clear", "resetEstimate", "export", "historyTime", "nativeNotice", "pending", "recoverHistory")
     private val exportActions = setOf("get", "page", "commit", "append", "clear", "release", "download-status")
     private fun failure(reply: MethodChannel.Result, reason: String) {
         reply.success(JSONObject().put("ok", false).put("error", reason).toString())

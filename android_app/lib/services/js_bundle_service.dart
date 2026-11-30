@@ -216,7 +216,12 @@ class JsBundleService extends ChangeNotifier {
       final normalized = source.replaceAll('\r\n', '\n');
       final bytes = utf8.encode(normalized);
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '6be614c9bc44944f11499f5cafe548652f2b7b8a') {
+      if (const {'0.3.6', '0.3.7'}.contains(_extensionVersion) &&
+          blob == '968aa06be55ad19e81d27e0b00014a8f930c138f') {
+        return await rootBundle.loadString('assets/native/chat-export-036.js');
+      }
+      if (const {'0.3.3', '0.3.4', '0.3.5'}.contains(_extensionVersion) &&
+          blob == '6be614c9bc44944f11499f5cafe548652f2b7b8a') {
         return await rootBundle.loadString('assets/native/chat-export-033.js');
       }
     }
@@ -225,6 +230,17 @@ class JsBundleService extends ChangeNotifier {
 
   static String _androidDesktopOnlySource(String path, String source) {
     final file = path.replaceAll('\\', '/');
+    // DS_ANDROID_037_STATS_GUARD: the desktop dashboard and its idle worker
+    // are not available in Android. Do not change the synced preference.
+    if (file.endsWith('/your-stats-native.js')) {
+      return '// Your Stats dashboard is unavailable on Android.';
+    }
+    if (file.endsWith('/sidebar.js')) {
+      source = source.replaceFirst(
+        'if(!nav||settings.enabled===false||!statsSidebarEnabled){existing?.remove();return;}',
+        'if(true){existing?.remove();return;}',
+      );
+    }
     // DS_ANDROID_031_RELIABILITY_V1: block SCT runtime; keep Options readers
     // so synced desktop values are not silently reset by Android autosave.
     if (file.endsWith('/creator-tools-integration.js') &&
@@ -1293,6 +1309,15 @@ $earlyMainSource
     }
 
     var html = htmlSource;
+    // A desktop extension page cannot run in the Android options WebView.
+    // Replace only its links, leaving unrelated options and settings intact.
+    html = html.replaceAll(
+      '<a href="your-stats.html" target="_blank" rel="noopener">Your Stats — account activity, history and statistics</a>',
+      '<span>Your Stats — unavailable in the Android app</span>',
+    ).replaceAll(
+      '<a class="button-link" href="your-stats.html#idle" target="_blank" rel="noopener">Account-verified Favorites backup and idle scanning</a>',
+      '<span>Account-verified Favorites backup and idle scanning — desktop only</span>',
+    );
 
     // v0.2.92: Creator Backups moved from an eager options.html script tag to
     // a JS-created deferred script. Android Settings is an inlined HTML page,

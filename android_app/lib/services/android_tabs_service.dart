@@ -16,6 +16,9 @@ class AndroidTabsService extends ChangeNotifier {
   static const _maxTabsKey = 'android.chatTabs.maxChatTabs';
   static const _tabsKey = 'android.chatTabs.savedTabs';
   static const _activeKey = 'android.chatTabs.activeTabId';
+  static const _stateKey = 'android.chatTabs.stateV2';
+  Future<void> _writeLane = Future<void>.value();
+  int _writeRevision = 0;
 
   static const homeId = 'home';
   static const homeUrl = 'https://spicychat.ai/';
@@ -73,30 +76,33 @@ class AndroidTabsService extends ChangeNotifier {
     final uri = Uri.tryParse(raw);
     if (uri == null) return false;
     final host = uri.host.toLowerCase();
-    return host == 'spicychat.ai' || host.endsWith('.spicychat.ai');
+    return uri.scheme == 'https' && uri.userInfo.isEmpty && uri.port == 443 &&
+        (host == 'spicychat.ai' || host == 'www.spicychat.ai');
   }
 
   static bool isChatUrl(String raw) {
     final uri = Uri.tryParse(raw);
     if (uri == null || !isSpicyChatUrl(raw)) return false;
-    return uri.path == '/chat' || uri.path.startsWith('/chat/');
+    final parts = uri.pathSegments;
+    final index = parts.isNotEmpty && RegExp(r'^[a-z]{2}$', caseSensitive: false).hasMatch(parts.first) ? 1 : 0;
+    return parts.length > index && parts[index] == 'chat';
   }
 
   static String normalizedRoute(String raw) {
     final uri = Uri.tryParse(raw);
     if (uri == null) return raw;
-    return uri.replace(fragment: '').toString();
+    return uri.removeFragment().toString();
   }
 
   static List<String> _chatIdentityParts(String raw) {
     final uri = Uri.tryParse(raw);
     if (uri == null) return const <String>[];
+    if (!isChatUrl(raw)) return const <String>[];
     final parts = uri.pathSegments;
-    if (parts.isEmpty || parts.first != 'chat') return const <String>[];
-
+    final index = parts.first == 'chat' ? 0 : 1;
     final identity = <String>[];
-    if (parts.length >= 2) identity.add(parts[1]);
-    if (parts.length >= 3) identity.add(parts[2]);
+    if (parts.length > index + 1 && parts[index + 1].isNotEmpty) identity.add(parts[index + 1]);
+    if (parts.length > index + 2 && parts[index + 2].isNotEmpty) identity.add(parts[index + 2]);
     return identity;
   }
 
@@ -111,6 +117,15 @@ class AndroidTabsService extends ChangeNotifier {
     // conversation, but not to collapse two already-resolved conversations.
     if (aa.length == 1 || bb.length == 1) return true;
     return aa[1] == bb[1];
+  }
+
+  // Exact route, same resolved conversation, or a temporary route resolving
+  // into its own conversation. Never match a resolved target to a bot-only URL.
+  static bool matchesTargetRoute(String target, String actual) {
+    if (!isSpicyChatUrl(target) || !isSpicyChatUrl(actual)) return false;
+    if (normalizedRoute(target) == normalizedRoute(actual)) return true;
+    if (!sameChat(target, actual)) return false;
+    return !_hasConversationId(target) || _hasConversationId(actual);
   }
 
   static bool _hasConversationId(String raw) {
@@ -158,32 +173,39 @@ class AndroidTabsService extends ChangeNotifier {
   }
 
   void _loadSavedTabs() {
-    final raw = _prefs?.getString(_tabsKey);
+    final snapshot = _prefs?.getString(_stateKey);
+    final raw = snapshot ?? _prefs?.getString(_tabsKey);
     if (raw == null || raw.trim().isEmpty) return;
 
     try {
       final decoded = jsonDecode(raw);
-      if (decoded is! List) return;
+      final rows = snapshot == null ? decoded : (decoded is Map ? decoded['tabs'] : null);
+      if (rows is! List) throw const FormatException('Invalid tab snapshot');
 
       _tabs.clear();
-      for (final item in decoded) {
+      final seen = <String>{};
+      for (final item in rows) {
         if (item is! Map) continue;
         final tab = AndroidChatTab.fromJson(
           Map<String, dynamic>.from(item),
         );
-        if (tab.id.isEmpty || !isSpicyChatUrl(tab.url)) continue;
+        if (tab.id.isEmpty || !isSpicyChatUrl(tab.url) || !seen.add(tab.id)) continue;
+        if (!tab.scrollY.isFinite || tab.scrollY < 0) tab.scrollY = 0;
         _tabs.add(tab);
       }
 
       _ensureHome();
-      _trimToLimit();
-
-      final savedActive = _prefs?.getString(_activeKey);
+      final savedActive = snapshot == null ? _prefs?.getString(_activeKey)
+          : (decoded as Map)['activeTabId']?.toString();
       if (savedActive != null && tabById(savedActive) != null) {
         _activeTabId = savedActive;
       } else {
         _activeTabId = homeId;
       }
+      final savedPrevious = snapshot == null ? null : (decoded as Map)['previousTabId']?.toString();
+      _previousTabId = savedPrevious != _activeTabId && savedPrevious != null && tabById(savedPrevious) != null
+          ? savedPrevious : null;
+      _trimToLimit();
     } catch (e) {
       debugPrint('[AndroidTabs] Could not parse saved tabs: $e');
       _tabs
@@ -205,24 +227,44 @@ class AndroidTabsService extends ChangeNotifier {
     }
   }
 
-  Future<void> _persistTabs() async {
-    if (!_enabled || !_restoreAfterRestart) return;
-    final prefs = _prefs;
-    if (prefs == null) return;
+  Future<void> _queueTabWrite(Future<void> Function() write) {
+    final task = _writeLane.then((_) => write());
+    _writeLane = task.catchError((Object error, StackTrace stack) {
+      debugPrint('[AndroidTabs] Could not save tab state: $error');
+    });
+    return _writeLane;
+  }
 
-    try {
-      await prefs.setString(
-        _tabsKey,
-        jsonEncode(_tabs.map((tab) => tab.toJson()).toList()),
-      );
-      await prefs.setString(_activeKey, _activeTabId);
-    } catch (e) {
-      debugPrint('[AndroidTabs] Could not save tab state: $e');
-    }
+  Future<void> _persistTabs() {
+    if (!_enabled || !_restoreAfterRestart) return Future<void>.value();
+    final prefs = _prefs;
+    if (prefs == null) return Future<void>.value();
+    final revision = ++_writeRevision;
+    final snapshot = jsonEncode({
+      'tabs': _tabs.map((tab) => tab.toJson()).toList(),
+      'activeTabId': _activeTabId,
+      'previousTabId': _previousTabId,
+    });
+    return _queueTabWrite(() async {
+      if (revision != _writeRevision || !_enabled || !_restoreAfterRestart) return;
+      if (!await prefs.setString(_stateKey, snapshot)) {
+        throw StateError('Tab snapshot write failed');
+      }
+    });
+  }
+
+  Future<void> _clearPersistedTabs() {
+    ++_writeRevision;
+    final prefs = _prefs;
+    return _queueTabWrite(() async {
+      if (prefs == null) return;
+      await prefs.remove(_stateKey);
+      await prefs.remove(_tabsKey);
+      await prefs.remove(_activeKey);
+    });
   }
 
   void _persistSoon() {
-    unawaited(_persistPreferences());
     unawaited(_persistTabs());
   }
 
@@ -238,13 +280,11 @@ class AndroidTabsService extends ChangeNotifier {
 
     if (!value) {
       // Opt-out is clean: no stale tab state is kept behind the scenes.
-      try {
-        await _prefs?.remove(_tabsKey);
-        await _prefs?.remove(_activeKey);
-      } catch (_) {}
+      await _clearPersistedTabs();
     }
 
     await _persistPreferences();
+    if (value) await _persistTabs();
     notifyListeners();
   }
 
@@ -253,10 +293,7 @@ class AndroidTabsService extends ChangeNotifier {
     _restoreAfterRestart = value;
 
     if (!value) {
-      try {
-        await _prefs?.remove(_tabsKey);
-        await _prefs?.remove(_activeKey);
-      } catch (_) {}
+      await _clearPersistedTabs();
     } else {
       await _persistTabs();
     }
@@ -453,12 +490,14 @@ class AndroidTabsService extends ChangeNotifier {
     required double scrollY,
     String? title,
     bool notify = false,
+    String? expectedTabId,
   }) async {
     if (!_enabled) {
       return;
     }
     final tab = activeTab;
-    if (tab == null || !isSpicyChatUrl(url)) {
+    if (tab == null || (expectedTabId != null && tab.id != expectedTabId) ||
+        !isSpicyChatUrl(url)) {
       return;
     }
 
@@ -548,10 +587,7 @@ class AndroidTabsService extends ChangeNotifier {
     _activeTabId = homeId;
     _previousTabId = null;
 
-    try {
-      await _prefs?.remove(_tabsKey);
-      await _prefs?.remove(_activeKey);
-    } catch (_) {}
+    await _clearPersistedTabs();
 
     if (_enabled && _restoreAfterRestart) {
       await _persistTabs();

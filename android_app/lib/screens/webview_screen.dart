@@ -139,6 +139,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   String? _pendingTabSwitchId;
   double? _pendingTabRestoreScrollY;
   bool _switchingAndroidTab = false;
+  int _androidTabSwitchEpoch = 0;
+  Timer? _androidTabSwitchTimer;
+  bool _androidTabRestoreRunning = false;
   bool _tabsEnabledAtSettingsOpen = false;
 
   // Native top-bar cog geometry. Sample only on load/route/settings changes;
@@ -197,6 +200,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    ++_androidTabSwitchEpoch;
+    _androidTabSwitchTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _healthTimer?.cancel();
     _cancelStartupInjectionFallback();
@@ -1628,6 +1633,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                       _rendererExitBlocksCurrentWebView) {
                     return;
                   }
+                  _finishAndroidTabSwitch(_androidTabSwitchEpoch);
+                  ++_androidTabSwitchEpoch;
                   _rendererUnresponsiveSince = null;
                   _cancelStartupInjectionFallback();
                   setState(() {
@@ -1972,7 +1979,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
             .replace(/^SpicyChat\s*[|–—-]\s*/i, '')
             .trim();
         })()''',
-      );
+      ).timeout(const Duration(seconds: 2));
 
       final title = value?.toString().trim() ?? '';
       if (title.isEmpty || title.toLowerCase() == 'spicychat') {
@@ -1984,8 +1991,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _saveActiveAndroidTabState({bool includeTitle = true}) async {
-    if (!mounted) return;
+  Future<void> _saveActiveAndroidTabState({bool includeTitle = true, bool allowDuringSwitch = false}) async {
+    if (!mounted || (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) return;
 
     final tabsService = Provider.of<AndroidTabsService>(
       context,
@@ -1993,11 +2000,21 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     );
     if (!tabsService.enabled) return;
 
+    final tabId = tabsService.activeTabId;
+    final route = _lastKnownUrl;
+    final scrollY = _scrollByUrl[route] ?? _lastScrollY;
+    final nav = _navigationSequence;
+    final spa = _spaRouteSequence;
+    final key = _webViewKey;
     final title = includeTitle ? await _readAndroidTabTitle() : null;
+    if (!mounted || key != _webViewKey || nav != _navigationSequence ||
+        spa != _spaRouteSequence || route != _lastKnownUrl ||
+        tabId != tabsService.activeTabId ||
+        (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) {
+      return;
+    }
     await tabsService.updateActiveState(
-      url: _lastKnownUrl,
-      scrollY: _scrollByUrl[_lastKnownUrl] ?? _lastScrollY,
-      title: title,
+      url: route, scrollY: scrollY, title: title, expectedTabId: tabId,
     );
   }
 
@@ -2010,17 +2027,25 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
 
     final generation = ++_tabTitleRefreshGeneration;
     final tabId = tabsService.activeTabId;
+    final route = _lastKnownUrl;
+    final nav = _navigationSequence;
+    final spa = _spaRouteSequence;
+    final key = _webViewKey;
     Future<void>.delayed(const Duration(milliseconds: 900), () async {
       // One latest title lookup per active tab/route, not one per history
       // event. Never run an old lookup after switching apps or tab routes.
       if (!mounted || !_appIsResumed || !tabsService.enabled ||
-          generation != _tabTitleRefreshGeneration ||
+          generation != _tabTitleRefreshGeneration || _switchingAndroidTab || _pendingTabSwitchId != null ||
+          route != _lastKnownUrl || nav != _navigationSequence ||
+          spa != _spaRouteSequence || key != _webViewKey ||
           tabsService.activeTabId != tabId) {
         return;
       }
       final title = await _readAndroidTabTitle();
       if (title == null || !mounted ||
-          generation != _tabTitleRefreshGeneration ||
+          generation != _tabTitleRefreshGeneration || _switchingAndroidTab || _pendingTabSwitchId != null ||
+          route != _lastKnownUrl || nav != _navigationSequence ||
+          spa != _spaRouteSequence || key != _webViewKey ||
           tabsService.activeTabId != tabId) {
         return;
       }
@@ -2028,6 +2053,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         url: _lastKnownUrl,
         scrollY: _scrollByUrl[_lastKnownUrl] ?? _lastScrollY,
         title: title,
+        expectedTabId: tabId,
         notify: true,
       );
     });
@@ -2056,14 +2082,20 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     if (result.activeTabChanged && !result.created && result.tab.scrollY > 0) {
       final targetId = result.tab.id;
       final restoreY = result.tab.scrollY;
+      final nav = _navigationSequence;
+      final spa = _spaRouteSequence;
+      final key = _webViewKey;
+      final controller = _webController;
       Future<void>.delayed(const Duration(milliseconds: 850), () async {
         if (!mounted ||
             tabsService.activeTabId != targetId ||
+            nav != _navigationSequence || spa != _spaRouteSequence ||
+            key != _webViewKey || controller != _webController ||
             _switchingAndroidTab) {
           return;
         }
         try {
-          await _webController?.evaluateJavascript(
+          await controller?.evaluateJavascript(
             source: 'window.scrollTo(0, ${restoreY.round()});',
           );
         } catch (_) {}
@@ -2071,98 +2103,203 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     }
   }
 
-  void _restorePendingAndroidTabScroll(
-    InAppWebViewController controller,
-  ) {
-    final tabId = _pendingTabSwitchId;
-    final restoreY = _pendingTabRestoreScrollY;
-    if (tabId == null) return;
-
+  void _finishAndroidTabSwitch(int epoch) {
+    if (epoch != _androidTabSwitchEpoch) {
+      return;
+    }
+    ++_androidTabSwitchEpoch;
+    _androidTabSwitchTimer?.cancel();
+    _androidTabSwitchTimer = null;
     _pendingTabSwitchId = null;
     _pendingTabRestoreScrollY = null;
+    _switchingAndroidTab = false;
+    _androidTabRestoreRunning = false;
+  }
 
-    Future<void>.delayed(const Duration(milliseconds: 700), () async {
-      if (!mounted) return;
-
-      final tabsService = Provider.of<AndroidTabsService>(
-        context,
-        listen: false,
-      );
-      if (!tabsService.enabled || tabsService.activeTabId != tabId) {
-        _switchingAndroidTab = false;
+  Future<void> _reconcileAndroidTabSwitch(
+    InAppWebViewController controller, int epoch,
+  ) async {
+    if (!mounted || epoch != _androidTabSwitchEpoch) {
+      return;
+    }
+    final tabs = context.read<AndroidTabsService>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final actual = await controller.getUrl().timeout(const Duration(seconds: 2));
+      if (!mounted || epoch != _androidTabSwitchEpoch || _webController != controller) {
         return;
       }
-
-      if (restoreY != null && restoreY > 0) {
-        try {
-          await controller.evaluateJavascript(
-            source: 'window.scrollTo(0, ${restoreY.round()});',
-          );
-        } catch (_) {}
+      if (actual != null && tabs.enabled && AndroidTabsService.isSpicyChatUrl(actual.toString())) {
+        final route = actual.toString();
+        final active = tabs.activeTab;
+        if (active == null || !AndroidTabsService.matchesTargetRoute(active.url, route)) {
+          final existing = tabs.tabs.where((tab) => AndroidTabsService.matchesTargetRoute(tab.url, route));
+          if (existing.isNotEmpty) {
+            tabs.activateTab(existing.first.id);
+          } else {
+            tabs.adoptCurrentPage(url: route, scrollY: 0);
+          }
+        }
+        _lastKnownUrl = route;
+        _initialWebUri = WebUri(route);
       }
+    } catch (_) {
+      // Do not force a reload or discard the selected tab on an uncertain result.
+    } finally {
+      if (mounted && epoch == _androidTabSwitchEpoch) {
+        _finishAndroidTabSwitch(epoch);
+        _scheduleActiveAndroidTabTitleRefresh();
+        if (messenger != null && messenger.mounted) {
+          messenger.showSnackBar(const SnackBar(
+            content: Text('Tab switch could not be fully verified. Check the selected chat or retry.'),
+          ));
+        }
+      }
+    }
+  }
 
-      _lastScrollY = restoreY ?? 0;
-      _scrollByUrl[_lastKnownUrl] = _lastScrollY;
-      _switchingAndroidTab = false;
-      _scheduleActiveAndroidTabTitleRefresh();
-    });
+  void _restorePendingAndroidTabScroll(InAppWebViewController controller) {
+    final tabId = _pendingTabSwitchId;
+    final restoreY = _pendingTabRestoreScrollY ?? 0;
+    if (tabId == null || _androidTabRestoreRunning || !mounted) {
+      return;
+    }
+    final epoch = _androidTabSwitchEpoch;
+    final key = _webViewKey;
+    final tabs = context.read<AndroidTabsService>();
+    _androidTabRestoreRunning = true;
+    bool current() => mounted && epoch == _androidTabSwitchEpoch &&
+        key == _webViewKey && _webController == controller &&
+        !_rendererExitBlocksCurrentWebView && _pendingTabSwitchId == tabId &&
+        tabs.activeTabId == tabId && tabs.enabled;
+    unawaited(() async {
+      try {
+        // Wait only while the exact target is loading; stale load callbacks
+        // must never consume the pending restore for a different chat.
+        for (var attempt = 0; attempt < 4 && current(); attempt++) {
+          final actual = await controller.getUrl().timeout(const Duration(seconds: 2));
+          if (!current()) {
+            return;
+          }
+          final target = tabs.tabById(tabId);
+          if (actual == null || target == null ||
+              !AndroidTabsService.matchesTargetRoute(target.url, actual.toString())) {
+            return;
+          }
+          final route = actual.toString();
+          final expected = jsonEncode(AndroidTabsService.normalizedRoute(route));
+          final y = restoreY.isFinite && restoreY > 0 ? restoreY.round() : 0;
+          final value = await controller.evaluateJavascript(source: '''(() => {
+            const u = new URL(location.href); u.hash = '';
+            const target = new URL($expected); target.hash = '';
+            if (u.href !== target.href || document.readyState === 'loading') return null;
+            const el = document.scrollingElement;
+            if (!el) return null;
+            const max = Math.max(0, el.scrollHeight - el.clientHeight);
+            if ($y > 0 && max + 4 < $y && $attempt < 3) return null;
+            window.scrollTo(0, Math.min($y, max));
+            return Number(window.scrollY || 0);
+          })()''').timeout(const Duration(seconds: 2));
+          if (!current()) {
+            return;
+          }
+          if (value is num) {
+            _lastKnownUrl = route;
+            _initialWebUri = WebUri(route);
+            _lastScrollY = value.toDouble();
+            _scrollByUrl[route] = _lastScrollY;
+            await tabs.updateActiveState(url: route, scrollY: _lastScrollY, expectedTabId: tabId);
+            if (!current()) {
+              return;
+            }
+            _finishAndroidTabSwitch(epoch);
+            _scheduleActiveAndroidTabTitleRefresh();
+            return;
+          }
+          await Future<void>.delayed(Duration(milliseconds: 200 * (attempt + 1)));
+        }
+      } catch (_) {
+        // A later verified load callback or the switch watchdog can recover.
+      } finally {
+        if (epoch == _androidTabSwitchEpoch) {
+          _androidTabRestoreRunning = false;
+        }
+      }
+    }());
   }
 
   Future<void> _switchToAndroidTab(
     AndroidChatTab tab, {
     bool alreadyActivated = false,
   }) async {
-    if (!mounted) return;
-
-    final tabsService = Provider.of<AndroidTabsService>(
-      context,
-      listen: false,
-    );
-    if (!tabsService.enabled) return;
-
+    if (!mounted || _switchingAndroidTab || _rendererExitBlocksCurrentWebView) {
+      return;
+    }
+    final tabsService = context.read<AndroidTabsService>();
     final controller = _webController;
-    if (controller == null) return;
-
-    if (!alreadyActivated &&
-        tabsService.activeTabId == tab.id &&
+    if (!tabsService.enabled || controller == null) {
+      return;
+    }
+    if (!alreadyActivated && tabsService.activeTabId == tab.id &&
         AndroidTabsService.normalizedRoute(_lastKnownUrl) ==
             AndroidTabsService.normalizedRoute(tab.url)) {
       return;
     }
 
-    if (!alreadyActivated) {
-      await _saveActiveAndroidTabState();
-    }
-
-    final target = alreadyActivated
-        ? tabsService.tabById(tab.id)
-        : tabsService.activateTab(tab.id);
-    if (target == null) return;
-
+    final epoch = ++_androidTabSwitchEpoch;
+    ++_tabTitleRefreshGeneration;
+    _androidTabSwitchTimer?.cancel();
+    _androidTabRestoreRunning = false;
+    _pendingTabSwitchId = null;
+    _pendingTabRestoreScrollY = null;
     _switchingAndroidTab = true;
-    _pendingTabSwitchId = target.id;
-    _pendingTabRestoreScrollY = target.scrollY;
-    _lastKnownUrl = target.url;
-    _initialWebUri = WebUri(target.url);
-    _lastScrollY = 0;
-
+    final key = _webViewKey;
+    final sourceId = tabsService.activeTabId;
+    final sourceUrl = _lastKnownUrl;
+    final sourceNav = _navigationSequence;
+    final sourceSpa = _spaRouteSequence;
+    bool current() => mounted && epoch == _androidTabSwitchEpoch &&
+        key == _webViewKey && _webController == controller &&
+        !_rendererExitBlocksCurrentWebView && tabsService.enabled;
     try {
-      await controller.loadUrl(
-        urlRequest: URLRequest(url: WebUri(target.url)),
-      );
+      if (!alreadyActivated) {
+        await _saveActiveAndroidTabState(allowDuringSwitch: true).timeout(const Duration(seconds: 4));
+        if (!current()) {
+          _finishAndroidTabSwitch(epoch);
+          return;
+        }
+        if (sourceId != tabsService.activeTabId || sourceUrl != _lastKnownUrl ||
+            sourceNav != _navigationSequence || sourceSpa != _spaRouteSequence) {
+          await _reconcileAndroidTabSwitch(controller, epoch);
+          return;
+        }
+      }
+      final target = alreadyActivated ? tabsService.tabById(tab.id) : tabsService.activateTab(tab.id);
+      if (target == null) {
+        _finishAndroidTabSwitch(epoch);
+        return;
+      }
+      _pendingTabSwitchId = target.id;
+      _pendingTabRestoreScrollY = target.scrollY;
+      _lastKnownUrl = target.url;
+      _initialWebUri = WebUri(target.url);
+      _lastScrollY = 0;
+      _androidTabSwitchTimer = Timer(const Duration(seconds: 15), () {
+        if (current() && _pendingTabSwitchId == target.id) {
+          unawaited(_reconcileAndroidTabSwitch(controller, epoch));
+        } else {
+          _finishAndroidTabSwitch(epoch);
+        }
+      });
+      await controller.loadUrl(urlRequest: URLRequest(url: WebUri(target.url)))
+          .timeout(const Duration(seconds: 10));
     } catch (e, stackTrace) {
-      _switchingAndroidTab = false;
-      _pendingTabSwitchId = null;
-      _pendingTabRestoreScrollY = null;
-      unawaited(
-        _appLog.log(
-          'AndroidTabs',
-          'Could not switch to ${target.url}',
-          level: 'ERROR',
-          error: e,
-          stackTrace: stackTrace,
-        ),
-      );
+      unawaited(_appLog.log('AndroidTabs', 'Tab switch failed', level: 'ERROR', error: e, stackTrace: stackTrace));
+      if (current()) {
+        await _reconcileAndroidTabSwitch(controller, epoch);
+      } else {
+        _finishAndroidTabSwitch(epoch);
+      }
     }
   }
 
@@ -2254,9 +2391,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           }
 
           if (_tabsEnabledAtSettingsOpen && !current.enabled) {
-            _pendingTabSwitchId = null;
-            _pendingTabRestoreScrollY = null;
-            _switchingAndroidTab = false;
+            _finishAndroidTabSwitch(_androidTabSwitchEpoch);
+            ++_androidTabSwitchEpoch;
           }
 
           await _applyAndroidZoomPreference();
@@ -2267,6 +2403,12 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   void _showAndroidTabs() {
+    if (_switchingAndroidTab) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+        content: Text('Tab switch in progress.'),
+      ));
+      return;
+    }
     final tabsService = Provider.of<AndroidTabsService>(
       context,
       listen: false,
@@ -2385,6 +2527,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                                     tooltip: 'Close tab',
                                     icon: const Icon(Icons.close),
                                     onPressed: () {
+                                      if (_switchingAndroidTab) return;
                                       final wasActive =
                                           tabs.activeTabId == tab.id;
                                       final next = tabs.closeTab(tab.id);
@@ -3349,7 +3492,8 @@ $source
             return response;
           }
           // DS_ANDROID_QOL_032_LARGE_PROTOCOL_V1: no monolithic fallback.
-          if (type.startsWith('DS_SCT_')) {
+          if (type.startsWith('DS_SCT_') || type.startsWith('DSQ_STATS_') ||
+              type.startsWith('DSQ_YOUR_STATS_')) {
             return jsonEncode({'ok': false, 'status': 'unsupported-on-android'});
           }
           if (message is Map) {
