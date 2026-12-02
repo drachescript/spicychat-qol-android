@@ -507,7 +507,9 @@ globalThis.__qolPrivateDispatch = async (key,id,raw,url,settings) => {
   let result;
   try {
     const m=JSON.parse(raw);
-    const s={id:chrome.runtime.id,frameId:0,url:settings?chrome.runtime.getURL('options.html'):url,tab:{id:1,url}};
+    const senderId=Number.isSafeInteger(m._androidNativeSenderId)&&m._androidNativeSenderId>0?m._androidNativeSenderId:1;
+    delete m._androidNativeSenderId;
+    const s={id:chrome.runtime.id,frameId:0,url:settings?chrome.runtime.getURL('options.html'):url,tab:{id:senderId,url}};
     if(settings){
       if(m.type!=='DS_CHAT_EXPORT_CHECKPOINT'||!['settings-overview','settings-clear'].includes(m.action))throw Error('Invalid Settings operation');
       result=await dsqChatExportCheckpoint(m,s);

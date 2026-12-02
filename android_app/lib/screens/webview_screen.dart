@@ -80,26 +80,90 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   InAppWebViewController? _webController;
   bool _handoffInProgress = false;
   int _liveLifecycleEpoch = 0;
+  String? _liveDocumentId;
+  // A surface ID is stable for its document even when Home is reassigned
+  // to a saved chat by a native SPA route. Actual document IDs rotate.
+  String get _lifecycleTabId => 'surface-${widget._slot?.instanceId ?? 1}';
+  String get _lifecycleBootstrap => '''(() => {
+    if (location.protocol !== 'https:' || !['spicychat.ai','www.spicychat.ai'].includes(location.hostname)) return;
+    if (window.__dsAndroidTabLifecycle) return;
+    const state = Object.freeze({schema:1, epoch:0, instanceId:globalThis.crypto?.randomUUID?.() || (String(performance.timeOrigin || Date.now()) + "-" + Math.random().toString(36).slice(2)),
+      tabId:${jsonEncode(_lifecycleTabId)}, foreground:$_ownsForeground,
+      appVisible:$_appIsResumed, retained:${!_ownsForeground}, desktopTabs:false, handoff:false});
+    window.__dsAndroidTabLifecycle = state;
+    window.dispatchEvent(new CustomEvent('ds-android-tab-lifecycle-v1',{detail:state}));
+  })();''';
+
+  Future<void> _relayAuthBoundary() async {
+    final controller = _webController;
+    final id = _liveDocumentId;
+    if (!mounted || controller == null || id == null || !_ownsForeground) return;
+    try {
+      await controller.evaluateJavascript(source: '''(() => {
+        if (window.__dsAndroidTabLifecycle?.instanceId !== ${jsonEncode(id)}) return;
+        window.dispatchEvent(new StorageEvent('storage',{key:'auth'}));
+      })()''').timeout(const Duration(seconds: 2));
+    } catch (_) { /* No auth values cross this notification. */ }
+  }
+
+  bool _flushingRetainedKeys = false;
+  Future<void> _flushRetainedKeys() async {
+    final slot = widget._slot;
+    final controller = _webController;
+    final id = _liveDocumentId;
+    if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
+        !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
+        _documentQolVersion != '0.3.10') {
+      return;
+    }
+    final keys = slot.dirtyStorageKeys.toList();
+    // Remove before awaiting so new commits to the same key remain queued.
+    slot.dirtyStorageKeys.removeAll(keys);
+    _flushingRetainedKeys = true;
+    var ok = false;
+    try {
+      final result = await controller.evaluateJavascript(source: '''(() => {
+        if (window.__dsAndroidTabLifecycle?.instanceId !== ${jsonEncode(id)}) return false;
+        return window.__dsAndroidInvalidateStorageKeys?.(${jsonEncode(keys)}) === true;
+      })()''').timeout(const Duration(seconds: 2));
+      ok = result == true && mounted && _slotAlive && _liveDocumentId == id;
+    } catch (_) { /* Keep pending keys for foreground restoration. */ }
+    finally {
+      _flushingRetainedKeys = false;
+      if (!ok && _slotAlive && _liveDocumentId == id) slot.dirtyStorageKeys.addAll(keys);
+    }
+  }
   String? _documentQolVersion;
   bool get _ownsForeground => widget._host?.owns(widget._slot) ?? true;
   bool get _slotAlive => widget._host?.alive(widget._slot) ?? true;
-  bool get _foregroundBridge => _ownsForeground && !_handoffInProgress;
+  bool get _foregroundBridge => _ownsForeground && _appIsResumed && !_handoffInProgress;
 
   Future<void> _publishLiveLifecycle() async {
     final controller = _webController;
     if (controller == null || !mounted || !_slotAlive || _rendererExitBlocksCurrentWebView) return;
-    final data = jsonEncode({
-      'schema': 1, 'epoch': ++_liveLifecycleEpoch, 'instanceId': widget._slot?.instanceId ?? 1,
-      'tabId': widget._slot?.tabId ?? 'home',
-      'foreground': _foregroundBridge, 'appVisible': _appIsResumed,
-      'retained': !_ownsForeground, 'desktopTabs': false,
-    });
+    final nav = _navigationSequence;
+    final key = _webViewKey;
+    final epoch = ++_liveLifecycleEpoch;
+    bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
+        epoch == _liveLifecycleEpoch && controller == _webController && !_rendererExitBlocksCurrentWebView;
     try {
+      // Fallback for WebViews that lack true document-start injection.
+      final raw = await controller.evaluateJavascript(source: '(() => { $_lifecycleBootstrap return String(window.__dsAndroidTabLifecycle?.instanceId || ""); })()')
+          .timeout(const Duration(seconds: 2));
+      if (!current() || raw is! String || raw.isEmpty || raw.length > 160) return;
+      _liveDocumentId = raw;
+      final data = jsonEncode({
+        'schema': 1, 'epoch': epoch, 'instanceId': raw, 'tabId': _lifecycleTabId,
+        'foreground': _ownsForeground && !_handoffInProgress, 'appVisible': _appIsResumed,
+        'retained': !_ownsForeground, 'desktopTabs': false, 'handoff': _handoffInProgress,
+      });
       await controller.evaluateJavascript(source: '''(() => {
         const state = Object.freeze($data);
-        if (Number(window.__dsAndroidTabLifecycle?.epoch || 0) > state.epoch) return;
+        const prior = window.__dsAndroidTabLifecycle;
+        if (!prior || prior.instanceId !== state.instanceId || prior.tabId !== state.tabId || prior.epoch > state.epoch) return false;
         window.__dsAndroidTabLifecycle = state;
         window.dispatchEvent(new CustomEvent('ds-android-tab-lifecycle-v1', {detail: state}));
+        return true;
       })()''').timeout(const Duration(seconds: 2));
     } catch (_) { /* The native owner check remains authoritative. */ }
   }
@@ -116,7 +180,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       // foreground owner changes. Never interrupt an already-running sync.
       final handoffEpoch = ++_liveLifecycleEpoch;
       final result = await controller.evaluateJavascript(source: '''(() => {
-        if (window.__dsAndroidSyncBusy?.() === true || Number(window.__dsAndroidTabLifecycle?.epoch || 0) > $handoffEpoch) return false;
+        if (window.__dsAndroidTabLifecycle?.instanceId !== ${jsonEncode(_liveDocumentId)} ||
+            window.__dsAndroidSyncBusy?.() === true || Number(window.__dsAndroidTabLifecycle?.epoch || 0) > $handoffEpoch) return false;
         const state = Object.freeze({...window.__dsAndroidTabLifecycle, foreground:false, handoff:true, epoch:$handoffEpoch});
         window.__dsAndroidTabLifecycle = state;
         window.dispatchEvent(new CustomEvent('ds-android-tab-lifecycle-v1', {detail:state}));
@@ -130,21 +195,35 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     } catch (_) { return false; }
   }
 
-  Future<void> _onRetainedForeground() async {
+  Future<void> _onRetainedForeground({bool appResume = false}) async {
     if (!mounted || !_ownsForeground) return;
     _handoffInProgress = false;
     final host = widget._host;
     final slot = widget._slot;
+    // Notify the previously hidden runtime before publishing foreground.
+    for (var attempt = 0; _flushingRetainedKeys && attempt < 20; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (!mounted || !_ownsForeground) return;
+    }
+    await _flushRetainedKeys();
+    if (!mounted || !_ownsForeground) return;
     await _publishLiveLifecycle();
     if (!mounted || !_ownsForeground || _rendererExitBlocksCurrentWebView) return;
     if (host != null && slot != null && _lastInjectionVerified &&
         slot.seenStorageRevision != host._storageRevision) {
       final revision = host._storageRevision;
-      await _pushSettingsToWebView();
+      // QoL 0.3.10 refreshes shared keys itself after the lifecycle event.
+      // Fall back to the existing full refresh only when compact delivery failed.
+      if (_documentQolVersion != '0.3.10' || slot.dirtyStorageKeys.isNotEmpty ||
+          _flushingRetainedKeys || slot.needsFullStorageRefresh) {
+        await _pushSettingsToWebView();
+        if (revision == host._storageRevision) slot.needsFullStorageRefresh = false;
+      }
       if (!mounted || !_ownsForeground) return;
       slot.seenStorageRevision = revision;
     }
     if (!mounted || !_ownsForeground) return;
+    if (appResume) return; // The existing app-resume path owns its health checks.
     _scheduleHealthCheck('retained-tab-foreground', delay: const Duration(seconds: 3));
     _scheduleActiveAndroidTabTitleRefresh();
     _scheduleAndroidTopBarGearPosition(reason: 'tab-foreground');
@@ -306,7 +385,13 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     // times, nor run expensive JS health/layout probes on a quick return.
     final wasResumed = _appIsResumed;
     _appIsResumed = state == AppLifecycleState.resumed;
-    if (_appIsResumed != wasResumed && _slotAlive) unawaited(_publishLiveLifecycle());
+    if (_appIsResumed != wasResumed && _slotAlive) {
+      if (_appIsResumed && _ownsForeground && !_handoffInProgress) {
+        unawaited(_onRetainedForeground(appResume: true));
+      } else {
+        unawaited(_publishLiveLifecycle());
+      }
+    }
     if (!_ownsForeground) return;
     if (_appIsResumed == wasResumed) {
       return;
@@ -1231,7 +1316,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 // its earliest available injection; it cannot guarantee order.
                 initialUserScripts: UnmodifiableListView<UserScript>([
                   UserScript(
-                    source: widget.bundleService.earlyCardTokenMainScript,
+                    source: '$_lifecycleBootstrap\n${widget.bundleService.earlyCardTokenMainScript}',
                     injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
                     forMainFrameOnly: true,
                   ),
@@ -1396,6 +1481,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   }
                   _loadStartedAt = DateTime.now();
                   _navigationSequence++;
+                  _liveDocumentId = null;
+                  widget._slot?.work.reset();
                   _lastInjectionVerified = false;
                   _lastNavigationCause = _recoveringWebView
                       ? 'native-recovery' : _appIsResumed
@@ -3710,6 +3797,25 @@ $source
       },
     );
 
+    controller.addJavaScriptHandler(
+      handlerName: 'dsAndroidActivityHint',
+      callback: (args) async {
+        final slot = widget._slot;
+        final host = widget._host;
+        final id = _liveDocumentId;
+        final epoch = _liveLifecycleEpoch;
+        if (slot == null || host == null || id == null || args.length != 1 || args.first is! Map ||
+            !await _isCurrentUrlTrusted(controller, allowBackground: true) ||
+            _liveDocumentId != id || epoch != _liveLifecycleEpoch) {
+          return false;
+        }
+        final accepted = slot.work.activity(args.first as Map, instanceId: id,
+            tabId: _lifecycleTabId, epoch: epoch, wall: DateTime.now().millisecondsSinceEpoch, now: host._now);
+        if (accepted) host._armIdle();
+        return accepted;
+      },
+    );
+
     // Handle chrome.storage.local.get()
     controller.addJavaScriptHandler(
       handlerName: 'storageGet',
@@ -3725,7 +3831,7 @@ $source
             controller == _webController && !_rendererExitBlocksCurrentWebView;
         if (!await _isCurrentUrlTrusted(controller, allowBackground: true) || !current()) {
           diagnostics.finish(stamp, stale: true);
-          return '{}';
+          return jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'document-stale'});
         }
         final trustedMs = clock.elapsedMilliseconds;
         try {
@@ -3746,15 +3852,15 @@ $source
                 'dispatchWaitMs=${result.dispatchMs} ${sample.fields} '
                 'keys=${result.keyCount} chars=${response.length}'));
           }
-          return stale ? '{}' : response;
+          return stale ? jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'document-stale'}) : response;
         } on AndroidReadCanceled catch (e) {
           final sample = diagnostics.finish(stamp, canceled: true);
           unawaited(_appLog.log('NativeStorage', 'main read canceled reason=${e.reason} ${sample.fields}'));
-          return '{}';
+          return jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'document-stale'});
         } catch (e) {
           diagnostics.finish(stamp, canceled: true);
           debugPrint('[Bridge] storageGet error: $e');
-          return '{}';
+          return jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'storage-read-failed'});
         }
       },
     );
@@ -3763,12 +3869,12 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageGetKeys',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return <String>[];
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return {'__dsAndroidStorageError': true, 'error': 'document-stale'};
         try {
           return await settingsService.storageGetKeys();
         } catch (e) {
           debugPrint('[Bridge] storageGetKeys error: $e');
-          return <String>[];
+          return {'__dsAndroidStorageError': true, 'error': 'storage-read-failed'};
         }
       },
     );
@@ -3777,14 +3883,15 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageSet',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return null;
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false, 'error': 'foreground-tab-required'};
         try {
           final obj = jsonDecode(args[0].toString()) as Map<String, dynamic>;
           await settingsService.storageSet(obj);
+          return {'ok': true};
         } catch (e) {
           debugPrint('[Bridge] storageSet error: $e');
+          return {'ok': false, 'error': 'storage-write-failed'};
         }
-        return null;
       },
     );
 
@@ -3795,7 +3902,7 @@ $source
       handlerName: 'storageSetWithChanges',
       callback: (args) async {
         if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) {
-          return jsonEncode({'ok': false});
+          return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
         }
         try {
           final obj = jsonDecode(args[0].toString()) as Map<String, dynamic>;
@@ -3812,7 +3919,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageRemove',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false};
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false, 'error': 'foreground-tab-required'};
         try {
           final rawKeys = args.isNotEmpty ? args[0].toString() : '[]';
           await settingsService.storageRemove(jsonDecode(rawKeys));
@@ -3828,7 +3935,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageGetBytesInUse',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return null;
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return {'__dsAndroidStorageError': true, 'error': 'document-stale'};
         try {
           final rawKeys = args.isNotEmpty ? args[0].toString() : 'null';
           return await settingsService.storageGetBytesInUse(
@@ -3836,7 +3943,7 @@ $source
           );
         } catch (e) {
           debugPrint('[Bridge] storageGetBytesInUse error: $e');
-          return null;
+          return {'__dsAndroidStorageError': true, 'error': 'storage-read-failed'};
         }
       },
     );
@@ -3844,7 +3951,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageClear',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false};
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false, 'error': 'foreground-tab-required'};
         try {
           await settingsService.storageClear();
           return {'ok': true};
@@ -3867,10 +3974,16 @@ $source
           final type = message is Map ? (message['type'] ?? '').toString() : '';
           if (!_foregroundBridge && (message is! Map ||
               !AndroidLiveTabPolicy.allowsBackgroundRuntime(type, message['action']))) {
-            return jsonEncode({'ok': false, 'status': 'foreground-tab-required'});
+            return jsonEncode({'ok': false, 'status': 'foreground-tab-required', 'error': 'foreground-tab-required'});
           }
           // DS_ANDROID_033_PRIVATE_ENGINE_V1: document-bound quota and chat capture.
           if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM'}.contains(type)) {
+            final host = widget._host;
+            final slot = widget._slot;
+            if (!_foregroundBridge && type == 'DS_CHAT_EXPORT_CHECKPOINT' &&
+                message['action'] != 'release' && (host == null || slot == null || !slot.work.hasCheckpoint(host._now))) {
+              return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
+            }
             final version = _documentQolVersion ?? '';
             if (!AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
@@ -3896,7 +4009,16 @@ $source
             if (type == 'DS_ANDROID_CHAT_EXPORT_STREAM') {
               return jsonEncode(await AndroidPrivateStorage.instance.stream(message, '$token:${uri.path}', current));
             }
-            final response = await AndroidPrivateStorage.request(message, url: uri.toString(), version: version);
+            // Hold an admitted capture through handoff even while the worker reply is pending.
+            if (type == 'DS_CHAT_EXPORT_CHECKPOINT' && host != null && slot != null && message['action'] != 'release') {
+              slot.work.checkpoint(host._now);
+            }
+            if (type == 'DS_GENERATION_QUOTA_RESEARCH' && host != null && slot != null &&
+                message['action'] == 'pending' && message['evidence'] is Map) {
+              slot.work.pending((message['evidence'] as Map)['id'], host._now);
+            }
+            final response = await AndroidPrivateStorage.request(message, url: uri.toString(), version: version,
+                senderId: slot?.instanceId ?? 1);
             if (current()) widget._host?.recordWork(widget._slot, message, response);
             if (!current()) return jsonEncode({'ok': false, 'error': 'Document changed; reopen to verify saved data'});
             return response;

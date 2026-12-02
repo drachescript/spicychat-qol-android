@@ -216,6 +216,10 @@ class JsBundleService extends ChangeNotifier {
       final normalized = source.replaceAll('\r\n', '\n');
       final bytes = utf8.encode(normalized);
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (_extensionVersion == '0.3.10' &&
+          blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
+        return await rootBundle.loadString('assets/native/chat-export-0310.js');
+      }
       if (_extensionVersion == '0.3.9' &&
           blob == '55b263abfee66f0c0e17a4a906bf87ea14a4a0c8') {
         return await rootBundle.loadString('assets/native/chat-export-039.js');

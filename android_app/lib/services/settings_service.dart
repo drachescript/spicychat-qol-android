@@ -334,6 +334,7 @@ class SettingsService extends ChangeNotifier {
       }));
 
       _largeStringValues[key] = value;
+      _markAndroidChanged(key);
       _memoryFallback.remove(key);
       try {
         await _prefs?.remove(key);
@@ -466,6 +467,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<void> _setRaw(String key, Object? value) async {
+    _markAndroidChanged(key);
     _qolCountCache.remove(key);
     _nativeByteCounts.remove(key);
     if (value == null) {
@@ -493,6 +495,8 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<void> _removeRaw(String key) async {
+    _markAndroidChanged(key);
+    _androidRemovedStorage = true;
     _qolCountCache.remove(key);
     _nativeByteCounts.remove(key);
     _memoryFallback.remove(key);
@@ -713,6 +717,22 @@ class SettingsService extends ChangeNotifier {
   // the reported oldValue/newValue pair refer to a different write. Every
   // operation stays asynchronous, and a rejected write cannot poison the queue.
   Future<void> _pendingWebStorageDelta = Future<void>.value();
+  final Set<String> _androidChangedKeys = <String>{};
+  bool _androidRemovedStorage = false;
+  bool takeAndroidStorageRemoval() {
+    final removed = _androidRemovedStorage;
+    _androidRemovedStorage = false;
+    return removed;
+  }
+  // Keys only, never values. The single native host drains at notification time.
+  Set<String> takeAndroidChangedKeys() {
+    final keys = Set<String>.of(_androidChangedKeys);
+    _androidChangedKeys.clear();
+    return keys;
+  }
+  void _markAndroidChanged(String key) {
+    _androidChangedKeys.add(key);
+  }
 
   // A foreground handover waits for admitted shared mutations, not projections
   // or unrelated reads. The caller bounds its wait without releasing the lane.

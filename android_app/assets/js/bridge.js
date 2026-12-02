@@ -35,6 +35,7 @@
   window.addEventListener('storage', event => {
     // A key name is enough to invalidate retained authentication state; never
     // forward old/new values, tokens, or account identifiers.
+    if (!event.isTrusted) return; // Native invalidations must not echo.
     if (event.key === null || /firebase|(?:^|[-_:])auth(?:$|[-_:])|access.?token|id.?token/i.test(String(event.key))) {
       window.flutter_inappwebview?.callHandler('dsAndroidAuthStorageChanged').catch(() => {});
     }
@@ -50,6 +51,42 @@
     }
   }
 
+  // Key-only notifications are valid only for a retained runtime. In the
+  // foreground never feed placeholder newValue fields to applyStorageChanges.
+  window.__dsAndroidInvalidateStorageKeys = keys => {
+    if (!Array.isArray(keys) || keys.length > 10000) return false;
+    const lifecycle = window.DSQAndroidLifecycle;
+    if (!lifecycle?.managed || lifecycle.canStart()) return false;
+    const dirty = window.DragonScriptQoL?.androidDirtyStorageKeys;
+    if (!(dirty instanceof Set)) return false;
+    // Do not fabricate Chrome onChanged newValue fields. Other listeners
+    // (notably account sync) require real committed values.
+    for (const key of keys) if (typeof key === 'string') dirty.add(key);
+    return true;
+  };
+  window.addEventListener('ds-qol-android-activity-v1', event => {
+    if (window.top !== window) return;
+    const r = event.detail, state = window.__dsAndroidTabLifecycle;
+    if (!r || !state || r.schema !== 1 || r.instanceId !== state.instanceId ||
+        r.tabId !== state.tabId || r.epoch !== state.epoch) return;
+    const hint = {schema:1,instanceId:r.instanceId,tabId:r.tabId,epoch:r.epoch,
+      generation:r.generation,chatExport:r.chatExport,observedAt:r.observedAt,expiresAt:r.expiresAt};
+    window.flutter_inappwebview?.callHandler('dsAndroidActivityHint', hint).catch(() => {});
+  });
+
+  function storageReply(raw) {
+    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (value?.__dsAndroidStorageError === true) throw new Error(value.error || 'storage-read-failed');
+    return value;
+  }
+  function storageResult(promise, callback) {
+    if (typeof callback !== 'function') return promise;
+    return promise.then(callback, error => {
+      const previous = runtime.lastError;
+      runtime.lastError = {message:String(error?.message || error)};
+      try { callback(undefined); } finally { runtime.lastError = previous; }
+    });
+  }
   function parseStored(raw) {
     try { return typeof raw === "string" ? JSON.parse(raw) : (raw || {}); }
     catch { return {}; }
@@ -62,7 +99,8 @@
   }
 
   function hiddenWrite(callback) {
-    if (window.__dsAndroidTabLifecycle?.foreground !== false) return null;
+    const state = window.__dsAndroidTabLifecycle;
+    if (!state || (state.foreground && state.appVisible && !state.handoff)) return null;
     const error = new Error('foreground-tab-required');
     if (typeof callback === 'function') {
       return Promise.resolve().then(() => {
@@ -77,10 +115,12 @@
     get(keys, callback) {
       const promise = window.flutter_inappwebview
         .callHandler("storageGet", JSON.stringify(keys ?? null))
-        .then(raw => parseStored(raw))
-        .catch(() => ({}));
-      if (callback) promise.then(callback);
-      return promise;
+        .then(raw => {
+          const value = storageReply(raw);
+          if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('storage-read-failed');
+          return value;
+        });
+      return storageResult(promise, callback);
     },
 
     set(obj, callback) {
@@ -116,7 +156,8 @@
         window.flutter_inappwebview
           .callHandler("storageRemove", JSON.stringify(list))
           .then(raw => {
-            if (parseStored(raw).ok !== true) throw new Error('Native remove unconfirmed');
+            const result = parseStored(raw);
+            if (result.ok !== true) throw new Error(result.error || 'Native remove unconfirmed');
             const changes = {};
             for (const key of list) {
               if (Object.prototype.hasOwnProperty.call(before || {}, key)) {
@@ -139,7 +180,8 @@
       if (rejected) return rejected;
       const promise = storageLocal.get(null).then(before =>
         window.flutter_inappwebview.callHandler("storageClear").then(raw => {
-          if (parseStored(raw).ok !== true) throw new Error('Native clear unconfirmed');
+          const result = parseStored(raw);
+          if (result.ok !== true) throw new Error(result.error || 'Native clear unconfirmed');
           const changes = {};
           for (const [key, oldValue] of Object.entries(before || {})) {
             changes[key] = { oldValue };
@@ -158,10 +200,12 @@
     getBytesInUse(keys, callback) {
       const promise = window.flutter_inappwebview
         .callHandler("storageGetBytesInUse", JSON.stringify(keys ?? null))
-        .then(bytes => typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0 ? bytes : null)
-        .catch(() => null);
-      if (callback) promise.then(callback);
-      return promise;
+        .then(raw => {
+          const bytes = storageReply(raw);
+          if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) throw Error('storage-read-failed');
+          return bytes;
+        });
+      return storageResult(promise, callback);
     },
 
     getKeys(callback) {
@@ -170,15 +214,11 @@
       // Keep the old path as a compatibility fallback only.
       const promise = window.flutter_inappwebview.callHandler("storageGetKeys")
         .then(raw => {
-          if (Array.isArray(raw)) return raw;
-          if (typeof raw === "string") {
-            try { const keys = JSON.parse(raw); if (Array.isArray(keys)) return keys; } catch {}
-          }
-          return storageLocal.get(null).then(obj => Object.keys(obj || {}));
-        })
-        .catch(() => storageLocal.get(null).then(obj => Object.keys(obj || {})));
-      if (callback) promise.then(callback);
-      return promise;
+          const keys = storageReply(raw);
+          if (!Array.isArray(keys)) throw Error('storage-read-failed');
+          return keys;
+        });
+      return storageResult(promise, callback);
     }
   };
 
@@ -721,7 +761,10 @@
   if (window.__dsQolAndroidSyncServiceInstalled) return;
   window.__dsQolAndroidSyncServiceInstalled = true;
   const IS_ANDROID_OPTIONS = !!window.__spicyChatQolOptionsBridgeInstalled;
-  const syncForeground = () => IS_ANDROID_OPTIONS || window.__dsAndroidTabLifecycle?.foreground !== false;
+  const syncForeground = () => {
+    const state = window.__dsAndroidTabLifecycle;
+    return IS_ANDROID_OPTIONS || (state ? state.foreground && state.appVisible && !state.handoff : document.visibilityState === "visible");
+  };
   const ANDROID_SYNC_BUILD = "0.2.47-android-parity-1";
   const API_BASE = "https://syncqol.drache.uk";
   const STATE_KEY = "qolSyncStateV1";
@@ -1382,7 +1425,7 @@
       clearTimeout(listSyncTimer);
       listPublishNotBefore = Date.now() + LIST_EDIT_SETTLE_MS;
       listSyncTimer = setTimeout(() => {
-        if (!syncForeground() || document.visibilityState !== "visible") return;
+        if (!syncForeground()) return;
         queued(() => syncListData()).catch(() => {});
       }, LIST_EDIT_SETTLE_MS);
     }
@@ -2083,22 +2126,22 @@
     };
     const armAutomaticSync = delay => {
       cancelAutoTimer();
-      if (!syncForeground() || document.visibilityState !== "visible") return;
+      if (!syncForeground()) return;
       autoTimer = setTimeout(() => {
         autoTimer = null;
         runAutomaticSync();
       }, Math.max(1200, delay));
     };
     const runAutomaticSync = () => {
-      if (!syncForeground() || document.visibilityState !== "visible") return;
+      if (!syncForeground()) return;
       if (autoInFlight) { autoRecheckPending = true; return; }
       autoInFlight = true;
       lastAutoCheck = Date.now();
       let nextDelay = AUTO_SYNC_FALLBACK_MS;
       queued(async () => {
-        if (!syncForeground() || document.visibilityState !== "visible") return;
+        if (!syncForeground()) return;
         const { state, auth, prefs } = await getSyncContext();
-        if (!syncForeground() || document.visibilityState !== "visible") return;
+        if (!syncForeground()) return;
         if (lastAutoAccount !== state.accountId) {
           lastAutoAccount = state.accountId;
           lastAutoAttempt = 0;
@@ -2131,13 +2174,13 @@
     // the current device preferences; a forced check never bypasses the
     // interval, account, visibility, or automatic-sync safeguards.
     window.__dsQolAndroidRecheckSyncSchedule = () => {
-      if (!syncForeground() || document.visibilityState !== "visible") return;
+      if (!syncForeground()) return;
       if (autoInFlight) { autoRecheckPending = true; return; }
       armAutomaticSync(1200);
     };
     armAutomaticSync(1800);
     const onSyncVisibility = () => {
-      if (!syncForeground() || document.visibilityState !== "visible") {
+      if (!syncForeground()) {
         cancelAutoTimer();
         return;
       }

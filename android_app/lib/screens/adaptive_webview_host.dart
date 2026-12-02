@@ -9,6 +9,8 @@ class _AndroidLiveSlot {
   final work = AndroidLiveTabWork();
   int hiddenAt = 0;
   int seenStorageRevision = -1;
+  final Set<String> dirtyStorageKeys = <String>{};
+  bool needsFullStorageRefresh = false;
   bool valid = true;
 }
 
@@ -34,9 +36,10 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   int _serial = 0, _storageRevision = 0, _pressureUntil = 0;
   int _created = 0, _reused = 0, _slept = 0, _pressureEvents = 0, _rendererExits = 0;
   Timer? _idleTimer;
+  Timer? _storageNoticeTimer;
   int get _now => _clock.elapsedMilliseconds;
   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
-      enabled: _tabs.enabled, reviewed: widget.bundleService.extensionVersion == '0.3.9',
+      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10'}.contains(widget.bundleService.extensionVersion),
       now: _now, pressureUntil: _pressureUntil);
   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
@@ -67,7 +70,27 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   bool alive(_AndroidLiveSlot? slot) => mounted && slot != null && slot.valid;
   bool get retainedEnabled => _capacity > 1;
   void _log(String event) => unawaited(AppLogService.instance.log('AndroidLiveTabs', '$event; $summary'));
-  void _onStorageChanged() { _storageRevision++; }
+  void _onStorageChanged() {
+    _storageRevision++;
+    final keys = _settings.takeAndroidChangedKeys();
+    final removed = _settings.takeAndroidStorageRemoval();
+    if (keys.isEmpty && !removed) return;
+    for (final slot in _slots) {
+      if (!owns(slot) || slot.key.currentState?._foregroundBridge == false) {
+        slot.dirtyStorageKeys.addAll(keys);
+        if (removed) slot.needsFullStorageRefresh = true;
+      }
+    }
+    _storageNoticeTimer?.cancel();
+    _storageNoticeTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      for (final slot in _slots.toList()) {
+        if (!owns(slot)) {
+          unawaited(slot.key.currentState?._flushRetainedKeys() ?? Future<void>.value());
+        }
+      }
+    });
+  }
   void _onTabsChanged() {
     if (_pruneQueued) return;
     _pruneQueued = true;
@@ -112,6 +135,10 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
           return busyOrder != 0 ? busyOrder : a.hiddenAt.compareTo(b.hiddenAt);
         });
       if (candidates.isEmpty) break;
+      if (reason != 'android-memory-pressure' && _tabs.enabled &&
+          _tabs.liveMode != AndroidLiveTabMode.lightweight && candidates.first.work.busy(_now)) {
+        break;
+      }
       _drop(candidates.first, reason); changed = true;
     }
     return changed;
@@ -129,6 +156,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
           _drop(slot, 'idle'); changed = true;
         }
       }
+      changed = _trim('idle-budget') || changed;
       if (changed) setState(() {});
       _armIdle();
     });
@@ -149,7 +177,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     final own = slot!;
     if (own.tabId == tabId) return;
     own.tabId = tabId;
-    own.work.reset();
+    // A same-document SPA route change does not prove a generation completed.
     _readyWhileSleeping.remove(tabId);
     for (final other in _slots.toList()) {
       if (!identical(other, own) && other.tabId == tabId) {
@@ -173,6 +201,8 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     if (!alive(slot)) return;
     if (!owns(slot)) {
       invalidateHidden(slot, 'authentication-storage-changed');
+      final activeState = _active?.key.currentState;
+      if (activeState != null) unawaited(activeState._relayAuthBoundary());
       return;
     }
     var changed = false;
@@ -183,6 +213,8 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     }
     _readyWhileSleeping.clear();
     slot?.work.reset();
+    final state = slot?.key.currentState;
+    if (state != null) unawaited(state._relayAuthBoundary());
     if (changed) setState(() {});
     _armIdle();
   }
@@ -274,7 +306,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
       final result = jsonDecode(response);
       if (result is! Map || result['ok'] != true) return;
       if (message['type'] == 'DS_CHAT_EXPORT_CHECKPOINT') {
-        if (const {'commit', 'append'}.contains(message['action'])) slot.work.checkpoint(_now);
+        if (const {'get', 'page', 'commit', 'append'}.contains(message['action'])) slot.work.checkpoint(_now);
         if (message['action'] == 'release') slot.work.releaseCheckpoint();
         return;
       }
@@ -296,6 +328,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   @override
   void dispose() {
     _idleTimer?.cancel();
+    _storageNoticeTimer?.cancel();
     if (_attached) {
       _tabs.removeListener(_onTabsChanged);
       _settings.removeListener(_onStorageChanged);
