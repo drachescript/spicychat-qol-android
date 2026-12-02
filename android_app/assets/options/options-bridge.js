@@ -115,20 +115,43 @@
     catch { return {}; }
   }
 
+  function checkedStorageReply(raw) {
+    const value = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!value || typeof value !== 'object' || value.__dsAndroidStorageError === true || value.ok === false) {
+      throw Error(value?.error || 'storage-read-failed');
+    }
+    return value;
+  }
+  function checkedStorageMutation(raw) {
+    const result = checkedStorageReply(raw);
+    if (result.ok !== true) throw Error('storage-write-unconfirmed');
+    return result;
+  }
+  function storageResult(promise, callback) {
+    if (typeof callback !== 'function') return promise;
+    return promise.then(callback, error => {
+      const previous = runtime.lastError;
+      runtime.lastError = {message:String(error?.message || error)};
+      try { callback(undefined); } finally { runtime.lastError = previous; }
+    });
+  }
   const storageLocal = {
     get(keys, callback) {
       const promise = call("optionsStorageGet", JSON.stringify(keys ?? null))
-        .then(raw => parseStored(raw))
-        .catch(() => ({}));
-      if (callback) promise.then(callback);
-      return promise;
+        .then(raw => {
+          const result = checkedStorageReply(raw);
+          if (Array.isArray(result)) throw Error('storage-read-failed');
+          return result;
+        });
+      return storageResult(promise, callback);
     },
 
     set(obj, callback) {
       const next = obj && typeof obj === "object" ? obj : {};
       const keys = Object.keys(next);
       const promise = storageLocal.get(keys).then(before =>
-        call("optionsStorageSet", JSON.stringify(next)).then(() => {
+        call("optionsStorageSet", JSON.stringify(next)).then(raw => {
+          checkedStorageMutation(raw);
           const changes = {};
           for (const key of keys) {
             const oldValue = before?.[key];
@@ -139,9 +162,8 @@
           }
           emitStorageChanges(changes);
         })
-      ).catch(() => {});
-      if (callback) promise.then(() => callback());
-      return promise;
+      );
+      return storageResult(promise, callback);
     },
 
     remove(keys, callback) {
@@ -149,7 +171,8 @@
         ? keys.map(String)
         : [String(keys ?? "")].filter(Boolean);
       const promise = storageLocal.get(list).then(before =>
-        call("optionsStorageRemove", JSON.stringify(list)).then(() => {
+        call("optionsStorageRemove", JSON.stringify(list)).then(raw => {
+          checkedStorageMutation(raw);
           const changes = {};
           for (const key of list) {
             if (Object.prototype.hasOwnProperty.call(before || {}, key)) {
@@ -158,23 +181,22 @@
           }
           emitStorageChanges(changes);
         })
-      ).catch(() => {});
-      if (callback) promise.then(() => callback());
-      return promise;
+      );
+      return storageResult(promise, callback);
     },
 
     clear(callback) {
       const promise = storageLocal.get(null).then(before =>
-        call("optionsStorageClear").then(() => {
+        call("optionsStorageClear").then(raw => {
+          checkedStorageMutation(raw);
           const changes = {};
           for (const [key, oldValue] of Object.entries(before || {})) {
             changes[key] = { oldValue };
           }
           emitStorageChanges(changes);
         })
-      ).catch(() => {});
-      if (callback) promise.then(() => callback());
-      return promise;
+      );
+      return storageResult(promise, callback);
     },
 
     getBytesInUse(keys, callback) {
@@ -189,17 +211,12 @@
       // DS_ANDROID_V061_KEYLIST: native key enumeration avoids transferring large backups,
       // creator metadata and every other storage value to JavaScript.
       // Keep the old path as a compatibility fallback only.
-      const promise = call("optionsStorageGetKeys")
-        .then(raw => {
-          if (Array.isArray(raw)) return raw;
-          if (typeof raw === "string") {
-            try { const keys = JSON.parse(raw); if (Array.isArray(keys)) return keys; } catch {}
-          }
-          return storageLocal.get(null).then(obj => Object.keys(obj || {}));
-        })
-        .catch(() => storageLocal.get(null).then(obj => Object.keys(obj || {})));
-      if (callback) promise.then(callback);
-      return promise;
+      const promise = call("optionsStorageGetKeys").then(raw => {
+        const keys = checkedStorageReply(raw);
+        if (!Array.isArray(keys) || keys.some(key => typeof key !== 'string')) throw Error('storage-read-failed');
+        return keys;
+      });
+      return storageResult(promise, callback);
     }
   };
 

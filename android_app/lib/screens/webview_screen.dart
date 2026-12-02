@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:file_picker/file_picker.dart';
 import '../services/settings_service.dart';
 import '../services/android_read_diagnostics.dart';
+import '../services/android_storage_coordination.dart';
 import '../services/android_private_storage.dart';
 import '../services/android_optimization_guide.dart';
 import '../services/android_options_changes.dart';
@@ -107,13 +108,17 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   bool _flushingRetainedKeys = false;
+  bool _storageRefreshRunning = false;
+  bool _storageRefreshAgain = false;
+  int _foregroundRestoreDepth = 0;
+  bool get _receivingRestoreChanges => _storageRefreshRunning || _foregroundRestoreDepth > 0 || _optionsPageOpen;
   Future<void> _flushRetainedKeys() async {
     final slot = widget._slot;
     final controller = _webController;
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
-        _documentQolVersion != '0.3.10') {
+        !const {'0.3.10', '0.3.11'}.contains(_documentQolVersion)) {
       return;
     }
     final keys = slot.dirtyStorageKeys.toList();
@@ -130,7 +135,10 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     } catch (_) { /* Keep pending keys for foreground restoration. */ }
     finally {
       _flushingRetainedKeys = false;
-      if (!ok && _slotAlive && _liveDocumentId == id) slot.dirtyStorageKeys.addAll(keys);
+      if (!ok && _slotAlive && _liveDocumentId == id) {
+        slot.dirtyStorageKeys.addAll(keys);
+        slot.needsFullStorageRefresh = true;
+      }
     }
   }
   String? _documentQolVersion;
@@ -200,27 +208,35 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     _handoffInProgress = false;
     final host = widget._host;
     final slot = widget._slot;
-    // Notify the previously hidden runtime before publishing foreground.
-    for (var attempt = 0; _flushingRetainedKeys && attempt < 20; attempt++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      if (!mounted || !_ownsForeground) return;
-    }
-    await _flushRetainedKeys();
-    if (!mounted || !_ownsForeground) return;
-    await _publishLiveLifecycle();
-    if (!mounted || !_ownsForeground || _rendererExitBlocksCurrentWebView) return;
-    if (host != null && slot != null && _lastInjectionVerified &&
-        slot.seenStorageRevision != host._storageRevision) {
-      final revision = host._storageRevision;
-      // QoL 0.3.10 refreshes shared keys itself after the lifecycle event.
-      // Fall back to the existing full refresh only when compact delivery failed.
-      if (_documentQolVersion != '0.3.10' || slot.dirtyStorageKeys.isNotEmpty ||
-          _flushingRetainedKeys || slot.needsFullStorageRefresh) {
-        await _pushSettingsToWebView();
-        if (revision == host._storageRevision) slot.needsFullStorageRefresh = false;
+    _foregroundRestoreDepth++;
+    try {
+      // Deliver compact invalidations before QoL resumes. A change that
+      // arrives during restoration is marked for a follow-up by the host.
+      for (var attempt = 0; _flushingRetainedKeys && attempt < 20; attempt++) {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        if (!mounted || !_ownsForeground) return;
       }
+      await _flushRetainedKeys();
       if (!mounted || !_ownsForeground) return;
-      slot.seenStorageRevision = revision;
+      await _publishLiveLifecycle();
+      if (!mounted || !_foregroundBridge || _rendererExitBlocksCurrentWebView) return;
+      if (host != null && slot != null && _lastInjectionVerified &&
+          (slot.seenStorageRevision != host._storageRevision ||
+           slot.needsFullStorageRefresh || slot.dirtyStorageKeys.isNotEmpty)) {
+        final revision = host._storageRevision;
+        // QoL 0.3.11 applies confirmed deletions, including both Persona
+        // sources. Keep the native deletion fallback until device validation.
+        if (!const {'0.3.10', '0.3.11'}.contains(_documentQolVersion) ||
+            slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
+          await _pushSettingsToWebView();
+        } else {
+          // This records delivered invalidations, not a claim that the JS
+          // targeted refresh finished. QoL owns its retry/ownership fence.
+          slot.seenStorageRevision = revision;
+        }
+      }
+    } finally {
+      _foregroundRestoreDepth--;
     }
     if (!mounted || !_ownsForeground) return;
     if (appResume) return; // The existing app-resume path owns its health checks.
@@ -3532,11 +3548,34 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     return true;
   }
 
+  Future<bool> _pauseMainSyncForOptions(bool paused) async {
+    final controller = _webController;
+    final nav = _navigationSequence;
+    if (controller == null || _rendererExitBlocksCurrentWebView) return true;
+    try {
+      final value = await controller.evaluateJavascript(source: '''(() => {
+        if ($paused && window.__dsAndroidSyncBusy?.() === true) return false;
+        window.__dsAndroidOptionsSyncPaused = $paused;
+        window.dispatchEvent(new CustomEvent('ds-android-options-sync-v1'));
+        return true;
+      })()''').timeout(const Duration(seconds: 3));
+      return value == true && mounted && controller == _webController && nav == _navigationSequence;
+    } catch (_) { return false; }
+  }
+
   Future<void> _openOptionsPageLocked() async {
     String? requestedSpicyChatUrl;
     final changes = AndroidOptionsChanges();
 
     try {
+      final paused = await _pauseMainSyncForOptions(true);
+      if (!mounted) return;
+      if (!paused || !_foregroundBridge) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+          content: Text('Options could not safely take sync ownership. Retry after current work finishes.'),
+        ));
+        return;
+      }
       final route = MaterialPageRoute<String>(
         builder: (_) => OptionsScreen(
           storageChanges: changes,
@@ -3580,6 +3619,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         );
       } finally {
         _optionsPageOpen = false;
+        await _pauseMainSyncForOptions(false);
         _AndroidOptionsRouteGate.release();
       }
     }
@@ -3824,11 +3864,11 @@ $source
         final diagnostics = AndroidReadDiagnostics.instance;
         final stamp = diagnostics.start();
         final key = _webViewKey;
-        final nav = _navigationSequence;
-        // Generic storage is document-scoped, not SPA-route-scoped. Let
-        // reads finish on same-document route changes rather than return {}.
+        final nav = _navigationSequence, epoch = _liveLifecycleEpoch;
+        // SPA route changes are fine, but an ownership/document change is
+        // not an authoritative read of the new foreground state.
         bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
-            controller == _webController && !_rendererExitBlocksCurrentWebView;
+            epoch == _liveLifecycleEpoch && controller == _webController && !_rendererExitBlocksCurrentWebView;
         if (!await _isCurrentUrlTrusted(controller, allowBackground: true) || !current()) {
           diagnostics.finish(stamp, stale: true);
           return jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'document-stale'});
@@ -3849,14 +3889,14 @@ $source
                 'trust=${trustedMs}ms decodeKeys=${readStart - trustedMs}ms '
                 'projection=${total - readStart}ms snapshotMs=${result.snapshotMs} '
                 'queueMs=${result.queueMs} workerElapsedMs=${result.workerMs} '
-                'dispatchWaitMs=${result.dispatchMs} ${sample.fields} '
+                'dispatchWaitMs=${result.dispatchMs} sharedProjection=${result.sharedProjection} ${sample.fields} '
                 'keys=${result.keyCount} chars=${response.length}'));
           }
           return stale ? jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'document-stale'}) : response;
         } on AndroidReadCanceled catch (e) {
           final sample = diagnostics.finish(stamp, canceled: true);
           unawaited(_appLog.log('NativeStorage', 'main read canceled reason=${e.reason} ${sample.fields}'));
-          return jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': 'document-stale'});
+          return jsonEncode({'__dsAndroidStorageError': true, 'ok': false, 'error': e.reason});
         } catch (e) {
           diagnostics.finish(stamp, canceled: true);
           debugPrint('[Bridge] storageGet error: $e');
@@ -4030,7 +4070,10 @@ $source
           }
           if (message is Map) {
             if (type == 'DS_LARGE_STORAGE_GET') {
-              return await settingsService.storageLargeValuesJson(message['keys']);
+              final nav = _navigationSequence, epoch = _liveLifecycleEpoch;
+              return await settingsService.storageLargeValuesJson(message['keys'], isCurrent: () =>
+                  mounted && _slotAlive && _foregroundBridge && controller == _webController &&
+                  nav == _navigationSequence && epoch == _liveLifecycleEpoch && !_rendererExitBlocksCurrentWebView);
             }
             if (type == 'DS_LARGE_STORAGE_SET') {
               return jsonEncode(await settingsService.storageLargeReplace(message['values']));
@@ -4052,8 +4095,11 @@ $source
             ));
           }
           if (type == 'DS_LARGE_STORAGE_GET_RECORDS' && message is Map) {
+            final nav = _navigationSequence, epoch = _liveLifecycleEpoch;
             return await settingsService.storageLargeRecordsJson(
-              message['key'], message['ids'],
+              message['key'], message['ids'], isCurrent: () => mounted && _slotAlive &&
+                  _foregroundBridge && controller == _webController && nav == _navigationSequence &&
+                  epoch == _liveLifecycleEpoch && !_rendererExitBlocksCurrentWebView,
             );
           }
           if (type == 'DS_LOREBOOK_IMPORT_JOB' && message is Map<String, dynamic>) {
@@ -5569,6 +5615,8 @@ $source
         })();''',
       );
       await _publishLiveLifecycle();
+      // A document recreated while Options is open must not start main sync.
+      await controller.evaluateJavascript(source: 'window.__dsAndroidOptionsSyncPaused = $_optionsPageOpen;');
       _lastInjectionBridgeMs = bridgeClock.elapsedMilliseconds;
       final preflightClock = Stopwatch()..start();
       await _installAndroidViewportWidthGuard(controller);
@@ -5925,35 +5973,73 @@ $source
     }
   }
 
-  Future<void> _pushSettingsToWebView() async {
-    final controller = _webController;
-    if (controller == null) return;
-
-    // The old bridge sent { settings: { newValue: true } }, but QoL expects the
-    // actual settings object. Reload all local state so settings, personas,
-    // local persona copies, blocked/saved lists and other storage stay in sync.
-    try {
-      await controller.evaluateJavascript(
-        source: r'''
-          (async () => {
-            // DS_ANDROID_QOL_030_SYNC_INTERVAL_V1: Options may have changed
-            // device sync preferences in its separate WebView.
-            window.__dsQolAndroidRecheckSyncSchedule?.();
-            const DS = window.DragonScriptQoL;
-            if (!DS) return;
-            if (typeof DS.loadState === "function") await DS.loadState();
-            DS.state.openedImportRevision = -1;
-            DS.scheduleRun?.({
-              immediate: true,
-              priority: "critical",
-              source: "android-native-storage-sync"
-            });
-          })();
-        ''',
-      );
-    } catch (e) {
-      debugPrint('[Bridge] Could not refresh WebView state: $e');
+  Future<bool> _pushSettingsToWebView() async {
+    final slot = widget._slot;
+    final host = widget._host;
+    if (slot != null) slot.needsFullStorageRefresh = true;
+    if (_storageRefreshRunning) {
+      _storageRefreshAgain = true;
+      return false;
     }
+    _storageRefreshRunning = true;
+    var verified = false;
+    try {
+      // One follow-up when new commits overlap the refresh. Keep the pending
+      // fallback after any unconfirmed read instead of silently losing it.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        _storageRefreshAgain = false;
+        final controller = _webController;
+        final id = _liveDocumentId;
+        final nav = _navigationSequence, epoch = _liveLifecycleEpoch;
+        final revision = host?._storageRevision ?? 0;
+        bool current() => mounted && _slotAlive && _foregroundBridge &&
+            !_rendererExitBlocksCurrentWebView && controller == _webController &&
+            nav == _navigationSequence && epoch == _liveLifecycleEpoch && id == _liveDocumentId;
+        if (controller == null || id == null || !current()) break;
+        var acknowledged = false;
+        try {
+          final result = await controller.callAsyncJavaScript(functionBody: '''
+            const id = ${jsonEncode(id)}, epoch = $epoch;
+            const current = () => {
+              const state = window.__dsAndroidTabLifecycle;
+              return state?.instanceId === id && state.epoch === epoch &&
+                state.foreground && state.appVisible && !state.handoff;
+            };
+            if (!current()) return false;
+            const DS = window.DragonScriptQoL;
+            if (typeof DS?.loadState !== "function") return false;
+            try {
+              await DS.loadState();
+              if (!current()) return false;
+              DS.state.openedImportRevision = -1;
+              DS.scheduleRun?.({immediate:true, priority:"critical", source:"android-native-storage-sync"});
+              window.__dsQolAndroidRecheckSyncSchedule?.();
+              return true;
+            } catch (_) { return false; }
+          ''').timeout(const Duration(seconds: 15));
+          acknowledged = result?.error == null && result?.value == true;
+        } catch (_) { /* A timeout is not a successful refresh. */ }
+        verified = acceptsAndroidRestore(acknowledged: acknowledged, current: current(),
+            requestedRevision: revision, actualRevision: host?._storageRevision ?? 0);
+        if (verified && !_storageRefreshAgain) {
+          if (slot != null) {
+            slot.needsFullStorageRefresh = false;
+            slot.dirtyStorageKeys.clear();
+            slot.seenStorageRevision = revision;
+          }
+          break;
+        }
+        verified = false;
+        if (!current() || (!_storageRefreshAgain && revision == (host?._storageRevision ?? 0))) break;
+      }
+    } finally {
+      _storageRefreshRunning = false;
+      if (!verified && slot != null && _slotAlive) slot.needsFullStorageRefresh = true;
+    }
+    if (!verified && mounted) {
+      unawaited(_appLog.log('AndroidStorageSync', 'Full shared-state refresh unconfirmed; fallback retained', level: 'WARN'));
+    }
+    return verified;
   }
 
   _NativeFilePayload? _decodeNativeFilePayload(List<dynamic> args) {
@@ -6719,6 +6805,11 @@ $source
         'assetLoad=${widget.bundleService.lastAssetLoadTiming}; '
         'hashVerification=${updates.lastHashVerificationTiming}');
     await _appLog.log('NativeStorage', 'Session read summary: ${AndroidReadDiagnostics.instance.summary}');
+    final host = widget._host;
+    if (host != null) {
+      await _appLog.log('NativeStorage', host._settings.androidProjectionSummary);
+      await host._sampleAppMemory('support-export', force: true);
+    }
     await _appLog.log('NativeLifecycle',
         'webViewsCreated=$_nativeWebViewsCreated; '
         'rendererExits=$_nativeRendererExits; '

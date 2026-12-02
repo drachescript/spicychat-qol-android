@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/settings.dart';
 import 'android_read_diagnostics.dart';
+import 'android_storage_coordination.dart';
 
 // DS_ANDROID_QOL_299_RECORD_COUNTS_V1: worker-isolate count-only snapshot.
 Map<String, int> _countQolRecords(Map<String, Object?> snapshots) {
@@ -212,6 +213,8 @@ Map<String, String> encodeNativeLargeReplacements(Map<String, dynamic> values) {
 /// This matters for QoL 9's Backup Manager (10+ revisions per bot, manual
 /// checkpoints, profile snapshots), Lorebook backups, Storydate and RP State.
 class SettingsService extends ChangeNotifier {
+  SettingsService({Directory? storageDirectoryForTests}) : _storageDirectoryForTests = storageDirectoryForTests;
+  final Directory? _storageDirectoryForTests;
   static const _settingsKey = 'settings';
   static const _largeValueThresholdBytes = 32 * 1024;
   static const _largeStorageFolder = 'qol_large_storage_v1';
@@ -226,6 +229,33 @@ class SettingsService extends ChangeNotifier {
   Directory? _largeStorageDir;
   final Map<String, String> _largeStringValues = <String, String>{};
   final Map<String, Object?> _memoryFallback = <String, Object?>{};
+  bool _largeStorageReadIncomplete = false;
+  final Set<String> _uncertainRemovals = <String>{};
+  final _readRevision = AndroidStorageRevision();
+  final _readFlights = AndroidProjectionFlights<({String response, int queueMs,
+      int workerMs, int dispatchMs})>();
+  final Stopwatch _projectionClock = Stopwatch()..start();
+  int _projectionPressureUntil = 0;
+  int _projectionInputChars = 0, _projectionOutputChars = 0;
+  int _largestProjectionInput = 0, _largestProjectionOutput = 0;
+  int get _readFlightLimit => _projectionClock.elapsedMilliseconds < _projectionPressureUntil ? 1 : 4;
+  void noteAndroidMemoryPressure() {
+    _projectionPressureUntil = _projectionClock.elapsedMilliseconds + 120000;
+  }
+  String get androidProjectionSummary => '${_readFlights.summary}; '
+      'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
+      'largestInputChars=$_largestProjectionInput; largestOutputChars=$_largestProjectionOutput; '
+      'cachedRawLargeKeys=${_largeStringValues.length}; '
+      'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
+      'memoryFallbackKeys=${_memoryFallback.length}; readFlightLimit=$_readFlightLimit; '
+      'rawCharsAreNotHeapBytes=true';
+
+  void _recordProjection(int input, String output) {
+    _projectionInputChars += input;
+    _projectionOutputChars += output.length;
+    if (input > _largestProjectionInput) _largestProjectionInput = input;
+    if (output.length > _largestProjectionOutput) _largestProjectionOutput = output.length;
+  }
   AppSettings _settings = AppSettings();
   // DS_ANDROID_QOL_299_RECORD_COUNTS_V1: cache only counts and current raw
   // references; writes/removals invalidate the affected key, never stored data.
@@ -255,7 +285,7 @@ class SettingsService extends ChangeNotifier {
 
   Future<void> _initLargeStorage() async {
     try {
-      final support = await getApplicationSupportDirectory();
+      final support = _storageDirectoryForTests ?? await getApplicationSupportDirectory();
       final dir = Directory('${support.path}/$_largeStorageFolder');
       await dir.create(recursive: true);
       _largeStorageDir = dir;
@@ -265,12 +295,19 @@ class SettingsService extends ChangeNotifier {
         try {
           final raw = await entity.readAsString();
           final decoded = jsonDecode(raw);
-          if (decoded is! Map) continue;
+          if (decoded is! Map) {
+            _largeStorageReadIncomplete = true;
+            continue;
+          }
           final key = decoded['key']?.toString() ?? '';
           final value = decoded['value'];
-          if (key.isEmpty || value is! String) continue;
+          if (key.isEmpty || value is! String || _largeFilenameForKey(key) != entity.uri.pathSegments.last) {
+            _largeStorageReadIncomplete = true;
+            continue;
+          }
           _largeStringValues[key] = value;
         } catch (e) {
+          _largeStorageReadIncomplete = true;
           debugPrint(
             '[SettingsService] Ignoring unreadable large-storage file '
             '${entity.path}: $e',
@@ -289,6 +326,7 @@ class SettingsService extends ChangeNotifier {
     } catch (e, stackTrace) {
       debugPrint('[SettingsService] Large-storage init failed: $e');
       debugPrintStack(stackTrace: stackTrace);
+      _largeStorageReadIncomplete = true;
       _largeStorageDir = null;
       _largeStringValues.clear();
     }
@@ -402,6 +440,47 @@ class SettingsService extends ChangeNotifier {
     }
   }
 
+  Object? _authoritativeRaw(String key) {
+    final prefs = _prefs;
+    final file = _largeFileForKey(key);
+    if (prefs == null || file == null) {
+      throw StateError('Native storage backing store unavailable');
+    }
+    if (_uncertainRemovals.contains(key)) throw StateError('Storage removal unconfirmed');
+    if (_largeStringValues.containsKey(key)) return _largeStringValues[key];
+    // A failed initial file load cannot be mistaken for a confirmed deletion.
+    // On the normal path there is no disk stat per absent settings key.
+    final raw = prefs.get(key) ?? _memoryFallback[key];
+    if (_largeStorageReadIncomplete && (raw == null || file.existsSync())) {
+      throw StateError('Saved storage value unreadable or inventory incomplete');
+    }
+    return raw;
+  }
+
+  List<String> _authoritativeKeys() {
+    final prefs = _prefs;
+    if (prefs == null || _largeStorageDir == null || _largeStorageReadIncomplete || _uncertainRemovals.isNotEmpty) {
+      throw StateError('Complete storage key inventory unavailable');
+    }
+    return <String>{...prefs.getKeys(), ..._largeStringValues.keys,
+      ..._memoryFallback.keys}.toList()..sort();
+  }
+
+  Future<int> _stableReadRevision() async {
+    // Do not read a multi-key mutation halfway through. Timeout does not
+    // cancel the write or release its serialized lane. Briefly absorb new
+    // admissions without retaining obsolete snapshots.
+    final clock = Stopwatch()..start();
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final revision = _readRevision.current;
+      final remaining = 8000 - clock.elapsedMilliseconds;
+      if (remaining <= 0) break;
+      await _pendingWebStorageDelta.timeout(Duration(milliseconds: remaining));
+      if (_readRevision.matches(revision)) return revision;
+    }
+    throw const AndroidReadCanceled('storage-changed');
+  }
+
   Set<String> _allKeys() {
     try {
       return <String>{
@@ -418,6 +497,10 @@ class SettingsService extends ChangeNotifier {
   }
 
   void _loadSettings() {
+    if (_uncertainRemovals.contains(_settingsKey)) {
+      notifyListeners();
+      return;
+    }
     try {
       final raw = _rawGet(_settingsKey);
 
@@ -495,17 +578,29 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<void> _removeRaw(String key) async {
-    _markAndroidChanged(key);
-    _androidRemovedStorage = true;
+    final prefs = _prefs;
+    final file = _largeFileForKey(key);
+    if (prefs == null || file == null) {
+      throw StateError('Native storage backing store unavailable');
+    }
+    // Preferences first: a failed preference removal leaves the file/cache
+    // untouched. Never announce an absent key while its durable file remains.
+    if (_uncertainRemovals.contains(key)) await prefs.reload();
+    _uncertainRemovals.add(key);
+    if (!await prefs.remove(key)) {
+      throw StateError('Storage removal not confirmed');
+    }
+    if (await file.exists()) await file.delete();
+    if (await file.exists() || prefs.containsKey(key)) {
+      throw StateError('Storage removal not confirmed');
+    }
+    _largeStringValues.remove(key);
+    _memoryFallback.remove(key);
     _qolCountCache.remove(key);
     _nativeByteCounts.remove(key);
-    _memoryFallback.remove(key);
-    await _removeLargeValue(key);
-    try {
-      await _prefs?.remove(key);
-    } catch (e) {
-      debugPrint('[SettingsService] Could not remove "$key": $e');
-    }
+    _uncertainRemovals.remove(key);
+    _markAndroidChanged(key);
+    _androidRemovedStorage = true;
   }
 
   dynamic _decodeStoredValue(Object? raw) {
@@ -564,77 +659,91 @@ class SettingsService extends ChangeNotifier {
     return result.future;
   }
 
-  Future<({String response, int keyCount, int snapshotMs, int queueMs, int workerMs, int dispatchMs})>
+  Future<({String response, int keyCount, int snapshotMs, int queueMs,
+      int workerMs, int dispatchMs, bool sharedProjection})>
       storageGetJson(dynamic keys, {bool Function()? isCurrent}) async {
-      final clock = Stopwatch()..start();
-      void check() {
-        if (isCurrent != null && !isCurrent()) {
-          throw const AndroidReadCanceled('document-changed');
-        }
+    final clock = Stopwatch()..start();
+    if (isCurrent?.call() == false) throw const AndroidReadCanceled('document-stale');
+    final revision = await _stableReadRevision();
+    bool current() => _readRevision.matches(revision) && (isCurrent?.call() ?? true);
+    if (!current()) throw const AndroidReadCanceled('document-stale');
+    final requested = _requestedKeys(keys);
+    if ((keys != null && keys is! String && keys is! List && keys is! Map) ||
+        (keys is List && keys.any((key) => key is! String)) ||
+        (keys is Map && keys.keys.any((key) => key is! String))) {
+      throw const FormatException('Invalid storage key selection');
+    }
+    final keyList = requested ?? _authoritativeKeys();
+    final raw = <String, Object?>{};
+    final defaults = <String, dynamic>{};
+    var chars = 0;
+    for (final key in keyList) {
+      final value = _authoritativeRaw(key);
+      if (value != null) {
+        raw[key] = value;
+        if (value is String) chars += value.length;
+      } else if (keys is Map && keys.containsKey(key)) {
+        defaults[key] = keys[key];
       }
-      check();
-      final raw = <String, Object?>{};
-      final defaults = <String, dynamic>{};
-      final requested = _requestedKeys(keys);
-      final keyList = requested ?? (_allKeys().toList()..sort());
-      var chars = 0;
-      for (final key in keyList) {
-        final value = _rawGet(key);
-        if (value != null) {
-          raw[key] = value;
-          if (value is String) chars += value.length;
-        } else if (keys is Map && keys.containsKey(key)) {
-          defaults[key] = keys[key];
-        }
-      }
-      final input = <String, dynamic>{'raw': raw, 'defaults': defaults};
-      final snapshotMs = clock.elapsedMilliseconds;
-      var queueMs = 0;
-      var dispatchMs = 0;
-      late ({String response, int workerMs}) projected;
-      if (chars >= 128 * 1024) {
-        // Never release the shared lane while a worker is actually running.
-        // Discard stale queued work before starting compute, and reject stale
-        // replies afterwards. A slow but current read must not become {}.
-        projected = await _projectInOrder(() async {
-          check();
-          queueMs = clock.elapsedMilliseconds - snapshotMs;
-          final workerStart = clock.elapsedMilliseconds;
-          final result = await compute(projectNativeStorageTimed, input);
-          dispatchMs = (clock.elapsedMilliseconds - workerStart - result.workerMs)
-              .clamp(0, clock.elapsedMilliseconds).toInt();
-          check();
-          return result;
-        });
-      } else {
-        projected = projectNativeStorageTimed(input);
-      }
-      check();
-      return (response: projected.response, keyCount: raw.length + defaults.length,
-          snapshotMs: snapshotMs, queueMs: queueMs, workerMs: projected.workerMs,
-          dispatchMs: dispatchMs);
+    }
+    final input = <String, dynamic>{'raw': raw, 'defaults': defaults};
+    final snapshotMs = clock.elapsedMilliseconds;
+    if (chars < 128 * 1024 && defaults.isEmpty) {
+      final result = projectNativeStorageTimed(input);
+      if (!current()) throw const AndroidReadCanceled('storage-changed');
+      return (response: result.response, keyCount: raw.length, snapshotMs: snapshotMs,
+          queueMs: 0, workerMs: result.workerMs, dispatchMs: 0, sharedProjection: false);
+    }
+    // Default-value objects may differ even with the same keys. Do not share
+    // those requests or stringify their potentially large defaults for a key.
+    final flightKey = keys is Map ? null : '$revision:local:${jsonEncode(keyList)}';
+    final flight = await _readFlights.run(key: flightKey, current: current,
+        maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
+      if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+      final queueMs = clock.elapsedMilliseconds - snapshotMs;
+      final workerStart = clock.elapsedMilliseconds;
+      final result = await compute(projectNativeStorageTimed, input);
+      final dispatchMs = (clock.elapsedMilliseconds - workerStart - result.workerMs)
+          .clamp(0, clock.elapsedMilliseconds).toInt();
+      _recordProjection(chars, result.response);
+      if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+      return (response: result.response, queueMs: queueMs,
+          workerMs: result.workerMs, dispatchMs: dispatchMs);
+    }));
+    if (!current()) throw const AndroidReadCanceled('storage-changed');
+    // A joiner has no independent worker/queue measurement. Its time is
+    // recorded by the caller's total and labeled as shared.
+    return (response: flight.value.response, keyCount: raw.length + defaults.length,
+        snapshotMs: snapshotMs, queueMs: flight.shared ? 0 : flight.value.queueMs,
+        workerMs: flight.shared ? 0 : flight.value.workerMs,
+        dispatchMs: flight.shared ? clock.elapsedMilliseconds - snapshotMs : flight.value.dispatchMs,
+        sharedProjection: flight.shared);
   }
 
-  Future<String> storageLargeRecordsJson(dynamic key, dynamic ids) {
-    return _projectInOrder(() async {
-      if (key is! String || !_countableQolStores.contains(key) || ids is! List) {
-        throw const FormatException('Invalid native record request');
-      }
-      final clean = ids.whereType<String>().map((id) => id.trim())
-          .where((id) => id.isNotEmpty).toSet().toList(growable: false);
-      if (clean.length > 10000) {
-        throw const FormatException('Record request too large');
-      }
-      final raw = _rawGet(key);
-      if (raw == null) {
-        final file = _largeFileForKey(key);
-        if (_prefs == null || file == null || await file.exists()) {
-          throw StateError('Native record storage unavailable');
-        }
-      }
-      final input = <String, dynamic>{'raw': raw, 'ids': clean};
-      return compute(projectNativeStorageRecords, input);
-    });
+  Future<String> storageLargeRecordsJson(dynamic key, dynamic ids, {bool Function()? isCurrent}) async {
+    if (key is! String || !_countableQolStores.contains(key) || ids is! List) {
+      throw const FormatException('Invalid native record request');
+    }
+    final clean = ids.whereType<String>().map((id) => id.trim())
+        .where((id) => id.isNotEmpty).toSet().toList(growable: false);
+    if (clean.length > 10000) {
+      throw const FormatException('Record request too large');
+    }
+    final revision = await _stableReadRevision();
+    bool current() => _readRevision.matches(revision) && (isCurrent?.call() ?? true);
+    final flight = await _readFlights.run(
+      key: '$revision:records:${jsonEncode([key, clean])}', current: current,
+      maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        final raw = await _checkedNativeLargeRaw(key);
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        final clock = Stopwatch()..start();
+        final result = await compute(projectNativeStorageRecords, <String, dynamic>{'raw': raw, 'ids': clean});
+        _recordProjection(raw is String ? raw.length : 0, result);
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0);
+      }));
+    return flight.value.response;
   }
 
   // DS_ANDROID_QOL_299_RECORD_COUNTS_V1: no storage writes or migrations.
@@ -684,8 +793,8 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<List<String>> storageGetKeys() async {
-    final keys = _allKeys().toList()..sort();
-    return keys;
+    await _stableReadRevision();
+    return _authoritativeKeys();
   }
 
   Future<void> storageSet(Map<String, dynamic> obj) =>
@@ -742,6 +851,7 @@ class SettingsService extends ChangeNotifier {
   // All ordinary storage mutations and record merges share the same lane.
   // A read-modify-write merge cannot overwrite a concurrent Options write.
   Future<T> _mutateInOrder<T>(Future<T> Function() task) {
+    _readRevision.mutationAdmitted();
     final result = Completer<T>();
     _pendingWebStorageDelta = _pendingWebStorageDelta.then((_) async {
       try {
@@ -767,16 +877,33 @@ class SettingsService extends ChangeNotifier {
     if (!_largeStringValues.containsKey(key) && await _largeFileForKey(key)!.exists()) {
       throw StateError('Saved record file unavailable');
     }
-    return _rawGet(key);
+    return _authoritativeRaw(key);
   }
 
-  Future<String> storageLargeValuesJson(dynamic keys) => _projectInOrder(() async {
-    final raw = <String, Object?>{};
-    for (final key in _nativeLargeKeys(keys)) {
-      raw[key] = await _checkedNativeLargeRaw(key);
-    }
-    return compute(readNativeLargeValues, raw);
-  });
+  Future<String> storageLargeValuesJson(dynamic keys, {bool Function()? isCurrent}) async {
+    final revision = await _stableReadRevision();
+    bool current() => _readRevision.matches(revision) && (isCurrent?.call() ?? true);
+    final requested = _nativeLargeKeys(keys);
+    final flight = await _readFlights.run(
+      key: '$revision:large:${jsonEncode(requested)}', current: current,
+      maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        final raw = <String, Object?>{};
+        var chars = 0;
+        for (final key in requested) {
+          final value = await _checkedNativeLargeRaw(key);
+          if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+          raw[key] = value;
+          if (value is String) chars += value.length;
+        }
+        final clock = Stopwatch()..start();
+        final result = await compute(readNativeLargeValues, raw);
+        _recordProjection(chars, result);
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0);
+      }));
+    return flight.value.response;
+  }
 
   Future<void> _commitNativeLargeReplacement(String key, String encoded) async {
     final previous = await _checkedNativeLargeRaw(key);
@@ -873,6 +1000,7 @@ class SettingsService extends ChangeNotifier {
     Map<String, dynamic> obj,
   ) {
     if (obj.isEmpty) return Future<Map<String, dynamic>>.value(<String, dynamic>{});
+    _readRevision.mutationAdmitted();
     final result = Completer<Map<String, dynamic>>();
     _pendingWebStorageDelta = _pendingWebStorageDelta.then((_) async {
       try {
@@ -900,24 +1028,29 @@ class SettingsService extends ChangeNotifier {
 
   Future<void> storageRemove(dynamic keys) => _mutateInOrder(() async {
     final keyList = _requestedKeys(keys) ?? const <String>[];
-
-    for (final key in keyList) {
-      await _removeRaw(key);
-    }
-
-    if (keyList.contains(_settingsKey)) {
-      _loadSettings();
-    } else if (keyList.isNotEmpty) {
-      notifyListeners();
+    try {
+      for (final key in keyList) {
+        await _removeRaw(key);
+      }
+    } finally {
+      // Also deliver committed invalidations if a later key failed.
+      if (keyList.contains(_settingsKey)) {
+        _loadSettings();
+      } else if (keyList.isNotEmpty) {
+        notifyListeners();
+      }
     }
   });
 
   Future<void> storageClear() => _mutateInOrder(() async {
-    final keys = _allKeys().toList(growable: false);
-    for (final key in keys) {
-      await _removeRaw(key);
+    final keys = _authoritativeKeys();
+    try {
+      for (final key in keys) {
+        await _removeRaw(key);
+      }
+    } finally {
+      _loadSettings();
     }
-    _loadSettings();
   });
 
   Future<int> storageGetBytesInUse(dynamic keys) => _projectInOrder(() async {

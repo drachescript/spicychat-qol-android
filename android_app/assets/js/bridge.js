@@ -763,7 +763,8 @@
   const IS_ANDROID_OPTIONS = !!window.__spicyChatQolOptionsBridgeInstalled;
   const syncForeground = () => {
     const state = window.__dsAndroidTabLifecycle;
-    return IS_ANDROID_OPTIONS || (state ? state.foreground && state.appVisible && !state.handoff : document.visibilityState === "visible");
+    return IS_ANDROID_OPTIONS || (!window.__dsAndroidOptionsSyncPaused &&
+      (state ? state.foreground && state.appVisible && !state.handoff : document.visibilityState === "visible"));
   };
   const ANDROID_SYNC_BUILD = "0.2.47-android-parity-1";
   const API_BASE = "https://syncqol.drache.uk";
@@ -2196,6 +2197,7 @@
     };
     document.addEventListener("visibilitychange", onSyncVisibility, {passive:true});
     window.addEventListener("ds-android-tab-lifecycle-v1", onSyncVisibility, {passive:true});
+    window.addEventListener("ds-android-options-sync-v1", onSyncVisibility, {passive:true});
   }
 })();
 // === DS QOL ANDROID ACCOUNT SYNC HOTFIX END ===

@@ -278,18 +278,18 @@ class _OptionsScreenState extends State<OptionsScreen> {
             unawaited(AppLogService.instance.log('NativeStorage', 'Options read total=${total}ms '
                 'decodeKeys=${readStart}ms projection=${total - readStart}ms '
                 'snapshotMs=${result.snapshotMs} queueMs=${result.queueMs} '
-                'workerElapsedMs=${result.workerMs} dispatchWaitMs=${result.dispatchMs} '
+                'workerElapsedMs=${result.workerMs} dispatchWaitMs=${result.dispatchMs} sharedProjection=${result.sharedProjection} '
                 '${sample.fields} keys=${result.keyCount} chars=${response.length}'));
           }
-          return mounted ? response : '{}';
+          return mounted ? response : jsonEncode({'__dsAndroidStorageError': true, 'error': 'document-stale'});
         } on AndroidReadCanceled catch (e) {
           final sample = diagnostics.finish(stamp, canceled: true);
           unawaited(AppLogService.instance.log('NativeStorage', 'Options read canceled reason=${e.reason} ${sample.fields}'));
-          return '{}';
+          return jsonEncode({'__dsAndroidStorageError': true, 'error': e.reason});
         } catch (e) {
           diagnostics.finish(stamp, canceled: true);
           debugPrint('[Options] storageGet error: $e');
-          return '{}';
+          return jsonEncode({'__dsAndroidStorageError': true, 'error': 'storage-read-failed'});
         }
       },
     );
@@ -302,7 +302,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           return await settingsService.storageGetKeys();
         } catch (e) {
           debugPrint('[Options] storageGetKeys error: $e');
-          return <String>[];
+          return {'__dsAndroidStorageError': true, 'error': 'storage-read-failed'};
         }
       },
     );
@@ -311,17 +311,17 @@ class _OptionsScreenState extends State<OptionsScreen> {
       handlerName: 'optionsStorageSet',
       callback: (args) async {
         try {
-          if (args.isEmpty) return null;
+          if (!mounted || args.isEmpty) return {'ok': false, 'error': 'invalid-write'};
           final decoded = jsonDecode(args.first.toString());
-          if (decoded is! Map) return null;
-
+          if (decoded is! Map) return {'ok': false, 'error': 'invalid-write'};
           await widget.storageChanges.track(() => settingsService.storageSet(
             Map<String, dynamic>.from(decoded),
           ));
+          return {'ok': true};
         } catch (e) {
           debugPrint('[Options] storageSet error: $e');
+          return {'ok': false, 'error': 'storage-write-unconfirmed'};
         }
-        return null;
       },
     );
 
@@ -333,11 +333,13 @@ class _OptionsScreenState extends State<OptionsScreen> {
           final keys = rawKeys == null || rawKeys.isEmpty
               ? const <dynamic>[]
               : jsonDecode(rawKeys);
+          if (!mounted) return {'ok': false, 'error': 'document-stale'};
           await widget.storageChanges.track(() => settingsService.storageRemove(keys));
+          return {'ok': true};
         } catch (e) {
           debugPrint('[Options] storageRemove error: $e');
+          return {'ok': false, 'error': 'storage-removal-unconfirmed'};
         }
-        return null;
       },
     );
 
@@ -361,11 +363,13 @@ class _OptionsScreenState extends State<OptionsScreen> {
       handlerName: 'optionsStorageClear',
       callback: (args) async {
         try {
+          if (!mounted) return {'ok': false, 'error': 'document-stale'};
           await widget.storageChanges.track(settingsService.storageClear);
+          return {'ok': true};
         } catch (e) {
           debugPrint('[Options] storageClear error: $e');
+          return {'ok': false, 'error': 'storage-clear-unconfirmed'};
         }
-        return null;
       },
     );
 
@@ -425,7 +429,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
               return {'ok': false, 'status': 'unsupported-on-android'};
             }
             if (type == 'DS_LARGE_STORAGE_GET') {
-              return await settingsService.storageLargeValuesJson(decoded['keys']);
+              return await settingsService.storageLargeValuesJson(decoded['keys'], isCurrent: () => mounted);
             }
             if (type == 'DS_LARGE_STORAGE_SET') {
               return await widget.storageChanges.track(() => settingsService.storageLargeReplace(decoded['values']));

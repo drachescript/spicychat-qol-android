@@ -348,6 +348,37 @@ class MainActivity : FlutterActivity() {
                     }
                 }
 
+                "androidMemorySnapshot" -> {
+                    // App process only. Do not include Chromium renderer or
+                    // system process PSS; Java/native allocator sizes overlap PSS.
+                    Thread {
+                        try {
+                            val appMemory = android.os.Debug.MemoryInfo()
+                            android.os.Debug.getMemoryInfo(appMemory)
+                            val manager = getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+                            val systemMemory = android.app.ActivityManager.MemoryInfo()
+                            manager.getMemoryInfo(systemMemory)
+                            val runtime = Runtime.getRuntime()
+                            val sample = mapOf<String, Any>(
+                                "scope" to "app-process-only",
+                                "pid" to android.os.Process.myPid(),
+                                "elapsedRealtimeMs" to android.os.SystemClock.elapsedRealtime(),
+                                "appPssKiB" to appMemory.totalPss,
+                                "appPrivateDirtyKiB" to appMemory.totalPrivateDirty,
+                                "javaUsedBytes" to (runtime.totalMemory() - runtime.freeMemory()),
+                                "javaMaxBytes" to runtime.maxMemory(),
+                                "nativeAllocatorBytes" to android.os.Debug.getNativeHeapAllocatedSize(),
+                                "systemAvailableBytes" to systemMemory.availMem,
+                                "systemTotalBytes" to systemMemory.totalMem,
+                                "systemLowMemoryThresholdBytes" to systemMemory.threshold,
+                                "systemLowMemory" to systemMemory.lowMemory
+                            )
+                            runOnUiThread { result.success(sample) }
+                        } catch (_: Exception) {
+                            runOnUiThread { result.error("memory-sample-unavailable", "App memory sample unavailable", null) }
+                        }
+                    }.start()
+                }
                 "qolPrivateStorageRequest" -> {
                     val engine = qolPrivateStorage ?: QolPrivateStorage(applicationContext).also { qolPrivateStorage = it }
                     engine.request(call.argument<String>("message").orEmpty(), call.argument<String>("url").orEmpty(), call.argument<Boolean>("settings") == true, result)

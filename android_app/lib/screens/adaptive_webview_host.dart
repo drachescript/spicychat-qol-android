@@ -37,9 +37,40 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   int _created = 0, _reused = 0, _slept = 0, _pressureEvents = 0, _rendererExits = 0;
   Timer? _idleTimer;
   Timer? _storageNoticeTimer;
+  bool _memorySampleRunning = false;
+  int _lastMemorySample = -30000;
+  int _lastPressureSample = -10000;
+  Future<void> _sampleAppMemory(String reason, {bool force = false}) async {
+    if (!mounted || !_attached || _memorySampleRunning) return;
+    final pressure = reason == 'pressure-after-trim';
+    if (!force && (pressure ? _now - _lastPressureSample < 10000 : _now - _lastMemorySample < 30000)) return;
+    _memorySampleRunning = true;
+    _lastMemorySample = _now;
+    if (pressure) _lastPressureSample = _now;
+    final projections = _settings.androidProjectionSummary;
+    final live = _slots.length;
+    try {
+      final snapshot = await const MethodChannel('uk.drache.spicychatqol/app_info')
+          .invokeMapMethod<String, dynamic>('androidMemorySnapshot').timeout(const Duration(seconds: 4));
+      if (!mounted) return;
+      await AppLogService.instance.log('AndroidAppMemory', 'reason=$reason; liveViewsAtRequest=$live; '
+          'snapshot=${jsonEncode(snapshot)}; $projections');
+    } catch (_) {
+      if (mounted) {
+        await AppLogService.instance.log('AndroidAppMemory', 'reason=$reason; sample-unavailable; $projections');
+      }
+    } finally {
+      _memorySampleRunning = false;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_sampleAppMemory('app-resume'));
+  }
   int get _now => _clock.elapsedMilliseconds;
   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
-      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10'}.contains(widget.bundleService.extensionVersion),
+      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11'}.contains(widget.bundleService.extensionVersion),
       now: _now, pressureUntil: _pressureUntil);
   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
@@ -56,6 +87,9 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     _settings.addListener(_onStorageChanged);
     WidgetsBinding.instance.addObserver(this);
     _active = _create(_tabs.activeTabId, null);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_sampleAppMemory('startup'));
+    });
   }
 
   _AndroidLiveSlot _create(String tabId, String? start) {
@@ -76,9 +110,11 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     final removed = _settings.takeAndroidStorageRemoval();
     if (keys.isEmpty && !removed) return;
     for (final slot in _slots) {
-      if (!owns(slot) || slot.key.currentState?._foregroundBridge == false) {
+      final state = slot.key.currentState;
+      final foreground = owns(slot) && state?._foregroundBridge == true;
+      if (!foreground || state?._receivingRestoreChanges == true) {
         slot.dirtyStorageKeys.addAll(keys);
-        if (removed) slot.needsFullStorageRefresh = true;
+        if (removed || foreground) slot.needsFullStorageRefresh = true;
       }
     }
     _storageNoticeTimer?.cancel();
@@ -166,9 +202,11 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   void didHaveMemoryPressure() {
     if (!mounted || !_attached) return;
     _pressureEvents++;
+    _settings.noteAndroidMemoryPressure();
     _pressureUntil = _now + AndroidLiveTabPolicy.pressureCooldownMs;
     if (_trim('android-memory-pressure')) setState(() {});
     _log('memory-pressure');
+    unawaited(_sampleAppMemory('pressure-after-trim'));
     _armIdle();
   }
 
