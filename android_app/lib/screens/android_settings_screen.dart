@@ -5,6 +5,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:provider/provider.dart';
 
 import '../services/android_tabs_service.dart';
+import '../services/android_live_tab_policy.dart';
 import '../services/android_ui_service.dart';
 import '../services/android_update_service.dart';
 import '../services/qol_update_service.dart';
@@ -19,9 +20,9 @@ class AndroidSettingsScreen extends StatelessWidget {
           builder: (dialogContext) => AlertDialog(
             title: const Text('Enable Android Chat Tabs?'),
             content: const Text(
-              'This experimental Android-only feature keeps several chats as '
-              'lightweight tabs while still using a single WebView. Inactive '
-              'tabs store only their URL and scroll position.\n\n'
+              'Saved tabs work in Lightweight mode or experimental retained modes. '
+              'Retained modes keep a bounded number of real WebViews alive; '
+              'memory pressure can put them to sleep and interrupt work.\n\n'
               'When disabled, the app keeps its normal single-page navigation '
               'and no chat-tab state is used.',
             ),
@@ -817,14 +818,38 @@ class AndroidSettingsScreen extends StatelessWidget {
             child: SwitchListTile(
               title: const Text('Multiple Android chat tabs'),
               subtitle: const Text(
-                'Opt-in. Keeps one WebView active and stores inactive chats '
-                'as lightweight tab state.',
+                'Saved chat tabs. Lightweight mode keeps one live WebView; '
+                'retained modes are experimental.',
               ),
               value: tabs.enabled,
               onChanged: (value) async {
                 if (value && !await _confirmEnable(context)) return;
                 await tabs.setEnabled(value);
               },
+            ),
+          ),
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Column(
+              children: [
+                ListTile(
+                  enabled: tabs.enabled,
+                  title: const Text('Live WebView budget'),
+                  subtitle: Text('${tabs.liveMode.label} · up to ${tabs.liveMode.capacity} live chat surfaces'),
+                  trailing: DropdownButton<AndroidLiveTabMode>(
+                    value: tabs.liveMode,
+                    onChanged: tabs.enabled ? (mode) {
+                      if (mode != null) unawaited(tabs.setLiveMode(mode));
+                    } : null,
+                    items: AndroidLiveTabMode.values.map((mode) =>
+                      DropdownMenuItem(value: mode, child: Text(mode.label))).toList(),
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text('Retained modes require reviewed QoL 0.3.9 or later support. Hidden chats can finish observed work, but Android can terminate a renderer at any time. Sleeping tabs retain saved state; live drafts are session-only.'),
+                ),
+              ],
             ),
           ),
           Card(

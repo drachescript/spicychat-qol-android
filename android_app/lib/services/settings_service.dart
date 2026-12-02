@@ -713,6 +713,10 @@ class SettingsService extends ChangeNotifier {
   // the reported oldValue/newValue pair refer to a different write. Every
   // operation stays asynchronous, and a rejected write cannot poison the queue.
   Future<void> _pendingWebStorageDelta = Future<void>.value();
+
+  // A foreground handover waits for admitted shared mutations, not projections
+  // or unrelated reads. The caller bounds its wait without releasing the lane.
+  Future<void> drainAndroidTabWrites() => _pendingWebStorageDelta;
   final _nativeByteCounts = <String, (Object, int)>{};
 
   // All ordinary storage mutations and record merges share the same lane.

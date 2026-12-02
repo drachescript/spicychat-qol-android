@@ -11,7 +11,8 @@
   window.__spicyChatQolAndroidWebView = true;
   window.__spicyChatQolAndroidCapabilities = Object.freeze({
     dedicatedApp: true,
-    singleWebView: true,
+    singleWebView: true, // legacy desktop-helper compatibility flag
+    retainedChatWebViews: true,
     browserTabs: false,
     backgroundTabs: false,
     backgroundAlarms: false,
@@ -31,6 +32,13 @@
     document.documentElement?.setAttribute("data-spicychat-qol-android", "1");
   } catch {}
 
+  window.addEventListener('storage', event => {
+    // A key name is enough to invalidate retained authentication state; never
+    // forward old/new values, tokens, or account identifiers.
+    if (event.key === null || /firebase|(?:^|[-_:])auth(?:$|[-_:])|access.?token|id.?token/i.test(String(event.key))) {
+      window.flutter_inappwebview?.callHandler('dsAndroidAuthStorageChanged').catch(() => {});
+    }
+  });
   const _storageListeners = [];
   const _runtimeMessageListeners = [];
 
@@ -53,6 +61,18 @@
     catch { return false; }
   }
 
+  function hiddenWrite(callback) {
+    if (window.__dsAndroidTabLifecycle?.foreground !== false) return null;
+    const error = new Error('foreground-tab-required');
+    if (typeof callback === 'function') {
+      return Promise.resolve().then(() => {
+        const previous = window.chrome.runtime.lastError;
+        window.chrome.runtime.lastError = {message:error.message};
+        try { callback(); } finally { window.chrome.runtime.lastError = previous; }
+      });
+    }
+    return Promise.reject(error);
+  }
   const storageLocal = {
     get(keys, callback) {
       const promise = window.flutter_inappwebview
@@ -64,6 +84,8 @@
     },
 
     set(obj, callback) {
+      const rejected = hiddenWrite(callback);
+      if (rejected) return rejected;
       // DS_ANDROID_STORAGE_FASTPATH_V060: one native hop instead of GET+SET.
       // Flutter computes the committed old/new delta and we still emit the
       // standard chrome.storage.onChanged notification (no skipped listeners).
@@ -72,27 +94,29 @@
         .callHandler("storageSetWithChanges", JSON.stringify(next))
         .then(raw => {
           const result = parseStored(raw);
-          if (result.ok !== true) {
-            console.warn("[DS Bridge] Native storage write did not confirm completion");
-            return;
-          }
+          if (result.ok !== true) throw new Error(result.error || 'Native storage write unconfirmed');
           emitStorageChanges(result.changes);
         })
-        .catch(error => {
-          console.warn("[DS Bridge] Native storage write failed", error);
-        });
-      if (callback) promise.then(() => callback());
+        ;
+      if (typeof callback === 'function') return promise.then(() => callback(), error => {
+        const previous = runtime.lastError;
+        runtime.lastError = {message:String(error?.message || error)};
+        try { callback(); } finally { runtime.lastError = previous; }
+      });
       return promise;
     },
 
     remove(keys, callback) {
+      const rejected = hiddenWrite(callback);
+      if (rejected) return rejected;
       const list = Array.isArray(keys)
         ? keys.map(String)
         : [String(keys ?? "")].filter(Boolean);
       const promise = storageLocal.get(list).then(before =>
         window.flutter_inappwebview
           .callHandler("storageRemove", JSON.stringify(list))
-          .then(() => {
+          .then(raw => {
+            if (parseStored(raw).ok !== true) throw new Error('Native remove unconfirmed');
             const changes = {};
             for (const key of list) {
               if (Object.prototype.hasOwnProperty.call(before || {}, key)) {
@@ -101,22 +125,33 @@
             }
             emitStorageChanges(changes);
           })
-      ).catch(() => {});
-      if (callback) promise.then(() => callback());
+      );
+      if (typeof callback === 'function') return promise.then(() => callback(), error => {
+        const previous = runtime.lastError;
+        runtime.lastError = {message:String(error?.message || error)};
+        try { callback(); } finally { runtime.lastError = previous; }
+      });
       return promise;
     },
 
     clear(callback) {
+      const rejected = hiddenWrite(callback);
+      if (rejected) return rejected;
       const promise = storageLocal.get(null).then(before =>
-        window.flutter_inappwebview.callHandler("storageClear").then(() => {
+        window.flutter_inappwebview.callHandler("storageClear").then(raw => {
+          if (parseStored(raw).ok !== true) throw new Error('Native clear unconfirmed');
           const changes = {};
           for (const [key, oldValue] of Object.entries(before || {})) {
             changes[key] = { oldValue };
           }
           emitStorageChanges(changes);
         })
-      ).catch(() => {});
-      if (callback) promise.then(() => callback());
+      );
+      if (typeof callback === 'function') return promise.then(() => callback(), error => {
+        const previous = runtime.lastError;
+        runtime.lastError = {message:String(error?.message || error)};
+        try { callback(); } finally { runtime.lastError = previous; }
+      });
       return promise;
     },
 
@@ -686,6 +721,7 @@
   if (window.__dsQolAndroidSyncServiceInstalled) return;
   window.__dsQolAndroidSyncServiceInstalled = true;
   const IS_ANDROID_OPTIONS = !!window.__spicyChatQolOptionsBridgeInstalled;
+  const syncForeground = () => IS_ANDROID_OPTIONS || window.__dsAndroidTabLifecycle?.foreground !== false;
   const ANDROID_SYNC_BUILD = "0.2.47-android-parity-1";
   const API_BASE = "https://syncqol.drache.uk";
   const STATE_KEY = "qolSyncStateV1";
@@ -727,6 +763,8 @@
   let pendingLocalDeleted = new Set();
   let pushTimer = null;
   let syncChain = Promise.resolve();
+  let syncQueued = 0;
+  window.__dsAndroidSyncBusy = () => syncQueued > 0;
   const remoteExpectedWrites = new Map();
 
   function now() {
@@ -1030,7 +1068,10 @@
   async function ensureSyncAlarm() { return true; }
 
   function queued(task) {
-    const run = syncChain.then(task, task);
+    if (!syncForeground()) return Promise.resolve({ok:false,error:'foreground-tab-required'});
+    syncQueued++;
+    const guarded = () => syncForeground() ? task() : {ok:false,error:'foreground-tab-required'};
+    const run = syncChain.then(guarded, guarded).finally(() => { syncQueued--; });
     syncChain = run.catch(() => {});
     return run;
   }
@@ -1341,7 +1382,7 @@
       clearTimeout(listSyncTimer);
       listPublishNotBefore = Date.now() + LIST_EDIT_SETTLE_MS;
       listSyncTimer = setTimeout(() => {
-        if (document.visibilityState !== "visible") return;
+        if (!syncForeground() || document.visibilityState !== "visible") return;
         queued(() => syncListData()).catch(() => {});
       }, LIST_EDIT_SETTLE_MS);
     }
@@ -1975,6 +2016,7 @@
 
   async function handleAndroidSyncMessage(message) {
     const type = String(message?.type || "");
+    if (!syncForeground()) return {ok:false,error:'foreground-tab-required'};
     if (!type.startsWith("DS_QOL_SYNC_")) {
       return { ok: false, error: "unknown_sync_action", message: "Unknown QoL sync action." };
     }
@@ -2041,22 +2083,22 @@
     };
     const armAutomaticSync = delay => {
       cancelAutoTimer();
-      if (document.visibilityState !== "visible") return;
+      if (!syncForeground() || document.visibilityState !== "visible") return;
       autoTimer = setTimeout(() => {
         autoTimer = null;
         runAutomaticSync();
       }, Math.max(1200, delay));
     };
     const runAutomaticSync = () => {
-      if (document.visibilityState !== "visible") return;
+      if (!syncForeground() || document.visibilityState !== "visible") return;
       if (autoInFlight) { autoRecheckPending = true; return; }
       autoInFlight = true;
       lastAutoCheck = Date.now();
       let nextDelay = AUTO_SYNC_FALLBACK_MS;
       queued(async () => {
-        if (document.visibilityState !== "visible") return;
+        if (!syncForeground() || document.visibilityState !== "visible") return;
         const { state, auth, prefs } = await getSyncContext();
-        if (document.visibilityState !== "visible") return;
+        if (!syncForeground() || document.visibilityState !== "visible") return;
         if (lastAutoAccount !== state.accountId) {
           lastAutoAccount = state.accountId;
           lastAutoAttempt = 0;
@@ -2089,13 +2131,13 @@
     // the current device preferences; a forced check never bypasses the
     // interval, account, visibility, or automatic-sync safeguards.
     window.__dsQolAndroidRecheckSyncSchedule = () => {
-      if (document.visibilityState !== "visible") return;
+      if (!syncForeground() || document.visibilityState !== "visible") return;
       if (autoInFlight) { autoRecheckPending = true; return; }
       armAutomaticSync(1200);
     };
     armAutomaticSync(1800);
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState !== "visible") {
+    const onSyncVisibility = () => {
+      if (!syncForeground() || document.visibilityState !== "visible") {
         cancelAutoTimer();
         return;
       }
@@ -2108,7 +2150,9 @@
         }, Math.max(1200, listPublishNotBefore - Date.now()));
       }
       armAutomaticSync(Math.max(1200, AUTO_SYNC_QUIET_MS - (Date.now() - lastAutoCheck)));
-    }, { passive: true });
+    };
+    document.addEventListener("visibilitychange", onSyncVisibility, {passive:true});
+    window.addEventListener("ds-android-tab-lifecycle-v1", onSyncVisibility, {passive:true});
   }
 })();
 // === DS QOL ANDROID ACCOUNT SYNC HOTFIX END ===

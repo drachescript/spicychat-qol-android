@@ -1,0 +1,324 @@
+part of 'webview_screen.dart';
+
+class _AndroidLiveSlot {
+  _AndroidLiveSlot(this.instanceId, this.tabId, this.startTabId);
+  final int instanceId;
+  String tabId;
+  final String? startTabId;
+  final key = GlobalKey<_WebViewScreenState>();
+  final work = AndroidLiveTabWork();
+  int hiddenAt = 0;
+  int seenStorageRevision = -1;
+  bool valid = true;
+}
+
+/// The pool keeps real Flutter platform views mounted. A hidden view is not a
+/// helper browser tab; chrome.tabs.create and desktop actions stay unsupported.
+class AndroidTabHost extends StatefulWidget {
+  const AndroidTabHost({super.key, required this.bundleService});
+  final JsBundleService bundleService;
+  @override
+  State<AndroidTabHost> createState() => _AndroidTabHostState();
+}
+
+class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObserver {
+  final List<_AndroidLiveSlot> _slots = [];
+  final Map<String, String> drafts = {};
+  final Map<String, bool> _readyWhileSleeping = {};
+  final Stopwatch _clock = Stopwatch()..start();
+  late AndroidTabsService _tabs;
+  late SettingsService _settings;
+  _AndroidLiveSlot? _active;
+  bool _attached = false;
+  bool _pruneQueued = false;
+  int _serial = 0, _storageRevision = 0, _pressureUntil = 0;
+  int _created = 0, _reused = 0, _slept = 0, _pressureEvents = 0, _rendererExits = 0;
+  Timer? _idleTimer;
+  int get _now => _clock.elapsedMilliseconds;
+  int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
+      enabled: _tabs.enabled, reviewed: widget.bundleService.extensionVersion == '0.3.9',
+      now: _now, pressureUntil: _pressureUntil);
+  String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
+      'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
+      'slept=$_slept; memoryPressure=$_pressureEvents; rendererExits=$_rendererExits';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_attached) return;
+    _attached = true;
+    _tabs = context.read<AndroidTabsService>();
+    _settings = context.read<SettingsService>();
+    _tabs.addListener(_onTabsChanged);
+    _settings.addListener(_onStorageChanged);
+    WidgetsBinding.instance.addObserver(this);
+    _active = _create(_tabs.activeTabId, null);
+  }
+
+  _AndroidLiveSlot _create(String tabId, String? start) {
+    final slot = _AndroidLiveSlot(++_serial, tabId, start);
+    _slots.add(slot);
+    _created++;
+    return slot;
+  }
+
+  bool owns(_AndroidLiveSlot? slot) => mounted && slot != null && slot.valid &&
+      identical(_active, slot);
+  bool alive(_AndroidLiveSlot? slot) => mounted && slot != null && slot.valid;
+  bool get retainedEnabled => _capacity > 1;
+  void _log(String event) => unawaited(AppLogService.instance.log('AndroidLiveTabs', '$event; $summary'));
+  void _onStorageChanged() { _storageRevision++; }
+  void _onTabsChanged() {
+    if (_pruneQueued) return;
+    _pruneQueued = true;
+    scheduleMicrotask(() {
+      _pruneQueued = false;
+      if (!mounted) return;
+      if (!_tabs.enabled) {
+        drafts.clear();
+        _readyWhileSleeping.clear();
+        _active?.tabId = AndroidTabsService.homeId;
+      }
+      _readyWhileSleeping.removeWhere((id, _) => _tabs.tabById(id) == null);
+      var changed = false;
+      for (final slot in _slots.toList()) {
+        if (!identical(slot, _active) && (!_tabs.enabled || _tabs.tabById(slot.tabId) == null)) {
+          _drop(slot, 'closed-or-disabled'); changed = true;
+        }
+      }
+      changed = _trim('mode-budget') || changed;
+      if (changed) setState(() {});
+      _armIdle();
+    });
+  }
+
+  void _drop(_AndroidLiveSlot slot, String reason) {
+    if (identical(slot, _active) || !_slots.contains(slot)) return;
+    // Invalidate authorization synchronously, before Flutter disposes the view.
+    slot.valid = false;
+    if (slot.work.responseReady) _readyWhileSleeping[slot.tabId] = true;
+    final hadWork = slot.work.busy(_now);
+    _slots.remove(slot);
+    _slept++;
+    _log('slot=${slot.instanceId} slept reason=$reason trackedWorkInterrupted=$hadWork');
+  }
+
+  bool _trim(String reason) {
+    var changed = false;
+    while (_slots.length > _capacity) {
+      final candidates = _slots.where((slot) => !identical(slot, _active)).toList()
+        ..sort((a, b) {
+          final busyOrder = (a.work.busy(_now) ? 1 : 0).compareTo(b.work.busy(_now) ? 1 : 0);
+          return busyOrder != 0 ? busyOrder : a.hiddenAt.compareTo(b.hiddenAt);
+        });
+      if (candidates.isEmpty) break;
+      _drop(candidates.first, reason); changed = true;
+    }
+    return changed;
+  }
+
+  void _armIdle() {
+    _idleTimer?.cancel();
+    if (_slots.length < 2 || !mounted) return;
+    _idleTimer = Timer(const Duration(seconds: 30), () {
+      if (!mounted) return;
+      var changed = false;
+      for (final slot in _slots.toList()) {
+        if (!identical(slot, _active) && !slot.work.busy(_now) &&
+            _now - slot.hiddenAt >= AndroidLiveTabPolicy.idleMs) {
+          _drop(slot, 'idle'); changed = true;
+        }
+      }
+      if (changed) setState(() {});
+      _armIdle();
+    });
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    if (!mounted || !_attached) return;
+    _pressureEvents++;
+    _pressureUntil = _now + AndroidLiveTabPolicy.pressureCooldownMs;
+    if (_trim('android-memory-pressure')) setState(() {});
+    _log('memory-pressure');
+    _armIdle();
+  }
+
+  void bindForeground(_AndroidLiveSlot? slot, String tabId) {
+    if (!owns(slot)) return;
+    final own = slot!;
+    if (own.tabId == tabId) return;
+    own.tabId = tabId;
+    own.work.reset();
+    _readyWhileSleeping.remove(tabId);
+    for (final other in _slots.toList()) {
+      if (!identical(other, own) && other.tabId == tabId) {
+        // A native SPA navigation is authoritative. Do not allow two live
+        // documents to claim the same chat. Explicit tab switching reuses it.
+        _drop(other, 'duplicate-native-navigation');
+      }
+    }
+    setState(() {});
+    unawaited(own.key.currentState?._publishLiveLifecycle() ?? Future<void>.value());
+  }
+
+  void invalidateHidden(_AndroidLiveSlot? slot, String reason) {
+    if (slot == null || !alive(slot) || owns(slot)) return;
+    _drop(slot, reason);
+    setState(() {});
+    _armIdle();
+  }
+
+  void authenticationBoundary(_AndroidLiveSlot? slot) {
+    if (!alive(slot)) return;
+    if (!owns(slot)) {
+      invalidateHidden(slot, 'authentication-storage-changed');
+      return;
+    }
+    var changed = false;
+    drafts.clear();
+    _readyWhileSleeping.clear();
+    for (final other in _slots.toList()) {
+      if (!identical(other, _active)) { _drop(other, 'authentication-boundary'); changed = true; }
+    }
+    _readyWhileSleeping.clear();
+    slot?.work.reset();
+    if (changed) setState(() {});
+    _armIdle();
+  }
+
+  void rendererGone(_AndroidLiveSlot? slot) {
+    _rendererExits++;
+    if (slot != null) slot.work.reset();
+    _log('renderer-exit slot=${slot?.instanceId ?? 0}');
+    // All views in a shared Chromium renderer can receive this callback. Only
+    // the affected hidden surface is removed; the active screen retains its
+    // existing manual recovery flow, with no automatic reload of healthy views.
+    invalidateHidden(slot, 'renderer-exit');
+  }
+
+  bool _reusable(_AndroidLiveSlot slot, AndroidChatTab tab) {
+    final state = slot.key.currentState;
+    return slot.valid && state != null && state.mounted &&
+        state._lastInjectionVerified && !state._rendererExitBlocksCurrentWebView &&
+        !state._isLoading && state._documentQolVersion == widget.bundleService.extensionVersion &&
+        AndroidTabsService.normalizedRoute(state._lastKnownUrl) == AndroidTabsService.normalizedRoute(tab.url);
+  }
+
+  // Called before tab selection changes. Ordinary evictions never sacrifice
+  // observed generation/checkpoint work to open another live surface.
+  bool canSwitch(_AndroidLiveSlot? source, AndroidChatTab target) {
+    if (!owns(source) || !retainedEnabled) return true;
+    if (_slots.any((s) => !identical(s, source) && s.tabId == target.id && _reusable(s, target))) return true;
+    if (_slots.length < _capacity) return true;
+    return _slots.any((s) => !s.work.busy(_now));
+  }
+
+  bool switchTo(_AndroidLiveSlot? source, AndroidChatTab target) {
+    if (!owns(source) || !retainedEnabled) return false;
+    final old = source!;
+    final oldState = old.key.currentState;
+    _AndroidLiveSlot? next;
+    for (final slot in _slots.toList()) {
+      if (identical(slot, old) || slot.tabId != target.id) continue;
+      if (_reusable(slot, target)) { next = slot; break; }
+      _drop(slot, 'stale-retained-document');
+    }
+    final reused = next != null;
+    next ??= _create(target.id, target.id);
+    final destination = next;
+    final oldTab = _tabs.tabById(old.tabId);
+    old.hiddenAt = _now;
+    _active = destination;
+    final keepSource = oldTab != null && !oldTab.isHome &&
+        AndroidTabsService.isResolvedChat(oldTab.url) && oldState != null &&
+        _reusable(old, oldTab);
+    if (!keepSource) _drop(old, 'source-not-retainable');
+    if (reused) _reused++;
+    destination.work.responseReady = false;
+    _readyWhileSleeping.remove(target.id);
+    _trim('live-budget');
+    setState(() {});
+    _log('switch slot=${destination.instanceId} reused=$reused');
+    if (old.valid) unawaited(oldState?._publishLiveLifecycle() ?? Future<void>.value());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (owns(destination)) unawaited(destination.key.currentState?._onRetainedForeground() ?? Future<void>.value());
+    });
+    _armIdle();
+    return true;
+  }
+
+  String label(String id) {
+    for (final slot in _slots) {
+      if (slot.tabId != id || !slot.valid) continue;
+      if (owns(slot)) return 'Active';
+      if (slot.work.busy(_now)) return 'Retained · observed work';
+      if (slot.work.responseReady) return 'Retained · response observed';
+      return 'Retained';
+    }
+    return _readyWhileSleeping[id] == true ? 'Sleeping · response observed' : 'Sleeping';
+  }
+
+  bool canSleep(String id) => _slots.any((s) => s.tabId == id && !owns(s) && s.valid);
+  void sleep(String id) {
+    for (final slot in _slots.toList()) {
+      if (slot.tabId == id && !owns(slot)) _drop(slot, 'manual-sleep');
+    }
+    setState(() {});
+    _armIdle();
+  }
+
+  void recordWork(_AndroidLiveSlot? slot, Map<dynamic, dynamic> message, String response) {
+    if (slot == null || !alive(slot)) return;
+    try {
+      final result = jsonDecode(response);
+      if (result is! Map || result['ok'] != true) return;
+      if (message['type'] == 'DS_CHAT_EXPORT_CHECKPOINT') {
+        if (const {'commit', 'append'}.contains(message['action'])) slot.work.checkpoint(_now);
+        if (message['action'] == 'release') slot.work.releaseCheckpoint();
+        return;
+      }
+      if (message['type'] != 'DS_GENERATION_QUOTA_RESEARCH') return;
+      if (message['action'] == 'pending' && message['evidence'] is Map) {
+        slot.work.pending((message['evidence'] as Map)['id'], _now);
+      } else if (message['action'] == 'record' && message['event'] is Map) {
+        final row = message['event'] as Map;
+        if (AndroidLiveTabPolicy.terminalGeneration(row)) {
+          slot.work.terminal(row['id'], success: row['outcome'] == 'success' && result['inserted'] == true,
+              hidden: !owns(slot));
+        }
+      }
+      // Rebuild only on observed work transitions, not summary polling.
+      if (message['action'] == 'pending' || message['action'] == 'record') setState(() {});
+    } catch (_) { /* An unverified response is not completion evidence. */ }
+  }
+
+  @override
+  void dispose() {
+    _idleTimer?.cancel();
+    if (_attached) {
+      _tabs.removeListener(_onTabsChanged);
+      _settings.removeListener(_onStorageChanged);
+      WidgetsBinding.instance.removeObserver(this);
+    }
+    for (final slot in _slots) { slot.valid = false; }
+    drafts.clear();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(fit: StackFit.expand, children: [
+      for (final slot in _slots)
+        Offstage(key: ValueKey(slot.instanceId), offstage: !owns(slot),
+          child: TickerMode(enabled: owns(slot),
+            child: ExcludeFocus(excluding: !owns(slot),
+              child: HeroMode(enabled: owns(slot), child: WebViewScreen._retained(
+                key: slot.key, bundleService: widget.bundleService, host: this, slot: slot,
+              )),
+            ),
+          ),
+        ),
+    ]);
+  }
+}

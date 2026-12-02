@@ -372,7 +372,7 @@ class _SpicyChatQolAppState extends State<SpicyChatQolApp> {
           elevation: 0,
         ),
       ),
-      home: WebViewScreen(bundleService: widget.bundleService),
+      home: AndroidTabHost(bundleService: widget.bundleService),
     );
   }
 }

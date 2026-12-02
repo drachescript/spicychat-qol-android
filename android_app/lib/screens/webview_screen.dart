@@ -20,10 +20,13 @@ import '../services/js_bundle_service.dart';
 import '../services/qol_update_service.dart';
 import '../services/app_log_service.dart';
 import '../services/android_tabs_service.dart';
+import '../services/android_live_tab_policy.dart';
 import '../services/android_ui_service.dart';
 import '../models/android_chat_tab.dart';
 import 'options_screen.dart';
 import 'android_settings_screen.dart';
+
+part 'adaptive_webview_host.dart';
 
 class _AndroidOptionsRouteGate {
   static bool _openOrOpening = false;
@@ -62,7 +65,12 @@ class _NativeFilePayload {
 class WebViewScreen extends StatefulWidget {
   final JsBundleService bundleService;
 
-  const WebViewScreen({super.key, required this.bundleService});
+  final _AndroidTabHostState? _host;
+  final _AndroidLiveSlot? _slot;
+  const WebViewScreen({super.key, required this.bundleService}) : _host = null, _slot = null;
+  const WebViewScreen._retained({super.key, required this.bundleService,
+      required _AndroidTabHostState host, required _AndroidLiveSlot slot})
+      : _host = host, _slot = slot;
 
   @override
   State<WebViewScreen> createState() => _WebViewScreenState();
@@ -70,6 +78,79 @@ class WebViewScreen extends StatefulWidget {
 
 class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserver {
   InAppWebViewController? _webController;
+  bool _handoffInProgress = false;
+  int _liveLifecycleEpoch = 0;
+  String? _documentQolVersion;
+  bool get _ownsForeground => widget._host?.owns(widget._slot) ?? true;
+  bool get _slotAlive => widget._host?.alive(widget._slot) ?? true;
+  bool get _foregroundBridge => _ownsForeground && !_handoffInProgress;
+
+  Future<void> _publishLiveLifecycle() async {
+    final controller = _webController;
+    if (controller == null || !mounted || !_slotAlive || _rendererExitBlocksCurrentWebView) return;
+    final data = jsonEncode({
+      'schema': 1, 'epoch': ++_liveLifecycleEpoch, 'instanceId': widget._slot?.instanceId ?? 1,
+      'tabId': widget._slot?.tabId ?? 'home',
+      'foreground': _foregroundBridge, 'appVisible': _appIsResumed,
+      'retained': !_ownsForeground, 'desktopTabs': false,
+    });
+    try {
+      await controller.evaluateJavascript(source: '''(() => {
+        const state = Object.freeze($data);
+        if (Number(window.__dsAndroidTabLifecycle?.epoch || 0) > state.epoch) return;
+        window.__dsAndroidTabLifecycle = state;
+        window.dispatchEvent(new CustomEvent('ds-android-tab-lifecycle-v1', {detail: state}));
+      })()''').timeout(const Duration(seconds: 2));
+    } catch (_) { /* The native owner check remains authoritative. */ }
+  }
+
+  Future<bool> _prepareLiveHandoff(SettingsService settings) async {
+    final controller = _webController;
+    if (controller == null || !_ownsForeground || _nativeSaveBusy || _optionsPageOpen ||
+        AndroidPrivateStorage.instance.androidStreamBusy) {
+      return false;
+    }
+    final nav = _navigationSequence, key = _webViewKey;
+    try {
+      // Stop admission of new automatic sync work in this page before the
+      // foreground owner changes. Never interrupt an already-running sync.
+      final handoffEpoch = ++_liveLifecycleEpoch;
+      final result = await controller.evaluateJavascript(source: '''(() => {
+        if (window.__dsAndroidSyncBusy?.() === true || Number(window.__dsAndroidTabLifecycle?.epoch || 0) > $handoffEpoch) return false;
+        const state = Object.freeze({...window.__dsAndroidTabLifecycle, foreground:false, handoff:true, epoch:$handoffEpoch});
+        window.__dsAndroidTabLifecycle = state;
+        window.dispatchEvent(new CustomEvent('ds-android-tab-lifecycle-v1', {detail:state}));
+        return true;
+      })()''').timeout(const Duration(seconds: 2));
+      if (result != true || !mounted || !_ownsForeground || key != _webViewKey || nav != _navigationSequence) return false;
+      _handoffInProgress = true;
+      await settings.drainAndroidTabWrites().timeout(const Duration(seconds: 4));
+      return mounted && _ownsForeground && key == _webViewKey && nav == _navigationSequence &&
+          !AndroidPrivateStorage.instance.androidStreamBusy;
+    } catch (_) { return false; }
+  }
+
+  Future<void> _onRetainedForeground() async {
+    if (!mounted || !_ownsForeground) return;
+    _handoffInProgress = false;
+    final host = widget._host;
+    final slot = widget._slot;
+    await _publishLiveLifecycle();
+    if (!mounted || !_ownsForeground || _rendererExitBlocksCurrentWebView) return;
+    if (host != null && slot != null && _lastInjectionVerified &&
+        slot.seenStorageRevision != host._storageRevision) {
+      final revision = host._storageRevision;
+      await _pushSettingsToWebView();
+      if (!mounted || !_ownsForeground) return;
+      slot.seenStorageRevision = revision;
+    }
+    if (!mounted || !_ownsForeground) return;
+    _scheduleHealthCheck('retained-tab-foreground', delay: const Duration(seconds: 3));
+    _scheduleActiveAndroidTabTitleRefresh();
+    _scheduleAndroidTopBarGearPosition(reason: 'tab-foreground');
+    if (!_lastInjectionVerified) _armStartupInjectionFallback('tab-foreground');
+  }
+
   bool _isLoading = true;
   double _progress = 0;
   bool _optionsPageOpen = false;
@@ -146,7 +227,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Timer? _androidTabSwitchTimer;
   bool _androidTabRestoreRunning = false;
   // Drafts are session memory only, never preferences, exports or logs.
-  final Map<String, String> _androidTabDrafts = <String, String>{};
+  final Map<String, String> _localAndroidTabDrafts = <String, String>{};
+  Map<String, String> get _androidTabDrafts => widget._host?.drafts ?? _localAndroidTabDrafts;
   bool _tabsEnabledAtSettingsOpen = false;
 
   // Native top-bar cog geometry. Sample only on load/route/settings changes;
@@ -183,10 +265,12 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       context,
       listen: false,
     );
-    if (tabsService.enabled &&
-        tabsService.restoreAfterRestart &&
-        tabsService.activeTab != null) {
-      final restored = tabsService.activeTab!;
+    final explicitId = widget._slot?.startTabId;
+    final restoreTab = explicitId != null ? tabsService.tabById(explicitId) :
+        (tabsService.restoreAfterRestart ? tabsService.activeTab : null);
+    if (tabsService.enabled && restoreTab != null) {
+      final restored = restoreTab;
+      if (explicitId != null) _switchingAndroidTab = true;
       _lastKnownUrl = restored.url;
       _initialWebUri = WebUri(restored.url);
       _pendingTabSwitchId = restored.id;
@@ -222,6 +306,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     // times, nor run expensive JS health/layout probes on a quick return.
     final wasResumed = _appIsResumed;
     _appIsResumed = state == AppLifecycleState.resumed;
+    if (_appIsResumed != wasResumed && _slotAlive) unawaited(_publishLiveLifecycle());
+    if (!_ownsForeground) return;
     if (_appIsResumed == wasResumed) {
       return;
     }
@@ -407,7 +493,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Future<void> _recoverMissedLoadStop(int serial, String trigger) async {
     final controller = _webController;
     final recoveryKey = _webViewKey;
-    if (!mounted || !_appIsResumed || _recoveringWebView ||
+    if (!mounted || !_ownsForeground || !_appIsResumed || _recoveringWebView ||
         _rendererExitBlocksCurrentWebView || _startupFallbackRunning ||
         serial != _startupFallbackSerial || controller == null) {
       return;
@@ -756,7 +842,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
 
   Future<void> _handleNativeBack() async {
     final last = _lastNativeBackAt;
-    if (!mounted || _nativeBackBusy || _recoveringWebView ||
+    if (!mounted || !_ownsForeground || _nativeBackBusy || _recoveringWebView ||
         _androidSaveStayBackRepairInProgress ||
         (last != null && DateTime.now().difference(last) < const Duration(milliseconds: 1000))) {
       return;
@@ -880,14 +966,18 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   /// opening a native control does not have to wait for WebView.getUrl().
   /// Long active chats can keep the renderer busy enough for getUrl() to take
   /// noticeably longer than it does on lightweight pages.
-  Future<bool> _isCurrentUrlTrusted(InAppWebViewController controller) async {
+  Future<bool> _isCurrentUrlTrusted(InAppWebViewController controller, {bool allowBackground = false}) async {
+    bool admitted() => mounted && _slotAlive && _webController == controller &&
+        !_rendererExitBlocksCurrentWebView && (allowBackground || _foregroundBridge);
+    if (!admitted()) return false;
+    final nav = _navigationSequence;
     final cached = Uri.tryParse(_lastKnownUrl);
     if (cached != null && _isSpicyChat(cached)) {
       return true;
     }
 
     final url = await controller.getUrl();
-    if (url == null || !_isSpicyChat(url)) {
+    if (!admitted() || nav != _navigationSequence || url == null || !_isSpicyChat(url)) {
       return false;
     }
 
@@ -1186,9 +1276,17 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   // Third-party cookies (needed for auth)
                   thirdPartyCookiesEnabled: true,
                 ),
+                onJsAlert: (controller, request) async => _foregroundBridge
+                    ? null : JsAlertResponse(handledByClient: true, action: JsAlertResponseAction.CONFIRM),
+                onJsConfirm: (controller, request) async => _foregroundBridge
+                    ? null : JsConfirmResponse(handledByClient: true, action: JsConfirmResponseAction.CANCEL),
+                onJsPrompt: (controller, request) async => _foregroundBridge
+                    ? null : JsPromptResponse(handledByClient: true, action: JsPromptResponseAction.CANCEL),
+                onJsBeforeUnload: (controller, request) async => _foregroundBridge
+                    ? null : JsBeforeUnloadResponse(handledByClient: true, action: JsBeforeUnloadResponseAction.CANCEL),
                 onPermissionRequest: (controller, request) async {
                   final origin = Uri.tryParse(request.origin.toString());
-                  if (origin == null || !_isSpicyChat(origin)) {
+                  if (!_foregroundBridge || origin == null || !_isSpicyChat(origin)) {
                     return PermissionResponse(
                       resources: request.resources,
                       action: PermissionResponseAction.DENY,
@@ -1247,7 +1345,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     resources: <PermissionResourceType>[
                       PermissionResourceType.MICROPHONE,
                     ],
-                    action: granted
+                    action: granted && _foregroundBridge
                         ? PermissionResponseAction.GRANT
                         : PermissionResponseAction.DENY,
                   );
@@ -1268,6 +1366,14 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _startupProgressSignalArmed = false;
                   _lastInjectionVerified = false;
                   _registerJsHandlers(controller);
+                  if (widget._slot?.startTabId != null && _switchingAndroidTab) {
+                    final epoch = _androidTabSwitchEpoch;
+                    _androidTabSwitchTimer = Timer(const Duration(seconds: 15), () {
+                      if (mounted && _ownsForeground && epoch == _androidTabSwitchEpoch) {
+                        unawaited(_reconcileAndroidTabSwitch(controller, epoch));
+                      }
+                    });
+                  }
                   _armStartupInjectionFallback('webview-created');
                   unawaited(
                     _appLog.log(
@@ -1277,9 +1383,16 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   );
                 },
                 onLoadStart: (controller, url) {
+                  if (!_ownsForeground) {
+                    widget._host?.invalidateHidden(widget._slot, 'background-document-navigation');
+                    return;
+                  }
                   if (!mounted || _webViewKey != callbackWebViewKey ||
                       _rendererExitBlocksCurrentWebView) {
                     return;
+                  }
+                  if (url != null && !_isSpicyChat(url)) {
+                    widget._host?.authenticationBoundary(widget._slot);
                   }
                   _loadStartedAt = DateTime.now();
                   _navigationSequence++;
@@ -1331,6 +1444,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   }
                 },
                 onLoadStop: (controller, url) async {
+                  if (!_ownsForeground) return;
                   if (!mounted || _webViewKey != callbackWebViewKey ||
                       _rendererExitBlocksCurrentWebView) {
                     return;
@@ -1423,6 +1537,13 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   }
                 },
                 onUpdateVisitedHistory: (controller, url, androidIsReload) {
+                  if (!_ownsForeground) {
+                    if (url != null && AndroidTabsService.normalizedRoute(url.toString()) !=
+                        AndroidTabsService.normalizedRoute(_lastKnownUrl)) {
+                      widget._host?.invalidateHidden(widget._slot, 'background-spa-navigation');
+                    }
+                    return;
+                  }
                   if (!mounted || _webViewKey != callbackWebViewKey ||
                       _rendererExitBlocksCurrentWebView) {
                     return;
@@ -1500,6 +1621,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _scheduleFavoritesLayoutDiagnostic('history-route');
                 },
                 onScrollChanged: (controller, x, y) {
+                  if (!mounted || !_ownsForeground || _webViewKey != callbackWebViewKey) return;
                   final tabsService = Provider.of<AndroidTabsService>(
                     context,
                     listen: false,
@@ -1639,9 +1761,15 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 },
                 onRenderProcessGone: (controller, detail) {
                   if (!mounted || _webViewKey != callbackWebViewKey ||
-                      _rendererExitBlocksCurrentWebView) {
+                      _rendererExitBlocksCurrentWebView || !_slotAlive) {
                     return;
                   }
+                  if (!_ownsForeground) {
+                    unawaited(_appLog.log('Renderer', 'Hidden WebView renderer exited; slot=${widget._slot?.instanceId}; didCrash=${detail.didCrash}'));
+                    widget._host?.rendererGone(widget._slot);
+                    return;
+                  }
+                  widget._host?.rendererGone(widget._slot);
                   _finishAndroidTabSwitch(_androidTabSwitchEpoch);
                   ++_androidTabSwitchEpoch;
                   _rendererUnresponsiveSince = null;
@@ -1680,6 +1808,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 // window and can otherwise hand them to the system browser.
                 // Keep SpicyChat-owned destinations inside this same WebView.
                 onCreateWindow: (controller, createWindowAction) async {
+                  if (!_foregroundBridge) return false;
                   final url = createWindowAction.request.url;
                   if (url == null || url.toString().isEmpty) {
                     if (_shouldPersistDiagnostic('new-window:no-url')) {
@@ -1751,6 +1880,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 // Handle navigation — only allow SpicyChat and Auth domains in WebView
                 shouldOverrideUrlLoading:
                     (controller, navigationAction) async {
+                  if (!_slotAlive || !_ownsForeground) return NavigationActionPolicy.CANCEL;
                   final url = navigationAction.request.url;
                   if (url != null) {
                     if (_isSpicyChat(url) || _isAuthDomain(url)) {
@@ -1917,6 +2047,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
             if (androidTabs.enabled) ...[
               FloatingActionButton(
                 heroTag: 'android-chat-tabs',
+                tooltip: 'Android Chat Tabs',
                 mini: true,
                 backgroundColor: Colors.deepPurple.withValues(alpha: 0.9),
                 onPressed: _showAndroidTabs,
@@ -2001,7 +2132,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   Future<void> _saveActiveAndroidTabState({bool includeTitle = true, bool allowDuringSwitch = false}) async {
-    if (!mounted || (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) return;
+    if (!mounted || !_ownsForeground || (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) return;
 
     final tabsService = Provider.of<AndroidTabsService>(
       context,
@@ -2050,7 +2181,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         // Existing pixel restoration remains available.
       }
     }
-    if (!mounted || key != _webViewKey || nav != _navigationSequence ||
+    if (!mounted || !_ownsForeground || key != _webViewKey || nav != _navigationSequence ||
         spa != _spaRouteSequence || route != _lastKnownUrl ||
         tabId != tabsService.activeTabId ||
         (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) {
@@ -2076,6 +2207,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   void _scheduleActiveAndroidTabTitleRefresh() {
+    if (!mounted || !_ownsForeground) return;
     final tabsService = Provider.of<AndroidTabsService>(
       context,
       listen: false,
@@ -2091,7 +2223,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     Future<void>.delayed(const Duration(milliseconds: 900), () async {
       // One latest title lookup per active tab/route, not one per history
       // event. Never run an old lookup after switching apps or tab routes.
-      if (!mounted || !_appIsResumed || !tabsService.enabled ||
+      if (!mounted || !_ownsForeground || !_appIsResumed || !tabsService.enabled ||
           generation != _tabTitleRefreshGeneration || _switchingAndroidTab || _pendingTabSwitchId != null ||
           route != _lastKnownUrl || nav != _navigationSequence ||
           spa != _spaRouteSequence || key != _webViewKey ||
@@ -2099,7 +2231,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         return;
       }
       final title = await _readAndroidTabTitle();
-      if (title == null || !mounted ||
+      if (title == null || !mounted || !_ownsForeground ||
           generation != _tabTitleRefreshGeneration || _switchingAndroidTab || _pendingTabSwitchId != null ||
           route != _lastKnownUrl || nav != _navigationSequence ||
           spa != _spaRouteSequence || key != _webViewKey ||
@@ -2121,7 +2253,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     required String newUrl,
     required double previousScrollY,
   }) async {
-    if (!mounted) return;
+    if (!mounted || !_ownsForeground) return;
 
     final tabsService = Provider.of<AndroidTabsService>(
       context,
@@ -2135,6 +2267,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       previousScrollY: previousScrollY,
     );
     if (result == null) return;
+    widget._host?.bindForeground(widget._slot, result.tab.id);
 
     if (result.activeTabChanged && !result.created && result.tab.scrollY > 0) {
       final targetId = result.tab.id;
@@ -2145,7 +2278,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       final controller = _webController;
       Future<void>.delayed(const Duration(milliseconds: 850), () async {
         if (!mounted ||
-            tabsService.activeTabId != targetId ||
+            !_ownsForeground || tabsService.activeTabId != targetId ||
             nav != _navigationSequence || spa != _spaRouteSequence ||
             key != _webViewKey || controller != _webController ||
             _switchingAndroidTab) {
@@ -2176,7 +2309,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Future<void> _reconcileAndroidTabSwitch(
     InAppWebViewController controller, int epoch,
   ) async {
-    if (!mounted || epoch != _androidTabSwitchEpoch) {
+    if (!mounted || !_ownsForeground || epoch != _androidTabSwitchEpoch) {
       return;
     }
     final tabs = context.read<AndroidTabsService>();
@@ -2197,6 +2330,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
             tabs.adoptCurrentPage(url: route, scrollY: 0);
           }
         }
+        widget._host?.bindForeground(widget._slot, tabs.activeTabId);
         _lastKnownUrl = route;
         _initialWebUri = WebUri(route);
       }
@@ -2218,14 +2352,14 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   void _restorePendingAndroidTabScroll(InAppWebViewController controller) {
     final tabId = _pendingTabSwitchId;
     final restoreY = _pendingTabRestoreScrollY ?? 0;
-    if (tabId == null || _androidTabRestoreRunning || !mounted) {
+    if (tabId == null || _androidTabRestoreRunning || !mounted || !_ownsForeground) {
       return;
     }
     final epoch = _androidTabSwitchEpoch;
     final key = _webViewKey;
     final tabs = context.read<AndroidTabsService>();
     _androidTabRestoreRunning = true;
-    bool current() => mounted && epoch == _androidTabSwitchEpoch &&
+    bool current() => mounted && _ownsForeground && epoch == _androidTabSwitchEpoch &&
         key == _webViewKey && _webController == controller &&
         !_rendererExitBlocksCurrentWebView && _pendingTabSwitchId == tabId &&
         tabs.activeTabId == tabId && tabs.enabled;
@@ -2309,10 +2443,18 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     AndroidChatTab tab, {
     bool alreadyActivated = false,
   }) async {
-    if (!mounted || _switchingAndroidTab || _rendererExitBlocksCurrentWebView) {
+    if (!mounted || !_ownsForeground || _switchingAndroidTab || _rendererExitBlocksCurrentWebView ||
+        _recoveringWebView || _nativeSaveBusy || _optionsPageOpen || AndroidPrivateStorage.instance.androidStreamBusy) {
       return;
     }
     final tabsService = context.read<AndroidTabsService>();
+    final settings = context.read<SettingsService>();
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final host = widget._host;
+    if (host != null && !alreadyActivated && !host.canSwitch(widget._slot, tab)) {
+      messenger?.showSnackBar(const SnackBar(content: Text('Live tab budget is busy. Wait for observed work or sleep a retained tab.')));
+      return;
+    }
     final controller = _webController;
     if (!tabsService.enabled || controller == null) {
       return;
@@ -2335,7 +2477,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final sourceUrl = _lastKnownUrl;
     final sourceNav = _navigationSequence;
     final sourceSpa = _spaRouteSequence;
-    bool current() => mounted && epoch == _androidTabSwitchEpoch &&
+    bool current() => mounted && _ownsForeground && epoch == _androidTabSwitchEpoch &&
         key == _webViewKey && _webController == controller &&
         !_rendererExitBlocksCurrentWebView && tabsService.enabled;
     try {
@@ -2351,11 +2493,37 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           return;
         }
       }
+      if (host?.retainedEnabled == true && !alreadyActivated) {
+        if (!await _prepareLiveHandoff(settings) || !current() || sourceId != tabsService.activeTabId ||
+            sourceUrl != _lastKnownUrl || sourceSpa != _spaRouteSequence ||
+            host?.canSwitch(widget._slot, tab) != true) {
+          _handoffInProgress = false;
+          _finishAndroidTabSwitch(epoch);
+          unawaited(_publishLiveLifecycle());
+          if (messenger != null && messenger.mounted) {
+            messenger.showSnackBar(const SnackBar(content: Text('Tab handover was not ready. The current chat was kept; retry after active work finishes.')));
+          }
+          return;
+        }
+      }
       final target = alreadyActivated ? tabsService.tabById(tab.id) : tabsService.activateTab(tab.id);
       if (target == null) {
+        _handoffInProgress = false;
+        unawaited(_publishLiveLifecycle());
         _finishAndroidTabSwitch(epoch);
         return;
       }
+      if (host?.retainedEnabled == true) {
+        if (host?.switchTo(widget._slot, target) == true) {
+          _finishAndroidTabSwitch(epoch);
+          _handoffInProgress = false;
+          return;
+        }
+        // Ownership has not changed. Keep the legacy path available.
+      }
+      _handoffInProgress = false;
+      unawaited(_publishLiveLifecycle());
+      host?.bindForeground(widget._slot, target.id);
       _pendingTabSwitchId = target.id;
       _pendingTabRestoreScrollY = target.scrollY;
       _lastKnownUrl = target.url;
@@ -2371,6 +2539,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       await controller.loadUrl(urlRequest: URLRequest(url: WebUri(target.url)))
           .timeout(const Duration(seconds: 10));
     } catch (e, stackTrace) {
+      _handoffInProgress = false;
+      if (_ownsForeground) unawaited(_publishLiveLifecycle());
       unawaited(_appLog.log('AndroidTabs', 'Tab switch failed', level: 'ERROR', error: e, stackTrace: stackTrace));
       if (current()) {
         await _reconcileAndroidTabSwitch(controller, epoch);
@@ -2381,7 +2551,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   Future<void> _adoptCurrentPageIntoAndroidTabs() async {
-    if (!mounted) return;
+    if (!mounted || !_ownsForeground) return;
 
     final tabsService = Provider.of<AndroidTabsService>(
       context,
@@ -2390,11 +2560,13 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     if (!tabsService.enabled) return;
 
     final title = await _readAndroidTabTitle();
+    if (!mounted || !_ownsForeground) return;
     tabsService.adoptCurrentPage(
       url: _lastKnownUrl,
       scrollY: _scrollByUrl[_lastKnownUrl] ?? _lastScrollY,
       title: title,
     );
+    widget._host?.bindForeground(widget._slot, tabsService.activeTabId);
   }
 
   Future<void> _applyAndroidZoomPreference() async {
@@ -2441,7 +2613,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   void _openAndroidSettingsPage() {
-    if (!mounted) return;
+    if (!mounted || !_foregroundBridge) return;
 
     final tabsService = Provider.of<AndroidTabsService>(
       context,
@@ -2481,7 +2653,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   Future<void> _restoreAndroidTabDraft() async {
-    if (!mounted || _switchingAndroidTab) return;
+    if (!mounted || !_ownsForeground || _switchingAndroidTab) return;
     final tabs = context.read<AndroidTabsService>();
     final messenger = ScaffoldMessenger.maybeOf(context);
     final controller = _webController;
@@ -2491,7 +2663,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final draft = _androidTabDrafts[route];
     if (draft == null || draft.isEmpty) return;
     final nav = _navigationSequence, spa = _spaRouteSequence;
-    bool current() => mounted && !_switchingAndroidTab && tabs.activeTabId == tab.id &&
+    bool current() => mounted && _ownsForeground && !_switchingAndroidTab && tabs.activeTabId == tab.id &&
         controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence;
     bool restored = false;
     try {
@@ -2529,6 +2701,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   void _showAndroidTabs() {
+    if (!_ownsForeground) return;
     if (_switchingAndroidTab) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
         content: Text('Tab switch in progress.'),
@@ -2541,6 +2714,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     );
     if (!tabsService.enabled) return;
 
+    final tabSettings = context.read<SettingsService>();
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1A1A2E),
@@ -2638,8 +2812,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                               ),
                             ),
                             subtitle: Text(
-                              subtitle,
-                              maxLines: 1,
+                              '${widget._host?.label(tab.id) ?? (active ? "Active" : "Sleeping")} · $subtitle',
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
                             trailing: tab.isHome
@@ -2659,11 +2833,17 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                                           if (action == 'pin') tabs.togglePin(tab.id);
                                           if (action == 'up') tabs.moveTab(tab.id, -1);
                                           if (action == 'down') tabs.moveTab(tab.id, 1);
+                                          if (action == 'sleep') {
+                                            widget._host?.sleep(tab.id);
+                                            Navigator.pop(sheetContext);
+                                          }
                                         },
                                         itemBuilder: (_) => [
                                           PopupMenuItem(value: 'pin', child: Text(tab.pinned ? 'Unpin' : 'Pin')),
                                           const PopupMenuItem(value: 'up', child: Text('Move up')),
                                           const PopupMenuItem(value: 'down', child: Text('Move down')),
+                                          if (widget._host?.canSleep(tab.id) == true)
+                                            const PopupMenuItem(value: 'sleep', child: Text('Sleep tab (may interrupt work)')),
                                         ],
                                       ),
                                       IconButton(
@@ -2681,6 +2861,16 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                                         }
                                         if (!mounted || !sheetContext.mounted || _switchingAndroidTab ||
                                             tabs.activeTabId != tab.id) {
+                                          return;
+                                        }
+                                      }
+                                      if (wasActive && (AndroidPrivateStorage.instance.androidStreamBusy || _nativeSaveBusy)) return;
+                                      if (wasActive && widget._host?.retainedEnabled == true) {
+                                        final prepared = await _prepareLiveHandoff(tabSettings);
+                                        if (!prepared || !mounted || !sheetContext.mounted || !_ownsForeground ||
+                                            tabs.activeTabId != tab.id) {
+                                          _handoffInProgress = false;
+                                          unawaited(_publishLiveLifecycle());
                                           return;
                                         }
                                       }
@@ -3235,7 +3425,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   bool _requestOpenOptionsPage() {
-    if (!mounted || _optionsPageOpen) return false;
+    if (!mounted || !_foregroundBridge || _optionsPageOpen) return false;
     if (!_AndroidOptionsRouteGate.tryAcquire()) {
       if (_shouldPersistDiagnostic('android-options-duplicate-open')) {
         unawaited(
@@ -3443,6 +3633,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
             !await _isCurrentUrlTrusted(controller)) {
           return {'ok': false, 'error': 'untrusted or inactive WebView'};
         }
+        if (_documentQolVersion != null && _documentQolVersion != widget.bundleService.extensionVersion) {
+          return {'ok': false, 'error': 'QoL updated; reopen this tab before loading new modules'};
+        }
         final relative = args.isNotEmpty ? args[0].toString() : '';
         final requestedToken = args.length > 1 ? args[1].toString() : '';
         if (requestedToken.isEmpty) {
@@ -3508,6 +3701,15 @@ $source
       },
     );
 
+    controller.addJavaScriptHandler(
+      handlerName: 'dsAndroidAuthStorageChanged',
+      callback: (args) async {
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return false;
+        widget._host?.authenticationBoundary(widget._slot);
+        return true;
+      },
+    );
+
     // Handle chrome.storage.local.get()
     controller.addJavaScriptHandler(
       handlerName: 'storageGet',
@@ -3519,9 +3721,9 @@ $source
         final nav = _navigationSequence;
         // Generic storage is document-scoped, not SPA-route-scoped. Let
         // reads finish on same-document route changes rather than return {}.
-        bool current() => mounted && key == _webViewKey && nav == _navigationSequence &&
+        bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
             controller == _webController && !_rendererExitBlocksCurrentWebView;
-        if (!await _isCurrentUrlTrusted(controller) || !current()) {
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true) || !current()) {
           diagnostics.finish(stamp, stale: true);
           return '{}';
         }
@@ -3561,7 +3763,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageGetKeys',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) return <String>[];
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return <String>[];
         try {
           return await settingsService.storageGetKeys();
         } catch (e) {
@@ -3575,7 +3777,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageSet',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) return null;
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return null;
         try {
           final obj = jsonDecode(args[0].toString()) as Map<String, dynamic>;
           await settingsService.storageSet(obj);
@@ -3592,7 +3794,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageSetWithChanges',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) {
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) {
           return jsonEncode({'ok': false});
         }
         try {
@@ -3610,14 +3812,15 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageRemove',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) return null;
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false};
         try {
           final rawKeys = args.isNotEmpty ? args[0].toString() : '[]';
           await settingsService.storageRemove(jsonDecode(rawKeys));
+          return {'ok': true};
         } catch (e) {
           debugPrint('[Bridge] storageRemove error: $e');
+          return {'ok': false};
         }
-        return null;
       },
     );
 
@@ -3625,7 +3828,7 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageGetBytesInUse',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) return null;
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return null;
         try {
           final rawKeys = args.isNotEmpty ? args[0].toString() : 'null';
           return await settingsService.storageGetBytesInUse(
@@ -3641,13 +3844,14 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'storageClear',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) return null;
+        if (!await _isCurrentUrlTrusted(controller) || !_foregroundBridge) return {'ok': false};
         try {
           await settingsService.storageClear();
+          return {'ok': true};
         } catch (e) {
           debugPrint('[Bridge] storageClear error: $e');
+          return {'ok': false};
         }
-        return null;
       },
     );
 
@@ -3655,15 +3859,20 @@ $source
     controller.addJavaScriptHandler(
       handlerName: 'runtimeMessage',
       callback: (args) async {
-        if (!await _isCurrentUrlTrusted(controller)) return jsonEncode({'ok': false});
+        if (!await _isCurrentUrlTrusted(controller, allowBackground: true)) return jsonEncode({'ok': false});
         try {
           final message = jsonDecode(args[0].toString());
           // Android v0.2.49 HTTPS background image bridge: native HTTPS fetch
           // with per-host user consent; other runtime messages are untouched.
           final type = message is Map ? (message['type'] ?? '').toString() : '';
+          if (!_foregroundBridge && (message is! Map ||
+              !AndroidLiveTabPolicy.allowsBackgroundRuntime(type, message['action']))) {
+            return jsonEncode({'ok': false, 'status': 'foreground-tab-required'});
+          }
           // DS_ANDROID_033_PRIVATE_ENGINE_V1: document-bound quota and chat capture.
           if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM'}.contains(type)) {
-            if (!AndroidPrivateStorage.supportsVersion(widget.bundleService.extensionVersion)) {
+            final version = _documentQolVersion ?? '';
+            if (!AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
             final key = _webViewKey;
@@ -3671,8 +3880,9 @@ $source
             final spa = _spaRouteSequence;
             final token = args.length > 1 ? args[1].toString() : '';
             final quota = type == 'DS_GENERATION_QUOTA_RESEARCH';
-            bool current() => mounted && key == _webViewKey && nav == _navigationSequence &&
+            bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
                 (quota || spa == _spaRouteSequence) && _webController == controller &&
+                (_foregroundBridge || AndroidLiveTabPolicy.allowsBackgroundRuntime(type, message['action'])) &&
                 !_rendererExitBlocksCurrentWebView && token.isNotEmpty &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
                  (quota && token == _injectionInProgressToken));
@@ -3686,7 +3896,8 @@ $source
             if (type == 'DS_ANDROID_CHAT_EXPORT_STREAM') {
               return jsonEncode(await AndroidPrivateStorage.instance.stream(message, '$token:${uri.path}', current));
             }
-            final response = await AndroidPrivateStorage.request(message, url: uri.toString(), version: widget.bundleService.extensionVersion);
+            final response = await AndroidPrivateStorage.request(message, url: uri.toString(), version: version);
+            if (current()) widget._host?.recordWork(widget._slot, message, response);
             if (!current()) return jsonEncode({'ok': false, 'error': 'Document changed; reopen to verify saved data'});
             return response;
           }
@@ -5119,6 +5330,8 @@ $source
               _lastInjectionBridgeReady == true &&
               _lastInjectionQolPresent == true && runtimeReady) {
             _lastInjectionVerified = true;
+            final host = widget._host;
+            if (host != null) widget._slot?.seenStorageRevision = host._storageRevision;
             return true;
           }
         } else {
@@ -5139,6 +5352,7 @@ $source
   }
 
   Future<bool> _injectScripts(InAppWebViewController controller, {bool forceVerify = false}) async {
+    if (!_ownsForeground || !_slotAlive) return false;
     final key = _webViewKey;
     final nav = _navigationSequence;
     bool current() => mounted && key == _webViewKey && nav == _navigationSequence &&
@@ -5197,6 +5411,7 @@ $source
       return _verifyQolReadiness(controller, token, allowSettling: true);
     }
     _injectionInProgressToken = token;
+    _documentQolVersion = widget.bundleService.extensionVersion;
     _lastInjectionVerified = false;
     final started = DateTime.now();
     final bridgeClock = Stopwatch()..start();
@@ -5209,7 +5424,8 @@ $source
           window.__spicyChatQolAndroidWebView = true;
           window.__spicyChatQolAndroidCapabilities = Object.freeze({
             dedicatedApp: true,
-            singleWebView: true,
+            singleWebView: true, // legacy desktop-helper compatibility flag
+            retainedChatWebViews: true,
             browserTabs: false,
             backgroundTabs: false,
             backgroundAlarms: false,
@@ -5230,6 +5446,7 @@ $source
           } catch {}
         })();''',
       );
+      await _publishLiveLifecycle();
       _lastInjectionBridgeMs = bridgeClock.elapsedMilliseconds;
       final preflightClock = Stopwatch()..start();
       await _installAndroidViewportWidthGuard(controller);
@@ -5257,6 +5474,7 @@ $source
       final cssMs = DateTime.now().difference(cssStart).inMilliseconds;
       if (!current()) return false;
       final jsStart = DateTime.now();
+      if (_documentQolVersion != widget.bundleService.extensionVersion) return false;
       await controller.evaluateJavascript(source: widget.bundleService.jsBundle);
       if (!current()) return false;
       await _installAndroidListingLongTaskMetrics(controller);
@@ -5685,6 +5903,7 @@ $source
     required String dialogTitle,
     String mimeType = 'application/octet-stream',
   }) async {
+    if (!_foregroundBridge) return {'ok': false, 'error': 'foreground-tab-required'};
     if (_nativeSaveBusy) return {'ok': false, 'error': 'save-busy'};
     if (bytes.isEmpty) return {'ok': false, 'error': 'empty-file', 'bytes': 0};
     _nativeSaveBusy = true;
@@ -5986,7 +6205,7 @@ $source
   }
 
   Future<void> _inspectNativeSurface({required String trigger, bool manual = false}) async {
-    if (!mounted || !_appIsResumed || _surfaceProbeBusy || _optionsPageOpen ||
+    if (!mounted || !_ownsForeground || !_appIsResumed || _surfaceProbeBusy || _optionsPageOpen ||
         ModalRoute.of(context)?.isCurrent != true) {
       return;
     }
@@ -6053,7 +6272,7 @@ $source
 
   Future<void> _runWebViewHealthCheck({String trigger = 'timer'}) async {
     final controller = _webController;
-    if (!mounted ||
+    if (!mounted || !_ownsForeground ||
         !_appIsResumed ||
         _recoveringWebView ||
         _rendererExitBlocksCurrentWebView ||
@@ -6070,7 +6289,7 @@ $source
     final healthSpa = _spaRouteSequence;
     bool current() => mounted && healthKey == _webViewKey &&
         healthNav == _navigationSequence && healthSpa == _spaRouteSequence &&
-        !_rendererExitBlocksCurrentWebView && _appIsResumed;
+        !_rendererExitBlocksCurrentWebView && _appIsResumed && _ownsForeground;
 
     // Active chats are intentionally protected from destructive watchdog
     // recovery. Android keyboard/viewport changes, a busy renderer, or a
@@ -6383,6 +6602,7 @@ $source
         'rendererExits=$_nativeRendererExits; '
         'backgroundRendererExits=$_nativeBackgroundRendererExits; '
         'confirmedCrashes=$_nativeConfirmedCrashes; counterScope=webview-renderer-only; '
+        'liveTabPool=${widget._host?.summary ?? "legacy"}; '
         'startupFallbackAttempts=$_startupFallbackAttempts; startupFallbackVerified=$_startupFallbackVerified; '
         'recoveryAttempts=$_nativeRecoveryRequests; '
         'bridgeUnready=$_nativeBridgeUnready; '
@@ -7056,7 +7276,7 @@ $source
     DateTime? bridgeReceivedAt,
     String source = 'native',
   }) async {
-    if (!mounted || _quickMenuOpen) return;
+    if (!mounted || !_foregroundBridge || _quickMenuOpen) return;
 
     final route = _normalizedSpicyChatPath(_lastKnownUrl);
     final openStartedAt = DateTime.now();

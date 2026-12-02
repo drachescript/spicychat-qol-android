@@ -5,15 +5,24 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/android_chat_tab.dart';
+import 'android_live_tab_policy.dart';
 
-/// Android-only lightweight chat-tab state.
-///
-/// Only one WebView remains alive. Inactive tabs are URL + scroll metadata, so
-/// enabling tabs does not create multiple SpicyChat/extension runtimes.
+/// Saved Android chat-tab state, independent of the live renderer budget.
+/// Retained WebViews are managed by the foreground host, never persisted.
 class AndroidTabsService extends ChangeNotifier {
   static const _enabledKey = 'android.chatTabs.enabled';
   static const _restoreKey = 'android.chatTabs.restoreAfterRestart';
   static const _maxTabsKey = 'android.chatTabs.maxChatTabs';
+  static const _modeKey = 'android.chatTabs.liveMode';
+  AndroidLiveTabMode _liveMode = AndroidLiveTabMode.lightweight;
+  AndroidLiveTabMode get liveMode => _liveMode;
+
+  Future<void> setLiveMode(AndroidLiveTabMode mode) async {
+    if (mode == _liveMode) return;
+    _liveMode = mode;
+    await _prefs?.setString(_modeKey, mode.name);
+    notifyListeners();
+  }
   static const _tabsKey = 'android.chatTabs.savedTabs';
   static const _activeKey = 'android.chatTabs.activeTabId';
   static const _stateKey = 'android.chatTabs.stateV2';
@@ -111,6 +120,10 @@ class AndroidTabsService extends ChangeNotifier {
       _enabled = _prefs?.getBool(_enabledKey) ?? false;
       _restoreAfterRestart = _prefs?.getBool(_restoreKey) ?? true;
       _maxChatTabs = _normalizeMax(_prefs?.getInt(_maxTabsKey) ?? 8);
+      _liveMode = AndroidLiveTabMode.values.firstWhere(
+        (mode) => mode.name == _prefs?.getString(_modeKey),
+        orElse: () => AndroidLiveTabMode.lightweight,
+      );
 
       if (_enabled && _restoreAfterRestart) {
         _loadSavedTabs();

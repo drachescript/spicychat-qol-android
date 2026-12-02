@@ -12,7 +12,7 @@ import 'package:path_provider/path_provider.dart';
 class AndroidPrivateStorage {
   // DS_ANDROID_037_REVIEWED_VERSIONS: schema 2 quota worker accepts legacy
   // observations and the 0.3.7 recovery contract. Existing export data is retained.
-  static const supportedVersions = <String>{'0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8'};
+  static const supportedVersions = <String>{'0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.3.9'};
   static bool supportsVersion(String version) => supportedVersions.contains(version);
   static const channel = MethodChannel('uk.drache.spicychatqol/app_info');
   static final instance = AndroidPrivateStorage._();
@@ -33,7 +33,7 @@ class AndroidPrivateStorage {
 
   static Future<String> request(Map<dynamic, dynamic> message, {required String url, required String version, bool settings = false}) async {
     if (!supportsVersion(version)) {
-      return jsonEncode({'ok': false, 'error': 'Private storage contract requires reviewed QoL 0.3.3 through 0.3.8'});
+      return jsonEncode({'ok': false, 'error': 'Private storage contract requires reviewed QoL 0.3.3 through 0.3.9'});
     }
     final type = message['type'];
     if (settings) {
@@ -66,6 +66,7 @@ class AndroidPrivateStorage {
   Timer? _expiry;
   Future<void> _lane = Future<void>.value();
   int _pending = 0;
+  bool get androidStreamBusy => _stage != null || _pending > 0;
 
   Future<Map<String, dynamic>> stream(Map<dynamic, dynamic> message, String scope, bool Function() current) {
     if (_pending >= 4) return Future.value({'ok': false, 'error': 'Native export stream busy'});
