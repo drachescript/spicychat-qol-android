@@ -120,7 +120,7 @@ void main() async {
     );
   }
 
-  final tabsService = AndroidTabsService();
+  final tabsService = AndroidTabsService(conversationProtected: settingsService.isConversationProtected);
   try {
     await tabsService.init();
     unawaited(

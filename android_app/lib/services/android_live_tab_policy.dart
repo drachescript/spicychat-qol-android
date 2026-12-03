@@ -61,6 +61,47 @@ class AndroidLiveTabWork {
   void reset() { _pending.clear(); responseReady = false; _checkpointUntil = 0; clearHints(); }
 }
 
+/// Device-local preference shared with the reviewed QoL Options card.
+/// Invalid/unavailable storage is distinct from an authoritative empty list.
+class AndroidConversationProtection {
+  static const key = 'dsqProtectedConversationsV1';
+  static final _uuid = RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', caseSensitive: false);
+  static final _route = RegExp(r'^/(?:[a-z]{2}(?:-[a-z0-9]{2,8})?/)?chat/([^/]+)/([^/]+)/?$', caseSensitive: false);
+
+  static String? conversationId(String raw) {
+    final uri = Uri.tryParse(raw);
+    if (uri == null || uri.scheme != 'https' ||
+        !const {'spicychat.ai', 'www.spicychat.ai'}.contains(uri.host) ||
+        uri.userInfo.isNotEmpty || (uri.hasPort && uri.port != 443)) {
+      return null;
+    }
+    final match = _route.firstMatch(uri.path);
+    if (match == null || !_uuid.hasMatch(match.group(1)!) || !_uuid.hasMatch(match.group(2)!)) {
+      return null;
+    }
+    return match.group(2)!.toLowerCase();
+  }
+
+  static Set<String>? parse(Object? value) {
+    if (value is! List || value.length > 1000 ||
+        value.any((id) => id is! String || !_uuid.hasMatch(id))) {
+      return null;
+    }
+    return value.cast<String>().map((id) => id.toLowerCase()).toSet();
+  }
+
+  // Unknown preferences must not silently authorize automatic cleanup.
+  // Protect only exact resolved conversation URLs, not unrelated routes.
+  static bool matches(String url, Set<String>? ids) {
+    final id = conversationId(url);
+    return id != null && (ids == null || ids.contains(id));
+  }
+
+  static bool permitsAutomaticSleep({required bool protected, required bool busy,
+      required bool emergency, required bool explicitLightweight}) =>
+      emergency || explicitLightweight || (!protected && !busy);
+}
+
 class AndroidLiveTabPolicy {
   static const idleMs = 5 * 60 * 1000;
   static const pressureCooldownMs = 2 * 60 * 1000;

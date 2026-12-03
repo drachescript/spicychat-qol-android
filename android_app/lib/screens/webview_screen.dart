@@ -118,7 +118,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
-        !const {'0.3.10', '0.3.11'}.contains(_documentQolVersion)) {
+        !const {'0.3.10', '0.3.11', '0.3.12'}.contains(_documentQolVersion)) {
       return;
     }
     final keys = slot.dirtyStorageKeys.toList();
@@ -226,7 +226,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final revision = host._storageRevision;
         // QoL 0.3.11 applies confirmed deletions, including both Persona
         // sources. Keep the native deletion fallback until device validation.
-        if (!const {'0.3.10', '0.3.11'}.contains(_documentQolVersion) ||
+        if (!const {'0.3.10', '0.3.11', '0.3.12'}.contains(_documentQolVersion) ||
             slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
           await _pushSettingsToWebView();
         } else {
@@ -2555,7 +2555,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final messenger = ScaffoldMessenger.maybeOf(context);
     final host = widget._host;
     if (host != null && !alreadyActivated && !host.canSwitch(widget._slot, tab)) {
-      messenger?.showSnackBar(const SnackBar(content: Text('Live tab budget is busy. Wait for observed work or sleep a retained tab.')));
+      messenger?.showSnackBar(const SnackBar(content: Text('Live tab budget is busy or protected. Wait for observed work or manually sleep a retained tab.')));
       return;
     }
     final controller = _webController;
@@ -2915,7 +2915,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                               ),
                             ),
                             subtitle: Text(
-                              '${widget._host?.label(tab.id) ?? (active ? "Active" : "Sleeping")} · $subtitle',
+                              '${widget._host?.label(tab.id) ?? (active ? "Active" : "Sleeping")}${tabs.isProtected(tab) ? " · Protected" : ""} · $subtitle',
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                             ),
@@ -3002,7 +3002,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     ListTile(
                       leading: const Icon(Icons.filter_1_outlined),
                       title: const Text('Close other chat tabs'),
-                      subtitle: const Text('Home and pinned chats are kept'),
+                      subtitle: const Text('Home, pinned and protected chats are kept'),
                       onTap: () {
                         tabs.closeOtherChatTabs(tabs.activeTabId);
                       },
@@ -6011,6 +6011,7 @@ $source
             try {
               await DS.loadState();
               if (!current()) return false;
+              DS.setForegroundChecksSuspended?.(false);
               DS.state.openedImportRevision = -1;
               DS.scheduleRun?.({immediate:true, priority:"critical", source:"android-native-storage-sync"});
               window.__dsQolAndroidRecheckSyncSchedule?.();
@@ -6788,6 +6789,18 @@ $source
   const optional = window.DragonScriptQoL?.optionalModuleLoader;
   const status = optional?.getStatus?.() || {};
   return JSON.stringify({
+    chatFill: (() => {
+      try {
+        const row = window.__dsAndroidChatFillMetrics?.();
+        if (!row) return null;
+        const safe = {};
+        for (const key of ['attempted','completed','interrupted','sessions','durationMs','lastVisible','lastLoaded']) {
+          const v = row[key]; safe[key] = Number.isSafeInteger(v) && v >= 0 && v <= 1000000000 ? v : null;
+        }
+        safe.inFlight = row.inFlight === true;
+        return safe;
+      } catch (_) { return null; }
+    })(),
     present: !!optional,
     loaded: Array.isArray(status.loaded) ? status.loaded.slice(0, 48) : [],
     failed: Array.isArray(status.failed) ? status.failed.slice(0, 48) : []

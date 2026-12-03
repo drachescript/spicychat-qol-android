@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/settings.dart';
 import 'android_read_diagnostics.dart';
+import 'android_live_tab_policy.dart';
 import 'android_storage_coordination.dart';
 
 // DS_ANDROID_QOL_299_RECORD_COUNTS_V1: worker-isolate count-only snapshot.
@@ -437,6 +438,27 @@ class SettingsService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[SettingsService] Could not read "$key": $e');
       return _memoryFallback[key];
+    }
+  }
+
+  // Read only the small preference, using the same authoritative storage rules.
+  // Do not rewrite malformed settings or treat a failed backing read as empty.
+  Object? _protectedPreferenceRaw;
+  Set<String>? _protectedPreferenceIds;
+  bool _protectedPreferenceLoaded = false;
+  bool isConversationProtected(String url) {
+    if (AndroidConversationProtection.conversationId(url) == null) return false;
+    try {
+      final raw = _authoritativeRaw(AndroidConversationProtection.key);
+      if (!_protectedPreferenceLoaded || raw != _protectedPreferenceRaw) {
+        _protectedPreferenceIds = raw == null ? <String>{} :
+            AndroidConversationProtection.parse(_decodeStoredValue(raw));
+        _protectedPreferenceRaw = raw;
+        _protectedPreferenceLoaded = true;
+      }
+      return AndroidConversationProtection.matches(url, _protectedPreferenceIds);
+    } catch (_) {
+      return true;
     }
   }
 

@@ -216,7 +216,7 @@ class JsBundleService extends ChangeNotifier {
       final normalized = source.replaceAll('\r\n', '\n');
       final bytes = utf8.encode(normalized);
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'0.3.10', '0.3.11'}.contains(_extensionVersion) &&
+      if (const {'0.3.10', '0.3.11', '0.3.12'}.contains(_extensionVersion) &&
           blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
         return await rootBundle.loadString('assets/native/chat-export-0310.js');
       }
@@ -278,6 +278,48 @@ class JsBundleService extends ChangeNotifier {
         }
         host.replaceWith(card);
       })();''';
+    }
+
+    // Reviewed chat-fill diagnostics are local counters, without Inspector.
+    if (file.endsWith('/chat-list.js')) {
+      const replacements = <(String, String)>[
+        (r'''  let chatFillDiag = null;''', r'''  let chatFillDiag = null;
+  // Android-only bounded counters; no Inspector, new requests or timers.
+  const androidFill = {attempted:0, completed:0, interrupted:0, sessions:0, durationMs:0,
+    lastVisible:null, lastLoaded:null};
+  const addFill = (key, amount=1) => { androidFill[key] = Math.min(1000000000, androidFill[key]+amount); };
+  window.__dsAndroidChatFillMetrics = () => ({...androidFill, inFlight:!!chatFillDiag?.page});'''),
+        (r'''    if (!DS.isDiagnosticTraceActive?.('normal')) return;
+    if (chatFillDiag''', r'''    if (!window.__spicyChatQolAndroidApp && !DS.isDiagnosticTraceActive?.('normal')) return;
+    if (chatFillDiag'''),
+        (r'''    chatFillDiag.attemptedPages++;''', r'''    chatFillDiag.attemptedPages++;
+    addFill("attempted");'''),
+        (r'''    const p = d.page; d.page = null;''', r'''    const p = d.page; d.page = null;
+    addFill(outcome === 'completed' ? 'completed' : 'interrupted');
+    addFill('durationMs', Math.min(3600000, Math.max(0, Date.now()-p.startedAt)));
+    androidFill.lastVisible = Number.isSafeInteger(counts?.visible) ? Math.min(1000000, counts.visible) : null;
+    androidFill.lastLoaded = Number.isSafeInteger(counts?.loaded) ? Math.min(1000000, counts.loaded) : null;'''),
+        (r'''    chatFillDiag = null;
+    try { DS.traceEvent''', r'''    chatFillDiag = null;
+    addFill("sessions");
+    try { DS.traceEvent'''),
+      ];
+      if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
+        for (final pair in replacements) {
+          source = source.replaceFirst(pair.$1, pair.$2);
+        }
+      }
+      return source;
+    }
+
+    // Android has a native saved-tab protection policy, not browser tabs.
+    // The shared local preference panel is safe independently of desktop APIs.
+    if (file.endsWith('/options-protected-conversations.js')) {
+      const guard = '!globalThis.SpicyChatQoLPlatform?.detectEnvironment?.().capabilities?.realBrowserTabs';
+      if (source.contains(guard)) {
+        return source.replaceFirst(guard, '!window.__spicyChatQolAndroidApp');
+      }
+      return source;
     }
 
     // DS_ANDROID_V289_EXACT_COUNTS_NATIVE_BRIDGE: the existing MAIN-world
@@ -1316,7 +1358,10 @@ $earlyMainSource
       throw StateError('Android Options HTML is unavailable.');
     }
 
-    var html = htmlSource;
+    var html = htmlSource.replaceFirst(
+      'Keep specific saved conversations safe from QoL tab cleanup, discarding and closing. Manual browser tab closing still works.',
+      'Protect saved conversations from automatic Android tab cleanup and ordinary retained-tab sleeping. Manual close/sleep and emergency memory eviction remain possible. The saved-tab limit may be exceeded to preserve protected conversations.',
+    );
     // A desktop extension page cannot run in the Android options WebView.
     // Replace only its links, leaving unrelated options and settings intact.
     html = html.replaceAll(

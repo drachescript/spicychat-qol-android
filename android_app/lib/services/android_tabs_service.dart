@@ -10,6 +10,11 @@ import 'android_live_tab_policy.dart';
 /// Saved Android chat-tab state, independent of the live renderer budget.
 /// Retained WebViews are managed by the foreground host, never persisted.
 class AndroidTabsService extends ChangeNotifier {
+  AndroidTabsService({bool Function(String)? conversationProtected})
+      : _conversationProtected = conversationProtected;
+  final bool Function(String)? _conversationProtected;
+  bool isProtected(AndroidChatTab tab) => !tab.isHome &&
+      (_conversationProtected?.call(tab.url) ?? false);
   static const _enabledKey = 'android.chatTabs.enabled';
   static const _restoreKey = 'android.chatTabs.restoreAfterRestart';
   static const _maxTabsKey = 'android.chatTabs.maxChatTabs';
@@ -82,7 +87,7 @@ class AndroidTabsService extends ChangeNotifier {
     }
     // Reopening a saved route must not evict the currently displayed tab.
     if (chatTabCount >= _maxChatTabs &&
-        !_tabs.any((item) => !item.isHome && !item.pinned && item.id != _activeTabId)) {
+        !_tabs.any((item) => !item.isHome && !item.pinned && !isProtected(item) && item.id != _activeTabId)) {
       _recentlyClosed.insert(0, tab);
       notifyListeners();
       return null;
@@ -390,7 +395,7 @@ class AndroidTabsService extends ChangeNotifier {
   void _trimToLimit() {
     while (chatTabCount > _maxChatTabs) {
       final candidates = _tabs
-          .where((tab) => !tab.isHome && !tab.pinned && tab.id != _activeTabId)
+          .where((tab) => !tab.isHome && !tab.pinned && !isProtected(tab) && tab.id != _activeTabId)
           .toList()
         ..sort((a, b) => a.lastUsedAtMs.compareTo(b.lastUsedAtMs));
 
@@ -404,7 +409,7 @@ class AndroidTabsService extends ChangeNotifier {
     if (chatTabCount < _maxChatTabs) return;
 
     final candidates = _tabs
-        .where((tab) => !tab.isHome && !tab.pinned && tab.id != _activeTabId)
+        .where((tab) => !tab.isHome && !tab.pinned && !isProtected(tab) && tab.id != _activeTabId)
         .toList()
       ..sort((a, b) => a.lastUsedAtMs.compareTo(b.lastUsedAtMs));
 
@@ -415,7 +420,7 @@ class AndroidTabsService extends ChangeNotifier {
     }
 
     final active = activeTab;
-    if (active != null && !active.isHome && !active.pinned) {
+    if (active != null && !active.isHome && !active.pinned && !isProtected(active)) {
       _rememberClosed(active);
       _tabs.remove(active);
       _activeTabId = homeId;
@@ -663,11 +668,11 @@ class AndroidTabsService extends ChangeNotifier {
   void closeOtherChatTabs(String keepId) {
     if (!_enabled) return;
 
-    for (final tab in _tabs.where((tab) => !tab.isHome && !tab.pinned && tab.id != keepId)) {
+    for (final tab in _tabs.where((tab) => !tab.isHome && !tab.pinned && !isProtected(tab) && tab.id != keepId)) {
       _rememberClosed(tab);
     }
     _tabs.removeWhere(
-      (tab) => !tab.isHome && !tab.pinned && tab.id != keepId,
+      (tab) => !tab.isHome && !tab.pinned && !isProtected(tab) && tab.id != keepId,
     );
 
     if (tabById(_activeTabId) == null) {

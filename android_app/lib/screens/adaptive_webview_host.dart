@@ -70,7 +70,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   }
   int get _now => _clock.elapsedMilliseconds;
   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
-      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11'}.contains(widget.bundleService.extensionVersion),
+      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11', '0.3.12'}.contains(widget.bundleService.extensionVersion),
       now: _now, pressureUntil: _pressureUntil);
   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
@@ -162,19 +162,27 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     _log('slot=${slot.instanceId} slept reason=$reason trackedWorkInterrupted=$hadWork');
   }
 
+  bool _conversationProtected(_AndroidLiveSlot slot) {
+    final tab = _tabs.tabById(slot.tabId);
+    return tab != null && _tabs.isProtected(tab);
+  }
+
   bool _trim(String reason) {
     var changed = false;
     while (_slots.length > _capacity) {
-      final candidates = _slots.where((slot) => !identical(slot, _active)).toList()
+      final emergency = reason == 'android-memory-pressure';
+      final explicitLightweight = !_tabs.enabled || _tabs.liveMode == AndroidLiveTabMode.lightweight;
+      final candidates = _slots.where((slot) => !identical(slot, _active) &&
+          AndroidConversationProtection.permitsAutomaticSleep(
+              protected: _conversationProtected(slot), busy: slot.work.busy(_now),
+              emergency: emergency, explicitLightweight: explicitLightweight)).toList()
         ..sort((a, b) {
           final busyOrder = (a.work.busy(_now) ? 1 : 0).compareTo(b.work.busy(_now) ? 1 : 0);
-          return busyOrder != 0 ? busyOrder : a.hiddenAt.compareTo(b.hiddenAt);
+          if (busyOrder != 0) return busyOrder;
+          final protectedOrder = (_conversationProtected(a) ? 1 : 0).compareTo(_conversationProtected(b) ? 1 : 0);
+          return protectedOrder != 0 ? protectedOrder : a.hiddenAt.compareTo(b.hiddenAt);
         });
       if (candidates.isEmpty) break;
-      if (reason != 'android-memory-pressure' && _tabs.enabled &&
-          _tabs.liveMode != AndroidLiveTabMode.lightweight && candidates.first.work.busy(_now)) {
-        break;
-      }
       _drop(candidates.first, reason); changed = true;
     }
     return changed;
@@ -187,7 +195,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
       if (!mounted) return;
       var changed = false;
       for (final slot in _slots.toList()) {
-        if (!identical(slot, _active) && !slot.work.busy(_now) &&
+        if (!identical(slot, _active) && !slot.work.busy(_now) && !_conversationProtected(slot) &&
             _now - slot.hiddenAt >= AndroidLiveTabPolicy.idleMs) {
           _drop(slot, 'idle'); changed = true;
         }
@@ -281,7 +289,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     if (!owns(source) || !retainedEnabled) return true;
     if (_slots.any((s) => !identical(s, source) && s.tabId == target.id && _reusable(s, target))) return true;
     if (_slots.length < _capacity) return true;
-    return _slots.any((s) => !s.work.busy(_now));
+    return _slots.any((s) => !s.work.busy(_now) && !_conversationProtected(s));
   }
 
   bool switchTo(_AndroidLiveSlot? source, AndroidChatTab target) {
