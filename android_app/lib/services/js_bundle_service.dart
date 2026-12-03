@@ -216,7 +216,7 @@ class JsBundleService extends ChangeNotifier {
       final normalized = source.replaceAll('\r\n', '\n');
       final bytes = utf8.encode(normalized);
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'0.3.10', '0.3.11', '0.3.12'}.contains(_extensionVersion) &&
+      if (const {'0.3.10', '0.3.11', '0.3.12', '0.3.13'}.contains(_extensionVersion) &&
           blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
         return await rootBundle.loadString('assets/native/chat-export-0310.js');
       }
@@ -278,6 +278,38 @@ class JsBundleService extends ChangeNotifier {
         }
         host.replaceWith(card);
       })();''';
+    }
+
+    if (file.endsWith('/opened-chats.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == 'e8ba59e702ad0fc30b17b7b6b9a10f96ccaab082') {
+        const replacements = <(String, String)>[
+          (r'''  DS.isTemporarilyOpened=id=>''', r'''  window.__dsAndroidOpenedMembership=ids=>{tempMembership(ids);return true;};
+  DS.isTemporarilyOpened=id=>'''),
+          (r'''      if(changes[TEMP_OPENED_KEY])tempMembership(changes[TEMP_OPENED_KEY].newValue);''', r'''      // Android membership is native session state, not synced storage.
+      if(changes[TEMP_OPENED_KEY]&&!window.__spicyChatQolAndroidApp)tempMembership(changes[TEMP_OPENED_KEY].newValue);'''),
+        ];
+        if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
+        }
+      }
+      return source;
+    }
+
+    if (file.endsWith('/main.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '44535e472ca58e60893e70756e0d5d90da0fe19b') {
+        const replacements = <(String, String)>[
+          (r'''  function queueAndroidRestore() {''', r'''  window.__dsAndroidOpenedHistoryChanged=()=>{androidDirtyKeys.add(DS.OPENED_KEY);androidDirtyKeys.add(DS.OPENED_META_KEY);queueAndroidRestore();return true;};
+  function queueAndroidRestore() {'''),
+        ];
+        if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
+        }
+      }
+      return source;
     }
 
     // Reviewed chat-fill diagnostics are local counters, without Inspector.

@@ -112,6 +112,9 @@ class AndroidLiveTabPolicy {
   // No dialogs, external requests, generic whole-store writes, explicit clear,
   // account history export, or new native streaming file picker in the background.
   static bool allowsBackgroundRuntime(String type, Object? action) {
+    // Only scoped, observed evidence may promote history in a retained document.
+    // The native handler separately rejects manual/list promotions off foreground.
+    if (type == 'DSQ_OPENED_PROMOTE') return true;
     if (type == 'DS_GENERATION_QUOTA_RESEARCH') {
       return const {'record', 'pending', 'recoverHistory', 'bind', 'scopeInfo', 'gap', 'historyTime', 'summary'}.contains(action);
     }

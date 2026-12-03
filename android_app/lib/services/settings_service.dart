@@ -9,7 +9,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/settings.dart';
 import 'android_read_diagnostics.dart';
 import 'android_live_tab_policy.dart';
+import 'android_opened_lifecycle.dart';
 import 'android_storage_coordination.dart';
+
+// Decode and merge once off the UI isolate. Return only changed encoded keys.
+Map<String, dynamic> _androidOpenedPromotionWorker(Map<String, dynamic> input) {
+  final raw = <String,dynamic>{};
+  for (final entry in (input['raw'] as Map).entries) {
+    final value = entry.value;
+    raw[entry.key as String] = value is String ? jsonDecode(value) : value;
+  }
+  final result = AndroidOpenedLifecycle.promote(raw, input['rows'] as List<dynamic>, input['now'] as int);
+  for (final key in [AndroidOpenedLifecycle.metadataKey, AndroidOpenedLifecycle.historyKey]) {
+    if (result.containsKey(key)) result[key] = jsonEncode(result[key]);
+  }
+  return result;
+}
 
 // DS_ANDROID_QOL_299_RECORD_COUNTS_V1: worker-isolate count-only snapshot.
 Map<String, int> _countQolRecords(Map<String, Object?> snapshots) {
@@ -884,6 +899,45 @@ class SettingsService extends ChangeNotifier {
     });
     return result.future;
   }
+
+  // DS_ANDROID_0313_OPENED: read only authoritative preferences; unavailable
+  // is distinct from disabled. Temporary membership is never stored on disk.
+  bool? androidOpenedTracking() {
+    try {
+      return AndroidOpenedLifecycle.enabled({for (final key in AndroidOpenedLifecycle.preferenceKeys)
+        key: _decodeStoredValue(_authoritativeRaw(key))});
+    } catch (_) { return null; }
+  }
+
+  // Merge under the existing mutation lane. File commits never fall back to
+  // volatile memory. Metadata first: a partial write cannot invent history.
+  Future<Map<String, dynamic>> androidPromoteOpened(List<dynamic> rows,
+      {required bool Function() current}) => _mutateInOrder(() async {
+    if (!current()) return {'ok':false,'error':'Document changed'};
+    final raw = <String, Object?>{};
+    for (final key in AndroidOpenedLifecycle.readKeys) {
+      if (_memoryFallback.containsKey(key)) throw StateError('Opened backing storage unavailable');
+      raw[key] = await _checkedNativeLargeRaw(key);
+    }
+    if (!current()) return {'ok':false,'error':'Document changed'};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final result = await _projectInOrder(() => compute(_androidOpenedPromotionWorker,
+        <String,dynamic>{'raw':raw,'rows':rows,'now':now}));
+    if (!current()) return {'ok':false,'error':'Document changed'};
+    var committed = false;
+    try {
+      for (final key in [AndroidOpenedLifecycle.metadataKey, AndroidOpenedLifecycle.historyKey]) {
+        final encoded = result.remove(key);
+        if (encoded == null) continue;
+        if (!current()) return {'ok':false,'error':'Document changed; verify saved history'};
+        if (!await _storeLargeString(key, encoded as String)) throw StateError('Opened history write failed');
+        _qolCountCache.remove(key);
+        _nativeByteCounts.remove(key);
+        committed = true;
+      }
+      return result;
+    } finally { if (committed) notifyListeners(); }
+  });
 
   // DS_ANDROID_QOL_032_LARGE_PROTOCOL_V1: all explicit large-store writes
   // share the existing mutation lane and committed-file replacement.

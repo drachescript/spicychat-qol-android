@@ -37,6 +37,28 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   int _created = 0, _reused = 0, _slept = 0, _pressureEvents = 0, _rendererExits = 0;
   Timer? _idleTimer;
   Timer? _storageNoticeTimer;
+  Timer? _openedMembershipTimer;
+  int _openedHistoryRevision = 0;
+  List<String>? _openedMembership() {
+    final tracking = _settings.androidOpenedTracking();
+    if (tracking == null) return null;
+    if (!tracking) return <String>[];
+    final activeUrl = _active?.key.currentState?._lastKnownUrl ?? _tabs.activeTab?.url;
+    return AndroidOpenedLifecycle.membership([
+      ?activeUrl,
+      if (_tabs.enabled) for (final tab in _tabs.tabs)
+        if (!tab.isHome && tab.id != _tabs.activeTabId) tab.url,
+    ]);
+  }
+  void _scheduleOpenedMembership() {
+    if (widget.bundleService.extensionVersion != '0.3.13' || _openedMembershipTimer != null) return;
+    _openedMembershipTimer = Timer(const Duration(milliseconds: 90), () {
+      _openedMembershipTimer = null;
+      if (!mounted) return;
+      final state = _active?.key.currentState;
+      if (state != null) unawaited(state._publishOpenedMembership());
+    });
+  }
   bool _memorySampleRunning = false;
   int _lastMemorySample = -30000;
   int _lastPressureSample = -10000;
@@ -70,7 +92,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   }
   int get _now => _clock.elapsedMilliseconds;
   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
-      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11', '0.3.12'}.contains(widget.bundleService.extensionVersion),
+      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13'}.contains(widget.bundleService.extensionVersion),
       now: _now, pressureUntil: _pressureUntil);
   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
@@ -108,6 +130,11 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     _storageRevision++;
     final keys = _settings.takeAndroidChangedKeys();
     final removed = _settings.takeAndroidStorageRemoval();
+    if (keys.contains(AndroidOpenedLifecycle.historyKey) || keys.contains(AndroidOpenedLifecycle.metadataKey)) {
+      _openedHistoryRevision++;
+      _scheduleOpenedMembership();
+    }
+    if (keys.any(AndroidOpenedLifecycle.preferenceKeys.contains)) _scheduleOpenedMembership();
     if (keys.isEmpty && !removed) return;
     for (final slot in _slots) {
       final state = slot.key.currentState;
@@ -128,6 +155,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     });
   }
   void _onTabsChanged() {
+    _scheduleOpenedMembership();
     if (_pruneQueued) return;
     _pruneQueued = true;
     scheduleMicrotask(() {
@@ -375,6 +403,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   void dispose() {
     _idleTimer?.cancel();
     _storageNoticeTimer?.cancel();
+    _openedMembershipTimer?.cancel();
     if (_attached) {
       _tabs.removeListener(_onTabsChanged);
       _settings.removeListener(_onStorageChanged);

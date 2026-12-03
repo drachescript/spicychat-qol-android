@@ -366,6 +366,22 @@
         if (typeof callback === "function") operation.then(callback);
         return operation;
       }
+      // DS_ANDROID_0313_OPENED: preserve callback and Promise contracts.
+      if (["DSQ_OPENED_TEMP_REFRESH", "DSQ_OPENED_PROMOTE"].includes(message?.type)) {
+        const operation = window.top !== window
+          ? Promise.resolve({ok:false,error:"Top-level document required"})
+          : window.flutter_inappwebview.callHandler("runtimeMessage", JSON.stringify(message),
+              String(window.__spicyChatQolAndroidDocumentToken || ""))
+            .then(raw => typeof raw === "string" ? JSON.parse(raw) : raw)
+            .catch(() => ({ok:false,error:"Native Opened state unavailable"}));
+        if (typeof callback === "function") operation.then(callback);
+        return operation;
+      }
+      if (message?.type === "DSQ_PERSONA_LAST") {
+        const reply = {ok:false,status:"unsupported-on-android"};
+        if (typeof callback === "function") queueMicrotask(() => callback(reply));
+        return Promise.resolve(reply);
+      }
       // DS_ANDROID_031_RELIABILITY_V1: private native Lorebook job scope.
       if (message?.type === "DS_LOREBOOK_IMPORT_JOB" || ["DS_GENERATION_QUOTA_RESEARCH", "DS_CHAT_EXPORT_CHECKPOINT", "DS_ANDROID_CHAT_EXPORT_STREAM"].includes(message?.type)) { // DS_ANDROID_033_PRIVATE_ENGINE_V1
         if (window.top !== window) return Promise.resolve({ok:false,error:"Top-level document required"});

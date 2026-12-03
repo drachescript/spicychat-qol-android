@@ -22,6 +22,7 @@ import '../services/qol_update_service.dart';
 import '../services/app_log_service.dart';
 import '../services/android_tabs_service.dart';
 import '../services/android_live_tab_policy.dart';
+import '../services/android_opened_lifecycle.dart';
 import '../services/android_ui_service.dart';
 import '../models/android_chat_tab.dart';
 import 'options_screen.dart';
@@ -118,7 +119,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
-        !const {'0.3.10', '0.3.11', '0.3.12'}.contains(_documentQolVersion)) {
+        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13'}.contains(_documentQolVersion)) {
       return;
     }
     final keys = slot.dirtyStorageKeys.toList();
@@ -139,6 +140,47 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         slot.dirtyStorageKeys.addAll(keys);
         slot.needsFullStorageRefresh = true;
       }
+    }
+  }
+  String? _openedPublishedDocument;
+  String? _openedPublishedIds;
+  int _openedPublishedHistory = -1;
+  bool _openedPublishing = false;
+  bool _openedPublishAgain = false;
+  Future<void> _publishOpenedMembership() async {
+    final host = widget._host, controller = _webController;
+    final id = _liveDocumentId, nav = _navigationSequence, spa = _spaRouteSequence, epoch = _liveLifecycleEpoch;
+    bool current() => mounted && _slotAlive && _foregroundBridge && _lastInjectionVerified &&
+        !_rendererExitBlocksCurrentWebView && _documentQolVersion == '0.3.13' &&
+        controller == _webController && id == _liveDocumentId && nav == _navigationSequence &&
+        spa == _spaRouteSequence && epoch == _liveLifecycleEpoch;
+    if (host == null || controller == null || id == null || !current()) return;
+    if (_openedPublishing) { _openedPublishAgain = true; return; }
+    final ids = host._openedMembership();
+    if (ids == null) return;
+    final encoded = jsonEncode(ids), revision = host._openedHistoryRevision;
+    final newDocument = _openedPublishedDocument != id;
+    final membershipChanged = newDocument || _openedPublishedIds != encoded;
+    final historyChanged = !newDocument && _openedPublishedHistory != revision;
+    if (!membershipChanged && !historyChanged) return;
+    _openedPublishing = true;
+    try {
+      final result = await controller.evaluateJavascript(source: '''(() => {
+        const state=window.__dsAndroidTabLifecycle;
+        if(state?.instanceId!==${jsonEncode(id)}||state.epoch!==$epoch||!state.foreground||!state.appVisible||state.handoff)return false;
+        if($membershipChanged && window.__dsAndroidOpenedMembership?.($encoded)!==true)return false;
+        if($historyChanged && window.__dsAndroidOpenedHistoryChanged?.()!==true)return false;
+        return true;
+      })()''').timeout(const Duration(seconds: 2));
+      if (result == true && current()) {
+        _openedPublishedDocument = id;
+        _openedPublishedIds = encoded;
+        _openedPublishedHistory = revision;
+      }
+    } catch (_) { /* Next native lifecycle event retries; no polling. */ }
+    finally {
+      _openedPublishing = false;
+      if (_openedPublishAgain) { _openedPublishAgain = false; host._scheduleOpenedMembership(); }
     }
   }
   String? _documentQolVersion;
@@ -226,7 +268,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final revision = host._storageRevision;
         // QoL 0.3.11 applies confirmed deletions, including both Persona
         // sources. Keep the native deletion fallback until device validation.
-        if (!const {'0.3.10', '0.3.11', '0.3.12'}.contains(_documentQolVersion) ||
+        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13'}.contains(_documentQolVersion) ||
             slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
           await _pushSettingsToWebView();
         } else {
@@ -239,6 +281,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _foregroundRestoreDepth--;
     }
     if (!mounted || !_ownsForeground) return;
+    widget._host?._scheduleOpenedMembership();
     if (appResume) return; // The existing app-resume path owns its health checks.
     _scheduleHealthCheck('retained-tab-foreground', delay: const Duration(seconds: 3));
     _scheduleActiveAndroidTabTitleRefresh();
@@ -1522,6 +1565,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                       nextUrl,
                     );
                     _lastKnownUrl = nextUrl;
+                    widget._host?._scheduleOpenedMembership();
 
                     if (!_switchingAndroidTab && previousUrl != nextUrl) {
                       unawaited(
@@ -1563,6 +1607,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   if (url != null) {
                     _lastKnownUrl = url.toString();
                     _initialWebUri = url;
+                    widget._host?._scheduleOpenedMembership();
                   }
                   _loadStartedAt = null;
                   _lastLoadStopAt = DateTime.now();
@@ -1666,6 +1711,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     route,
                   );
                   _lastKnownUrl = route;
+                  widget._host?._scheduleOpenedMembership();
                   _blankHealthFailures = 0;
                   if (duplicate) return;
 
@@ -4016,6 +4062,42 @@ $source
               !AndroidLiveTabPolicy.allowsBackgroundRuntime(type, message['action']))) {
             return jsonEncode({'ok': false, 'status': 'foreground-tab-required', 'error': 'foreground-tab-required'});
           }
+          // DS_ANDROID_0313_OPENED: native route/owner, not synthetic chrome.tabs.
+          if (message is Map && const {'DSQ_OPENED_TEMP_REFRESH','DSQ_OPENED_PROMOTE'}.contains(type)) {
+            final version = _documentQolVersion;
+            final key = _webViewKey, nav = _navigationSequence, spa = _spaRouteSequence;
+            final token = args.length > 1 ? args[1].toString() : '';
+            final refresh = type == 'DSQ_OPENED_TEMP_REFRESH';
+            bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
+                spa == _spaRouteSequence && _webController == controller && !_rendererExitBlocksCurrentWebView &&
+                version == '0.3.13' && _documentQolVersion == version && token.isNotEmpty &&
+                ((_lastInjectionVerified && token == _lastInjectedDocumentToken) || token == _injectionInProgressToken);
+            if (!current()) return jsonEncode({'ok':false,'error':'Opened document not ready'});
+            if (refresh) {
+              if (!_foregroundBridge) return jsonEncode({'ok':false});
+              final ids = widget._host?._openedMembership();
+              return jsonEncode(ids == null ? {'ok':false} : {'ok':true,'ids':ids});
+            }
+            final live = await controller.getUrl().timeout(const Duration(seconds: 3));
+            final uri = Uri.tryParse(live?.toString() ?? '');
+            if (!current() || uri == null || !AndroidOpenedLifecycle.permitsRows(message['rows'], uri,
+                foreground: _foregroundBridge)) {
+              return jsonEncode({'ok':false,'error':'Invalid Opened scope'});
+            }
+            if (!_lastInjectionVerified) {
+              final liveToken = await controller.evaluateJavascript(source:
+                  'String(window.__spicyChatQolAndroidDocumentToken || "")').timeout(const Duration(seconds: 3));
+              if (liveToken != token || !current()) return jsonEncode({'ok':false});
+            }
+            final rows = message['rows'] as List<dynamic>;
+            bool authorized() => current() && AndroidOpenedLifecycle.permitsRows(rows, uri, foreground: _foregroundBridge);
+            final result = await settingsService.androidPromoteOpened(rows, current: authorized);
+            if (!authorized()) return jsonEncode({'ok':false,'error':'Document changed; verify saved history'});
+            return jsonEncode(result);
+          }
+          if (type == 'DSQ_PERSONA_LAST' || type == 'DSQ_OPENED_LIFECYCLE_SUMMARY') {
+            return jsonEncode({'ok':false,'status':'unsupported-on-android'});
+          }
           // DS_ANDROID_033_PRIVATE_ENGINE_V1: document-bound quota and chat capture.
           if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM'}.contains(type)) {
             final host = widget._host;
@@ -5498,6 +5580,7 @@ $source
               _lastInjectionBridgeReady == true &&
               _lastInjectionQolPresent == true && runtimeReady) {
             _lastInjectionVerified = true;
+            widget._host?._scheduleOpenedMembership();
             final host = widget._host;
             if (host != null) widget._slot?.seenStorageRevision = host._storageRevision;
             return true;
