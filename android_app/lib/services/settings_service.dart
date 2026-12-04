@@ -10,6 +10,7 @@ import '../models/settings.dart';
 import 'android_read_diagnostics.dart';
 import 'android_live_tab_policy.dart';
 import 'android_opened_lifecycle.dart';
+import 'android_local_feature_storage.dart';
 import 'android_storage_coordination.dart';
 
 // Decode and merge once off the UI isolate. Return only changed encoded keys.
@@ -937,6 +938,33 @@ class SettingsService extends ChangeNotifier {
       }
       return result;
     } finally { if (committed) notifyListeners(); }
+  });
+
+  // One authoritative mutation lane for metadata, folders and Context Keeper.
+  Future<Map<String,dynamic>> androidLocalFeature(Map<String,dynamic> request,
+      {required bool Function() current}) => _mutateInOrder(() async {
+    if (!current()) return {'ok':false,'code':'conversation-changed'};
+    final key = AndroidLocalFeatureStorage.storageKey(request);
+    final raw = <String,Object?>{};
+    try {
+      for (final name in {key, 'settings', 'dsSettingV1:enabled',
+          ...AndroidLocalFeatureStorage.metadataPreferences.map((name) => 'dsSettingV1:$name')}) {
+        if (_memoryFallback.containsKey(name)) throw StateError('Native feature storage unavailable');
+        raw[name] = await _checkedNativeLargeRaw(name);
+      }
+      if (!current()) return {'ok':false,'code':'conversation-changed'};
+      final result = await _projectInOrder(() => compute(androidLocalFeatureWorker,
+          <String,dynamic>{'raw':raw,'request':request,'now':DateTime.now().millisecondsSinceEpoch}));
+      if (!current()) return {'ok':false,'code':'conversation-changed'};
+      final encoded = result.remove('encoded');
+      if (encoded is String) {
+        await _commitNativeLargeReplacement(key, encoded);
+        notifyListeners();
+      }
+      return result;
+    } catch (_) {
+      return {'ok':false,'code':'storage-write','error':'Native local feature storage unavailable'};
+    }
   });
 
   // DS_ANDROID_QOL_032_LARGE_PROTOCOL_V1: all explicit large-store writes

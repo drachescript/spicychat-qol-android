@@ -366,6 +366,17 @@
         if (typeof callback === "function") operation.then(callback);
         return operation;
       }
+      // DS_ANDROID_0314_LOCAL_FEATURES: top-level document token and bounded reply.
+      if (["DSQ_MESSAGE_METADATA_PATCH", "DSQ_NATIVE_MEMORY_FOLDERS", "DS_CONTEXT_KEEPER_MUTATE"].includes(message?.type)) {
+        const operation = window.top !== window
+          ? Promise.resolve({ok:false,error:"Top-level document required"})
+          : window.flutter_inappwebview.callHandler("runtimeMessage", JSON.stringify(message),
+              String(window.__spicyChatQolAndroidDocumentToken || ""))
+            .then(raw => typeof raw === "string" ? JSON.parse(raw) : raw)
+            .catch(() => ({ok:false,error:"Native local storage unavailable"}));
+        if (typeof callback === "function") operation.then(callback);
+        return operation;
+      }
       // DS_ANDROID_0313_OPENED: preserve callback and Promise contracts.
       if (["DSQ_OPENED_TEMP_REFRESH", "DSQ_OPENED_PROMOTE"].includes(message?.type)) {
         const operation = window.top !== window

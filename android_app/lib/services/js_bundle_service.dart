@@ -220,6 +220,10 @@ class JsBundleService extends ChangeNotifier {
           blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
         return await rootBundle.loadString('assets/native/chat-export-0310.js');
       }
+      if (_extensionVersion == '0.3.14' &&
+          blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
+        return await rootBundle.loadString('assets/native/chat-export-0314.js');
+      }
       if (_extensionVersion == '0.3.9' &&
           blob == '55b263abfee66f0c0e17a4a906bf87ea14a4a0c8') {
         return await rootBundle.loadString('assets/native/chat-export-039.js');
@@ -238,6 +242,9 @@ class JsBundleService extends ChangeNotifier {
 
   static String _androidDesktopOnlySource(String path, String source) {
     final file = path.replaceAll('\\', '/');
+    if (file.endsWith('/community-feedback.js')) {
+      return '// Browser-extension reminders are unavailable in the Android APK.';
+    }
     // DS_ANDROID_037_STATS_GUARD: the desktop dashboard and its idle worker
     // are not available in Android. Do not change the synced preference.
     if (file.endsWith('/your-stats-native.js')) {
@@ -1394,6 +1401,11 @@ $earlyMainSource
       'Keep specific saved conversations safe from QoL tab cleanup, discarding and closing. Manual browser tab closing still works.',
       'Protect saved conversations from automatic Android tab cleanup and ordinary retained-tab sleeping. Manual close/sleep and emergency memory eviction remain possible. The saved-tab limit may be exceeded to preserve protected conversations.',
     );
+    // Browser-store reminders are not applicable to the Android APK.
+    if (html.contains('id="communityFeedbackCard"')) {
+      html = html.replaceFirst('</head>', '<style>#communityFeedbackReminder,#communityFeedbackAutomatic,#communityFeedbackReset,#communityFeedbackOpen,#communityFeedbackStatus,[data-community-rate],[data-community-rate-copy],label:has(#communityFeedbackAutomatic){display:none!important}</style></head>');
+      html = html.replaceFirst('Community &amp; Feedback</h2>', 'Community &amp; Feedback</h2><p class="hint">Android: browser-extension review reminders are unavailable. Community and survey links remain available.</p>');
+    }
     // A desktop extension page cannot run in the Android options WebView.
     // Replace only its links, leaving unrelated options and settings intact.
     html = html.replaceAll(
