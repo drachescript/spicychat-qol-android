@@ -220,7 +220,7 @@ class JsBundleService extends ChangeNotifier {
           blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
         return await rootBundle.loadString('assets/native/chat-export-0310.js');
       }
-      if (_extensionVersion == '0.3.14' &&
+      if (const {'0.3.14', '0.3.15'}.contains(_extensionVersion) &&
           blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
         return await rootBundle.loadString('assets/native/chat-export-0314.js');
       }
@@ -244,6 +244,50 @@ class JsBundleService extends ChangeNotifier {
     final file = path.replaceAll('\\', '/');
     if (file.endsWith('/community-feedback.js')) {
       return '// Browser-extension reminders are unavailable in the Android APK.';
+    }
+    if (file.endsWith('/report-link-collector.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == 'a671145bd987859f1c4b4be0cc3277cdb412dc24') {
+        if (source.split(r'''    if (nativeAndroid()) return androidMessage(message);''').length == 2) {
+          source = source.replaceFirst(r'''    if (nativeAndroid()) return androidMessage(message);''', r'''    if (nativeAndroid() && !window.__spicyChatQolAndroidApp) return androidMessage(message);''');
+        }
+      }
+      return source;
+    }
+    if (file.endsWith('/report-links-card.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '16ffb3a0e1a8af065184942e6639a70a43bc9b92') {
+        if (source.split(r'''  if (typeof nativeAndroidOptionsStorage === "function" && nativeAndroidOptionsStorage()) {
+    const operation = async () => {''').length == 2) {
+          source = source.replaceFirst(r'''  if (typeof nativeAndroidOptionsStorage === "function" && nativeAndroidOptionsStorage()) {
+    const operation = async () => {''', r'''  if (typeof nativeAndroidOptionsStorage === "function" && nativeAndroidOptionsStorage() && !window.__dsAndroidNativeReportLinks) {
+    const operation = async () => {''');
+        }
+        source = 'window.__dsAndroidNativeReportLinks = true;\n$source';
+      }
+      return source;
+    }
+    if (file.endsWith('/generation-metadata-loader.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2') {
+        if (source.split(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''').length == 2) {
+          source = source.replaceFirst(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''', r'''row.accountScope&&modelFields.some(k=>!!row[k])&&!window.__spicyChatQolAndroidApp?reply.ledgerSaved===1:reply.retained===1''');
+        }
+      }
+      return source;
+    }
+    if (file.endsWith('settings/feature-panels/personas.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '6327395faa8891e550bc31ca1d411b6f90914692') {
+        if (source.split(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''').length == 2) {
+          source = source.replaceFirst(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''', r'''account.replaceChildren(new Option('Persona text only',''));if(typeof nativeAndroidOptionsStorage==='function'&&nativeAndroidOptionsStorage()){suggestionStatus.textContent+=' Android: Persona text suggestions only; desktop history unavailable.';return;}const store=await statsApi();''');
+        }
+      }
+      return source;
     }
     // DS_ANDROID_037_STATS_GUARD: the desktop dashboard and its idle worker
     // are not available in Android. Do not change the synced preference.
@@ -307,7 +351,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/main.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '44535e472ca58e60893e70756e0d5d90da0fe19b') {
+      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  function queueAndroidRestore() {''', r'''  window.__dsAndroidOpenedHistoryChanged=()=>{androidDirtyKeys.add(DS.OPENED_KEY);androidDirtyKeys.add(DS.OPENED_META_KEY);queueAndroidRestore();return true;};
   function queueAndroidRestore() {'''),
@@ -386,7 +430,6 @@ class JsBundleService extends ChangeNotifier {
     // These modules manage helper/browser tabs, or open another window as a
     // required part of the feature. Do not run them on Android at all.
     if (file.endsWith('/chat-lorebook-manager.js') ||
-        file.endsWith('/report-link-collector.js') ||
         file.endsWith('/auto-afk.js') ||
         file.endsWith('/list-fill.js') ||
         // DS_ANDROID_20261116_DESKTOP_RESEARCH_GUARD: no helper tabs or browser download verification.
@@ -446,7 +489,7 @@ class JsBundleService extends ChangeNotifier {
     // These require a desktop service worker, helper tabs or popup controls.
     if (window.__spicyChatQolAndroidApp && [
         "archive-community-themes", "chat-lorebook-manager",
-        "report-link-collector", "creator-tools-integration"
+        "creator-tools-integration"
     ].includes(name) || (window.__spicyChatQolAndroidApp && window.__dsAndroidUnavailableOptionalPaths?.includes(MODULES[name]))) return Promise.resolve(false);
 ''')
           .replaceFirst(importAnchor, r'''
@@ -455,7 +498,7 @@ class JsBundleService extends ChangeNotifier {
       : import(chrome.runtime.getURL(path));
     const promise = operation.then(() => {''')
           .replaceFirst(listAnchor,
-              '    return list.filter(name => !["archive-community-themes", "chat-lorebook-manager", "report-link-collector", "creator-tools-integration"].includes(name) && !window.__dsAndroidUnavailableOptionalPaths?.includes(MODULES[name]));');
+              '    return list.filter(name => !["archive-community-themes", "chat-lorebook-manager", "creator-tools-integration"].includes(name) && !window.__dsAndroidUnavailableOptionalPaths?.includes(MODULES[name]));');
     }
 
     // QoL's common platform layer already hides the other desktop-only
@@ -470,13 +513,12 @@ class JsBundleService extends ChangeNotifier {
     enableChatLorebookManager: ["helperTabs"],
     showBulkChatResearchExport: ["helperTabs", "backgroundWorkers"],
     archiveCommunityThemesEnabled: ["backgroundWorkers"],
-    enableReportLinkCollector: ["backgroundWorkers"],
     creatorToolsIntegrationEnabled: ["backgroundWorkers"],
     creatorToolsDiagnostics: ["backgroundWorkers"],''';
     const featureAnchor =
         '    "quick-dislike": { requires: ["helperTabs"], mode: "all" },';
     const featureRule =
-        '    "chat-lorebook-manager": { requires: ["helperTabs"], mode: "all" },\n    "bulk-chat-research": { requires: ["helperTabs", "backgroundWorkers"], mode: "all" },\n    "archive-community-themes": { requires: ["backgroundWorkers"], mode: "all" },\n    "report-link-collector": { requires: ["backgroundWorkers"], mode: "all" },\n    "creator-tools-integration": { requires: ["backgroundWorkers"], mode: "all" },';
+        '    "chat-lorebook-manager": { requires: ["helperTabs"], mode: "all" },\n    "bulk-chat-research": { requires: ["helperTabs", "backgroundWorkers"], mode: "all" },\n    "archive-community-themes": { requires: ["backgroundWorkers"], mode: "all" },\n    "creator-tools-integration": { requires: ["backgroundWorkers"], mode: "all" },';
     const actionAnchor =
         '    bulkLessLikeBlockedBots: ["bulkOperations", "helperTabs"],';
     const actionRules = '''

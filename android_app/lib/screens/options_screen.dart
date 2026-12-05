@@ -14,6 +14,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/settings_service.dart';
 import '../services/android_read_diagnostics.dart';
 import '../services/android_private_storage.dart';
+import '../services/android_report_links.dart';
 import '../services/android_options_changes.dart';
 import '../services/app_log_service.dart';
 import '../services/js_bundle_service.dart';
@@ -373,6 +374,19 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
+    controller.addJavaScriptHandler(
+      handlerName: 'copyToClipboard',
+      callback: (args) async {
+        if (!mounted || args.length != 1 || args.first is! String ||
+            (args.first as String).length > 2000000) {
+          return {'ok':false};
+        }
+        try {
+          await Clipboard.setData(ClipboardData(text: args.first as String));
+          return {'ok':true};
+        } catch (_) { return {'ok':false}; }
+      },
+    );
     // Browser extension downloads do not reliably work from a local
     // file:// options page inside Android WebView. Route them through the same
     // native file picker used by the app's cogwheel backup.
@@ -420,6 +434,16 @@ class _OptionsScreenState extends State<OptionsScreen> {
           // not depend on the main WebView responding to Settings messages.
           if (decoded is Map) {
             final type = (decoded['type'] ?? '').toString();
+            if (AndroidReportLinks.types.contains(type)) {
+              if (widget.extensionVersion != '0.3.15' ||
+                  !AndroidReportLinks.permitsOptions(type)) {
+                return {'ok':false};
+              }
+              Future<Map<String,dynamic>> run() => settingsService.androidReportLinks(
+                Map<String,dynamic>.from(decoded), current: () => mounted);
+              return type == AndroidReportLinks.clearType
+                  ? await widget.storageChanges.track(run) : await run();
+            }
             // DS_ANDROID_033_PRIVATE_ENGINE_V1: explicit maintenance in Settings.
             if (type == 'DS_CHAT_EXPORT_CHECKPOINT') {
               return jsonDecode(await AndroidPrivateStorage.request(decoded,

@@ -106,7 +106,6 @@ class QolUpdateService extends ChangeNotifier {
     'content/archive-community-themes.js',
     // Background/popup/helper-tab features are unavailable in one WebView.
     'content/chat-lorebook-manager.js',
-    'content/report-link-collector.js',
   };
 
 
@@ -124,6 +123,11 @@ class QolUpdateService extends ChangeNotifier {
   ];
 
   static String? optionalModuleRejectionReason(String relative, String source) {
+    if (relative == 'content/report-link-collector.js') {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      return hash == 'a671145bd987859f1c4b4be0cc3277cdb412dc24' ? null : 'unreviewed report collector source';
+    }
     if (androidUnavailableOptionalModules.contains(relative)) {
       return 'requires desktop background or browser tabs';
     }

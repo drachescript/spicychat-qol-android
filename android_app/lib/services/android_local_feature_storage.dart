@@ -148,7 +148,25 @@ class AndroidLocalFeatureStorage {
     });
     final ordinary = entries.where((e) => !useful(e.value as Map));
     final retained = Map<String,dynamic>.fromEntries([...usefulRows.take(12000),...ordinary.take(3000)]);
-    final reply = <String,dynamic>{'ok':true,'accepted':accepted,
+    final confirmed = <String>{};
+    for (final value in rows) {
+      if (value is! Map || !id(value['id']) || !id(value['conversationId'])) continue;
+      final mid = (value['id'] as String).toLowerCase();
+      final row = map(retained[mid]);
+      if (row['conversationId'] != (value['conversationId'] as String).toLowerCase() ||
+          row['role'] != value['role'] || time(value['createdAt']) == null ||
+          time(row['createdAt']) != time(value['createdAt'])) {
+        continue;
+      }
+      if (value['modelResponseObserved'] == true && row['modelResponseObserved'] != true) continue;
+      if (models.any((field) => value[field] is String &&
+          (value[field] as String).isNotEmpty && row[field] != value[field])) {
+        continue;
+      }
+      confirmed.add(mid);
+    }
+    final reply = <String,dynamic>{'ok':true,'accepted':accepted,'retained':confirmed.length,
+      'ledgerSaved':0,
       'modelBearing':usefulRows.where((e) => modelBearing(e.value as Map)).length,'evicted':records.length-retained.length};
     if (accepted > 0) reply['encoded'] = jsonEncode(retained);
     return reply;

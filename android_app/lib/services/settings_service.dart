@@ -11,6 +11,7 @@ import 'android_read_diagnostics.dart';
 import 'android_live_tab_policy.dart';
 import 'android_opened_lifecycle.dart';
 import 'android_local_feature_storage.dart';
+import 'android_report_links.dart';
 import 'android_storage_coordination.dart';
 
 // Decode and merge once off the UI isolate. Return only changed encoded keys.
@@ -938,6 +939,43 @@ class SettingsService extends ChangeNotifier {
       }
       return result;
     } finally { if (committed) notifyListeners(); }
+  });
+
+  // All collector changes, including Options clear, share the native lane.
+  Future<Map<String,dynamic>> androidReportLinks(Map<String,dynamic> request,
+      {required bool Function() current}) => _mutateInOrder(() async {
+    if (!current()) return {'ok':false,'error':'Document changed'};
+    const key = AndroidReportLinks.key;
+    try {
+      if (_memoryFallback.containsKey(key)) throw StateError('Collector storage unavailable');
+      if (request['type'] == AndroidReportLinks.addType) {
+        final preferences = <String,Object?>{};
+        for (final name in ['settings','dsSettingV1:enabled','dsSettingV1:enableReportLinkCollector']) {
+          if (_memoryFallback.containsKey(name)) throw StateError('Collector preferences unavailable');
+          preferences[name] = _decodeStoredValue(await _checkedNativeLargeRaw(name));
+        }
+        final saved = preferences['settings'];
+        if (saved != null && saved is! Map) throw const FormatException('Invalid settings');
+        final settings = saved is Map ? saved : const <String,dynamic>{};
+        final enabled = preferences['dsSettingV1:enabled'] ?? settings['enabled'];
+        final collect = preferences['dsSettingV1:enableReportLinkCollector'] ?? settings['enableReportLinkCollector'];
+        if ((enabled != null && enabled != true) || collect != true) {
+          return {'ok':false,'error':'Collector disabled'};
+        }
+      }
+      final raw = await _checkedNativeLargeRaw(key);
+      if (!current()) return {'ok':false,'error':'Document changed'};
+      final result = AndroidReportLinks.apply(_decodeStoredValue(raw), request);
+      final encoded = result.remove('encoded');
+      if (encoded is String) {
+        if (!current()) return {'ok':false,'error':'Document changed'};
+        await _commitNativeLargeReplacement(key, encoded);
+        notifyListeners();
+      }
+      return result;
+    } catch (_) {
+      return {'ok':false,'error':'Collector storage unavailable or invalid'};
+    }
   });
 
   // One authoritative mutation lane for metadata, folders and Context Keeper.

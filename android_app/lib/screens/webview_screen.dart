@@ -23,6 +23,7 @@ import '../services/app_log_service.dart';
 import '../services/android_tabs_service.dart';
 import '../services/android_live_tab_policy.dart';
 import '../services/android_opened_lifecycle.dart';
+import '../services/android_report_links.dart';
 import '../services/android_local_feature_storage.dart';
 import '../services/android_ui_service.dart';
 import '../models/android_chat_tab.dart';
@@ -120,7 +121,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
-        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14'}.contains(_documentQolVersion)) {
+        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15'}.contains(_documentQolVersion)) {
       return;
     }
     final keys = slot.dirtyStorageKeys.toList();
@@ -152,7 +153,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final host = widget._host, controller = _webController;
     final id = _liveDocumentId, nav = _navigationSequence, spa = _spaRouteSequence, epoch = _liveLifecycleEpoch;
     bool current() => mounted && _slotAlive && _foregroundBridge && _lastInjectionVerified &&
-        !_rendererExitBlocksCurrentWebView && const {'0.3.13', '0.3.14'}.contains(_documentQolVersion) &&
+        !_rendererExitBlocksCurrentWebView && const {'0.3.13', '0.3.14', '0.3.15'}.contains(_documentQolVersion) &&
         controller == _webController && id == _liveDocumentId && nav == _navigationSequence &&
         spa == _spaRouteSequence && epoch == _liveLifecycleEpoch;
     if (host == null || controller == null || id == null || !current()) return;
@@ -269,7 +270,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final revision = host._storageRevision;
         // QoL 0.3.11 applies confirmed deletions, including both Persona
         // sources. Keep the native deletion fallback until device validation.
-        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14'}.contains(_documentQolVersion) ||
+        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15'}.contains(_documentQolVersion) ||
             slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
           await _pushSettingsToWebView();
         } else {
@@ -4063,6 +4064,31 @@ $source
               !AndroidLiveTabPolicy.allowsBackgroundRuntime(type, message['action']))) {
             return jsonEncode({'ok': false, 'status': 'foreground-tab-required', 'error': 'foreground-tab-required'});
           }
+          // DS_ANDROID_0315_REPORT_LINKS: foreground listing, document-bound.
+          if (message is Map && AndroidReportLinks.types.contains(type)) {
+            final key = _webViewKey, nav = _navigationSequence, spa = _spaRouteSequence;
+            final token = args.length > 1 ? args[1].toString() : '';
+            bool current() => mounted && _slotAlive && _foregroundBridge && !_optionsPageOpen &&
+                key == _webViewKey && nav == _navigationSequence && spa == _spaRouteSequence &&
+                controller == _webController && !_rendererExitBlocksCurrentWebView &&
+                _documentQolVersion == '0.3.15' && token.isNotEmpty &&
+                ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
+                 token == _injectionInProgressToken);
+            if (!current()) return jsonEncode({'ok':false,'error':'Document not ready'});
+            final live = await controller.getUrl().timeout(const Duration(seconds: 3));
+            final uri = Uri.tryParse(live?.toString() ?? '');
+            if (!current() || uri == null || !AndroidReportLinks.permits(type, uri)) {
+              return jsonEncode({'ok':false,'error':'Invalid report collector scope'});
+            }
+            if (!_lastInjectionVerified) {
+              final liveToken = await controller.evaluateJavascript(source:
+                  'String(window.__spicyChatQolAndroidDocumentToken || "")').timeout(const Duration(seconds: 3));
+              if (liveToken != token || !current()) return jsonEncode({'ok':false});
+            }
+            final reply = await settingsService.androidReportLinks(
+                Map<String,dynamic>.from(message), current: current);
+            return jsonEncode(current() ? reply : {'ok':false,'error':'Document changed; verify saved links'});
+          }
           // DS_ANDROID_0314_LOCAL_FEATURES: only reviewed document-bound requests.
           if (message is Map && AndroidLocalFeatureStorage.types.contains(type)) {
             final key = _webViewKey, nav = _navigationSequence, spa = _spaRouteSequence;
@@ -4071,7 +4097,7 @@ $source
             bool current() => mounted && _slotAlive && key == _webViewKey &&
                 nav == _navigationSequence && spa == _spaRouteSequence &&
                 _webController == controller && !_rendererExitBlocksCurrentWebView &&
-                _documentQolVersion == '0.3.14' && token.isNotEmpty &&
+                const {'0.3.14', '0.3.15'}.contains(_documentQolVersion) && token.isNotEmpty &&
                 (_foregroundBridge || metadata) &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
                  token == _injectionInProgressToken);
@@ -4102,7 +4128,7 @@ $source
             final refresh = type == 'DSQ_OPENED_TEMP_REFRESH';
             bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
                 spa == _spaRouteSequence && _webController == controller && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.13', '0.3.14'}.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
+                const {'0.3.13', '0.3.14', '0.3.15'}.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) || token == _injectionInProgressToken);
             if (!current()) return jsonEncode({'ok':false,'error':'Opened document not ready'});
             if (refresh) {
@@ -6128,6 +6154,7 @@ $source
               if (!current()) return false;
               DS.setForegroundChecksSuspended?.(false);
               DS.state.openedImportRevision = -1;
+              DS.scheduleAutomaticPersonaAssignment?.();
               DS.scheduleRun?.({immediate:true, priority:"critical", source:"android-native-storage-sync"});
               window.__dsQolAndroidRecheckSyncSchedule?.();
               return true;
