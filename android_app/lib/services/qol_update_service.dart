@@ -123,6 +123,16 @@ class QolUpdateService extends ChangeNotifier {
   ];
 
   static String? optionalModuleRejectionReason(String relative, String source) {
+    const reviewed = <String, String>{
+      'content/story-reading-layout.js': '1a43fee6cafc554df7fa317cf22ef7a5c741a5b8',
+      'content/creation-bulk-input.js': 'b8c08f95017c4faa1afdd1cce0adc6f2a7511915',
+      'content/chat-lorebook-suggestions.js': 'd23347c86b0de90b0f07d09a88bffc75e267ea08',
+    };
+    if (reviewed.containsKey(relative)) {
+      final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
+      final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (hash == reviewed[relative]) return null;
+    }
     if (relative == 'content/report-link-collector.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
@@ -692,7 +702,8 @@ class QolUpdateService extends ChangeNotifier {
       }
 
       if (remoteSha == _activeSha && hasDownloadedBundle &&
-          _activeHasHashes) {
+          _activeHasHashes &&
+          (_activeVersion != '0.3.16' || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
         await _recordSuccessfulCheck();
         _status = QolUpdateStatus.upToDate;
         return;
@@ -801,6 +812,7 @@ class QolUpdateService extends ChangeNotifier {
           optionsPage,
           ..._optionDependenciesFromHtml(optionsHtml),
           ..._androidOptionsSupportFiles,
+          if (manifest['version'] == '0.3.16') 'CHANGELOG-LEGACY.md',
         ]);
         final required = _orderedUnique([
           ...js,

@@ -435,7 +435,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           if (decoded is Map) {
             final type = (decoded['type'] ?? '').toString();
             if (AndroidReportLinks.types.contains(type)) {
-              if (widget.extensionVersion != '0.3.15' ||
+              if (!const {'0.3.15', '0.3.16'}.contains(widget.extensionVersion) ||
                   !AndroidReportLinks.permitsOptions(type)) {
                 return {'ok':false};
               }
@@ -505,7 +505,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       callback: (args) async {
         if (args.isEmpty) return null;
         final name = args.first.toString();
-        if (name != 'CHANGELOG.md' && name != 'features.md') {
+        if (name != 'CHANGELOG.md' && name != 'CHANGELOG-LEGACY.md' && name != 'features.md') {
           return null;
         }
 

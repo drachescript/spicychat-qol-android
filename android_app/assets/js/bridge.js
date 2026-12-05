@@ -1082,7 +1082,7 @@
   async function saveStatePatch(patch) {
     const current = await storageGet([STATE_KEY]);
     const next = { ...normalizeState(current[STATE_KEY]), ...(patch || {}) };
-    await storageSet({ [STATE_KEY]: next });
+    if (!await storageSet({ [STATE_KEY]: next })) throw Error("Could not save cloud sync state");
     return next;
   }
 
@@ -1092,7 +1092,44 @@
     return String(error.message || error.error || error.statusText || error).slice(0, 500);
   }
 
+  // DS_ANDROID_0316_CLOUD_GUARD: shared, persistent server backoff.
+  const CLOUD_BACKOFF_KEY = "qolSyncBackoffV1";
+  async function readCloudBackoff() {
+    return new Promise((resolve, reject) => {
+      try { chrome.storage.local.get([CLOUD_BACKOFF_KEY], result => {
+        if (chrome.runtime.lastError) reject(new Error("Cloud backoff storage unavailable"));
+        else resolve(result?.[CLOUD_BACKOFF_KEY] || {});
+      }); } catch (error) { reject(error); }
+    });
+  }
+  function cloudBackoffFor(response, payload, previous, at) {
+    const detail = `${payload?.error || ""} ${payload?.message || ""}`;
+    const quota = /(?:D1|rows? read|rows? writ)[\s\S]{0,120}(?:daily|per day)|(?:daily|per day)[\s\S]{0,120}(?:D1|rows? read|rows? writ)/i.test(detail) && /(?:limit|quota|exceed)/i.test(detail);
+    if (!quota && response.status !== 429 && response.status < 500) return null;
+    const failures = Math.min(8, Math.max(0, Number(previous.failures) || 0) + 1);
+    const raw = response.headers?.get?.("Retry-After");
+    const retryAt = raw && /^\d+$/.test(raw) ? at + Number(raw)*1000 : Date.parse(raw || "") || 0;
+    const nextDay = (Math.floor(at / 86400000) + 1) * 86400000;
+    return {until:Math.max(Number(previous.until)||0, retryAt, quota ? nextDay + 60000 : at + Math.min(3600000, 60000 * 2 ** failures)), failures, reason:quota?'daily-quota':'service-backoff'};
+  }
+  let volatileCloudBackoff = {};
+  async function getCloudBackoff() {
+    const saved = await readCloudBackoff();
+    return Number(volatileCloudBackoff.until||0)>Number(saved.until||0)?volatileCloudBackoff:saved;
+  }
+  async function rememberCloudBackoff(response,payload) {
+    const before=await getCloudBackoff();
+    const next=cloudBackoffFor(response,payload,before,Date.now());
+    if(!next)return;
+    volatileCloudBackoff=next;
+    if(!await storageSet({[CLOUD_BACKOFF_KEY]:next})) throw Error("Cloud service limited; backoff could not be saved");
+  }
   async function api(path, { method = "GET", token = "", body = null, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+    const backoff=await getCloudBackoff();
+    if(Number(backoff.until||0)>Date.now()){
+      const error=new Error(`Cloud sync temporarily waiting until ${new Date(backoff.until).toISOString()}. Local changes are retained.`);
+      error.code="cloud_backoff";throw error;
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.max(1000, Number(timeoutMs) || REQUEST_TIMEOUT_MS));
     try {
@@ -1110,12 +1147,17 @@
       try { payload = await response.json(); }
       catch { payload = null; }
       if (!response.ok) {
+        await rememberCloudBackoff(response,payload);
         const err = new Error(payload?.message || `Sync API returned HTTP ${response.status}`);
         err.code = payload?.error || `http_${response.status}`;
         err.status = response.status;
         err.payload = payload;
         throw err;
       }
+      if (/^\/v1\/sync(?:\?|$)/.test(path) && (!payload || payload.revision == null || !Number.isSafeInteger(Number(payload.revision)) || Number(payload.revision)<0)) throw Error("Unverified cloud sync revision");
+      // Never clear a newer backoff set by the other WebView. An expired
+      // entry is harmless; reset only this process's failure memory.
+      if(Number(volatileCloudBackoff.until||0)<=Date.now())volatileCloudBackoff={};
       return payload || { ok: true };
     } finally {
       clearTimeout(timer);
@@ -1135,7 +1177,7 @@
       .map(name => String(name || "").trim())
       .filter(Boolean))].sort();
     if (!index.length) return { settings: {}, index: [], localRevision: Number(first[REVISION_KEY] || 0) || 0 };
-    const keys = index.map(name => `${GRANULAR_PREFIX}${name}`);
+    const keys = index.filter(name => !prefs || keyAllowed(prefs, name)).map(name => `${GRANULAR_PREFIX}${name}`);
     const values = await storageGet(keys);
     const settings = {};
     for (const name of index) {
@@ -1326,26 +1368,28 @@
     }
     setPayload[INDEX_KEY] = [...index].sort();
 
-    if (removeKeys.length) await storageRemove(removeKeys);
-    await storageSet(setPayload);
+    if (removeKeys.length && !await storageRemove(removeKeys)) throw Error("Could not apply cloud setting removals");
+    if (!await storageSet(setPayload)) throw Error("Could not apply cloud settings");
     return { changed: changeEntries.length + deletes.length };
   }
 
-  async function observeRemoteRevision({ since = null } = {}) {
+  async function observeRemoteRevision({ since = null, persist = true } = {}) {
     const { state, auth } = await getSyncContext();
     if (!state.accountId || !auth.token) return { ok: false, error: "not_linked" };
     let cursor = since == null ? state.lastRevision : Math.max(0, Number(since || 0));
-    let finalRevision = state.lastRevision;
+    let finalRevision = cursor;
     try {
+      let completed = false;
       for (let page = 0; page < 40; page += 1) {
         const result = await api(`/v1/sync?since=${encodeURIComponent(cursor)}`, { token: auth.token });
         finalRevision = Math.max(finalRevision, Number(result.revision || 0));
-        if (!result.hasMore) break;
+        if (!result.hasMore) { completed = true; break; }
         const nextCursor = Math.max(cursor, Number(result.maxReturnedRevision || cursor));
-        if (nextCursor <= cursor) break;
+        if (nextCursor <= cursor) throw Error("Cloud revision pagination did not advance");
         cursor = nextCursor;
       }
-      await saveStatePatch({ lastRevision: finalRevision, lastSyncAttemptAt: now(), lastError: "", lastErrorAt: 0 });
+      if (!completed) throw Error("Cloud revision pagination exceeded 40 pages");
+      if (persist) await saveStatePatch({ lastRevision: finalRevision, lastSyncAttemptAt: now(), lastError: "", lastErrorAt: 0 });
       return { ok: true, revision: finalRevision };
     } catch (error) {
       return recordFailure(error, "Could not read cloud revision");
@@ -1360,7 +1404,7 @@
     }
 
     let cursor = full ? 0 : (since == null ? state.lastRevision : Math.max(0, Number(since || 0)));
-    let finalRevision = full ? 0 : state.lastRevision;
+    let finalRevision = cursor;
     let changed = 0;
     try {
       let completed = false;
@@ -1380,15 +1424,15 @@
       await mergeRemoteLists(prefs);
       const local = await storageGet([REVISION_KEY]);
       await saveStatePatch({
-        lastRevision: finalRevision,
+        ...(dataOnly ? {lastListRevision:finalRevision} : {lastRevision:finalRevision}),
         lastSyncAt: now(),
         lastSyncAttemptAt: now(),
         lastError: "",
         lastErrorAt: 0,
         lastStatus: changed ? `Downloaded ${changed} setting${changed === 1 ? "" : "s"}` : "Up to date",
-        lastLocalStorageRevision: state.lastLocalStorageRevision || Number(local[REVISION_KEY] || 0) || 0
+        ...(dataOnly ? {} : {lastLocalStorageRevision: state.lastLocalStorageRevision || Number(local[REVISION_KEY] || 0) || 0})
       });
-      if (full || prefs.fullDownloadNeeded) {
+      if (!dataOnly && (full || prefs.fullDownloadNeeded)) {
         const currentPrefs = (await getSyncContext()).prefs;
         await saveDevicePrefs({ ...currentPrefs, fullDownloadNeeded: false });
       }
@@ -1564,20 +1608,29 @@
     if (state.paused && !explicit) return { ok: true, skipped: true, reason: "paused" };
     if (!anyListsActive(prefs)) return { ok: true, lists: 0, skipped: true };
     await initializeSelectedLists(prefs);
-    if (LIST_NAMES.some(scope => listMayDownload(prefs, scope))) {
+    let revision = state.lastRevision;
+    const hasDownloads = LIST_NAMES.some(scope => listMayDownload(prefs, scope));
+    if (!hasDownloads) {
+      const pending = await readListLedger();
+      if (!LIST_NAMES.some(scope => listMayUpload(prefs, scope) && (pending.dirty[scope] || []).length)) {
+        pendingListSources.clear();
+        return {ok:true,lists:0,skipped:true,reason:"no-local-list-changes"};
+      }
+    }
+    if (hasDownloads) {
       // Use a dedicated list cursor. Settings-only uploads may have advanced
       // the settings cursor without actually downloading the saved lists.
       const listState = (await getSyncContext()).state;
       const pulled = await pullRemote({ since: listState.lastListRevision, force: true, dataOnly: true });
       if (!pulled?.ok) return pulled;
-      await saveStatePatch({ lastListRevision: pulled.revision });
+      revision = pulled.revision;
     } else {
-      const observed = await observeRemoteRevision();
+      const observed = await observeRemoteRevision({persist:false});
       if (!observed?.ok) return observed;
+      revision = observed.revision;
     }
     let applied = 0;
     let ledger = await readListLedger();
-    let revision = (await getSyncContext()).state.lastRevision;
     for (const scope of LIST_NAMES) {
       if (!listMayUpload(prefs, scope)) continue;
       const dirty = [...new Set(ledger.dirty[scope] || [])].sort((a,b) => a-b);
@@ -1589,7 +1642,7 @@
         const patch = { [key]: { version: 1, scope, entries } };
         let result = await pushPatch(patch, [], { force: true, baseRevision: revision });
         if (result?.conflict) {
-          const latest = await observeRemoteRevision();
+          const latest = await observeRemoteRevision({persist:false});
           if (!latest?.ok) return latest;
           revision = latest.revision;
           result = await pushPatch(patch, [], { force: true, baseRevision: revision });
@@ -1601,7 +1654,7 @@
         await writeListLedger(ledger); // checkpoint each successful shard
       }
     }
-    await saveStatePatch({ lastRevision: revision, lastStatus: applied ? `Synced ${applied} saved-list part${applied === 1 ? "" : "s"}` : "Saved lists up to date" });
+    await saveStatePatch({ lastStatus: applied ? `Synced ${applied} saved-list part${applied === 1 ? "" : "s"}` : "Saved lists up to date" });
     pendingListSources.clear();
     return { ok: true, lists: applied, revision };
   }
@@ -1919,6 +1972,7 @@
       state,
       prefs,
       pendingCount: pendingLocalPatch.size + pendingLocalDeleted.size,
+      backoff: await getCloudBackoff(),
       supportedLists: LIST_NAMES
     };
   }
@@ -2189,6 +2243,9 @@
         if (["off", "manual"].includes(prefs.mode) && !anyListsActive(prefs)) return;
         const interval = prefs.syncIntervalMinutes * 60_000;
         const nowMs = Date.now();
+        const backoff = await getCloudBackoff();
+        if(Number(backoff.until||0)>nowMs){nextDelay=Number(backoff.until)-nowMs;return;}
+        lastAutoAttempt=Math.max(lastAutoAttempt,Number(state.lastSyncAttemptAt||0));
         const last = Math.max(Number(state.lastSyncAt || 0), lastAutoSuccess);
         const remaining = last > 0 ? interval - Math.max(0, nowMs - last) : 0;
         if (remaining > 0) { nextDelay = remaining; return; }

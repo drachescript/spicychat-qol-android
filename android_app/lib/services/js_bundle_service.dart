@@ -220,7 +220,7 @@ class JsBundleService extends ChangeNotifier {
           blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
         return await rootBundle.loadString('assets/native/chat-export-0310.js');
       }
-      if (const {'0.3.14', '0.3.15'}.contains(_extensionVersion) &&
+      if (const {'0.3.14', '0.3.15', '0.3.16'}.contains(_extensionVersion) &&
           blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
         return await rootBundle.loadString('assets/native/chat-export-0314.js');
       }
@@ -272,7 +272,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata-loader.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2') {
+      if (const {'0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2', '74ffd25f8dec379dca102591ae6c223a36a23367'}.contains(blob)) {
         if (source.split(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''').length == 2) {
           source = source.replaceFirst(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''', r'''row.accountScope&&modelFields.some(k=>!!row[k])&&!window.__spicyChatQolAndroidApp?reply.ledgerSaved===1:reply.retained===1''');
         }
@@ -351,7 +351,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/main.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a'}.contains(blob)) {
+      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  function queueAndroidRestore() {''', r'''  window.__dsAndroidOpenedHistoryChanged=()=>{androidDirtyKeys.add(DS.OPENED_KEY);androidDirtyKeys.add(DS.OPENED_META_KEY);queueAndroidRestore();return true;};
   function queueAndroidRestore() {'''),
@@ -1617,7 +1617,7 @@ $earlyMainSource
     _optionsHtml = html;
 
     _optionsSupportText.clear();
-    for (final name in const ['CHANGELOG.md', 'features.md']) {
+    for (final name in const ['CHANGELOG.md', 'CHANGELOG-LEGACY.md', 'features.md']) {
       final text = await loadOptional(name, 'assets/options/$name');
       if (text != null) {
         _optionsSupportText[name] = text;
