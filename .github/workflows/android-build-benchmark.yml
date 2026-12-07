@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-build-performance-lab
+  group: android-build-performance-lab-${{ github.sha }}
   cancel-in-progress: true
 
 env:
@@ -44,7 +44,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/check_android_source_names.py --root .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          tar -czf synchronized-source.tar.gz android_app/assets android_app/lib
+          tar --exclude=spicychat-qol-extension/.git -czf synchronized-source.tar.gz android_app/assets android_app/lib spicychat-qol-extension
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $hash = (Get-FileHash synchronized-source.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash" | Set-Content snapshot-sha256.txt
@@ -66,7 +66,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025-vs2026, ubuntu-24.04]
+        # Retry Linux only; the original Windows benchmark remains running.
+        os: [ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,6 +89,7 @@ jobs:
           if ((Get-FileHash synchronized-source.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Snapshot digest mismatch' }
           if ((git -C spicychat-qol-extension rev-parse HEAD).Trim() -ne $env:QOL_SHA) { throw 'QoL SHA mismatch' }
           Remove-Item android_app/assets, android_app/lib -Recurse -Force
+          # Restore the upstream checkout bytes too, not OS-dependent Git line endings.
           tar -xzf synchronized-source.tar.gz
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/validate_qol_bundle.py --extension spicychat-qol-extension --android android_app
