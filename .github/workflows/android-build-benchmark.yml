@@ -104,12 +104,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
         with:
           cache-read-only: true
-      - name: Flutter SDK and Pub cache (control)
+      - name: Flutter SDK direct download with Pub cache
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: '3.47.9'
-          cache: true
+          cache: false
           pub-cache: true
       - name: Toolchain and runner diagnostics
         shell: pwsh
