@@ -129,23 +129,10 @@ jobs:
         working-directory: android_app
         shell: pwsh
         run: flutter pub get --enforce-lockfile
-      - name: Dart analysis
-        working-directory: android_app
-        shell: pwsh
-        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
-      - name: Source and JavaScript validation
+      - name: Enable Gradle task output cache for experiment
         shell: pwsh
         run: |
-          python tools/check_android_source_names.py --root .
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python tools/check_android_javascript.py --android android_app
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Full Flutter regression suite
-        working-directory: android_app
-        shell: pwsh
-        run: flutter test --no-pub --concurrency=1
+          Add-Content android_app/android/gradle.properties "`norg.gradle.caching=true`n"
       - name: Benchmark release-mode APK (debug signing only)
         working-directory: android_app
         shell: pwsh
@@ -173,3 +160,90 @@ jobs:
           $hash = (Get-FileHash $apk -Algorithm SHA256).Hash.ToLowerInvariant()
           "Test APK bytes: $((Get-Item $apk).Length); SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
           "Benchmark only. No production signing, APK upload, release, tag or website notification." >> $env:GITHUB_STEP_SUMMARY
+
+  validation:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ env.QOL_SHA }}
+          path: spicychat-qol-extension
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-source
+      - name: Restore and verify exact shared snapshot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = (Get-Content snapshot-sha256.txt -Raw).Trim()
+          if ((Get-FileHash synchronized-source.tar.gz -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Snapshot digest mismatch' }
+          if ((git -C spicychat-qol-extension rev-parse HEAD).Trim() -ne $env:QOL_SHA) { throw 'QoL SHA mismatch' }
+          Remove-Item android_app/assets, android_app/lib -Recurse -Force
+          # Restore the upstream checkout bytes too, not OS-dependent Git line endings.
+          tar -xzf synchronized-source.tar.gz
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/validate_qol_bundle.py --extension spicychat-qol-extension --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not $IsWindows) { chmod +x android_app/android/gradlew }
+          if (Test-Path android_app/android/key.properties) { throw 'Production signing forbidden' }
+          if (Test-Path android_app/android/upload-keystore.jks) { throw 'Production signing forbidden' }
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Flutter SDK and Pub cache
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+      - name: Toolchain and runner diagnostics
+        shell: pwsh
+        run: |
+          python tools/check_android_toolchain.py --check-flutter
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Runner: $env:RUNNER_OS; CPU threads: $([Environment]::ProcessorCount)" >> $env:GITHUB_STEP_SUMMARY
+          flutter --version
+          java -version
+          Get-PSDrive -PSProvider FileSystem | Format-Table
+          if ($env:ANDROID_HOME) {
+            foreach ($dir in @('ndk','cmake','build-tools','platforms')) {
+              Get-ChildItem (Join-Path $env:ANDROID_HOME $dir) -ErrorAction SilentlyContinue | Select-Object Name
+            }
+          }
+      - name: Locked Flutter dependencies
+        working-directory: android_app
+        shell: pwsh
+        run: flutter pub get --enforce-lockfile
+      - name: Dart analysis
+        working-directory: android_app
+        shell: pwsh
+        run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+      - name: Source and JavaScript validation
+        shell: pwsh
+        run: |
+          python tools/check_android_source_names.py --root .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full Flutter regression suite
+        working-directory: android_app
+        shell: pwsh
+        run: flutter test --no-pub --concurrency=1
+
+  verified:
+    needs: [validation, benchmark]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Confirm both independent checks succeeded
+        run: echo "All regression checks and APK verification succeeded. Benchmark only; no release." >> "$GITHUB_STEP_SUMMARY"
