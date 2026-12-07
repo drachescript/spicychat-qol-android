@@ -65,8 +65,10 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         os: [ubuntu-24.04]
+        profile: [control, gradle-parallel, kotlin-daemon, task-cache]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,13 +105,13 @@ jobs:
       - name: Gradle managed cache
         uses: gradle/actions/setup-gradle@v6
         with:
-          cache-read-only: true
-      - name: Flutter SDK direct download with Pub cache
+          cache-read-only: ${{ matrix.profile != 'task-cache' }}
+      - name: Flutter SDK and Pub cache
         uses: subosito/flutter-action@v2
         with:
           channel: stable
           flutter-version: '3.47.9'
-          cache: false
+          cache: true
           pub-cache: true
       - name: Toolchain and runner diagnostics
         shell: pwsh
@@ -146,13 +148,44 @@ jobs:
         working-directory: android_app
         shell: pwsh
         run: flutter test --no-pub --concurrency=1
+      - name: Apply isolated compiler profile
+        shell: bash
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          props=android_app/android/gradle.properties
+          case "$PROFILE" in
+            control) ;;
+            gradle-parallel)
+              printf '\norg.gradle.parallel=true\n' >> "$props"
+              ;;
+            kotlin-daemon)
+              sed -i 's/^kotlin.incremental=false$/kotlin.incremental=true/; s/^kotlin.compiler.execution.strategy=in-process$/kotlin.compiler.execution.strategy=daemon/' "$props"
+              grep -qx 'kotlin.incremental=true' "$props"
+              grep -qx 'kotlin.compiler.execution.strategy=daemon' "$props"
+              printf '\nkotlin.daemon.jvmargs=-Xmx2g\n' >> "$props"
+              ;;
+            task-cache)
+              printf '\norg.gradle.caching=true\n' >> "$props"
+              ;;
+            *) exit 1 ;;
+          esac
+          printf 'Compiler profile: %s\n' "$PROFILE" >> "$GITHUB_STEP_SUMMARY"
+          nproc
+          free -m
+          df -h .
+          cat "$props"
       - name: Benchmark release-mode APK (debug signing only)
         working-directory: android_app
         shell: pwsh
         run: |
           $timer = [Diagnostics.Stopwatch]::StartNew()
-          flutter build apk --release --no-pub
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          flutter build apk --release --no-pub --verbose > build-timing.log 2>&1
+          $buildExit = $LASTEXITCODE
+          Get-Content build-timing.log -Tail 35
+          if ($buildExit -ne 0) { exit $buildExit }
+          Select-String -Path build-timing.log -Pattern 'FROM-CACHE|UP-TO-DATE|assembleRelease|Kotlin daemon|incremental compilation|Gradle build daemon' | Select-Object -Last 60 | ForEach-Object { $_.Line }
           $timer.Stop()
           "Release-mode build: $([math]::Round($timer.Elapsed.TotalSeconds, 1)) seconds" >> $env:GITHUB_STEP_SUMMARY
       - name: Verify test APK without publishing
