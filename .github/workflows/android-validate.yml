@@ -73,12 +73,16 @@ jobs:
         shell: pwsh
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
+      - name: Check functional Android source filenames
+        shell: pwsh
+        run: python tools/check_android_source_names.py --root .
+
       - name: Validate Android bridge JavaScript
         shell: pwsh
         run: |
           python tools/check_android_javascript.py --android android_app
           if ($LASTEXITCODE -ne 0) { throw "Android JavaScript syntax check failed" }
-          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export-0317.js android_app/assets/native/qol-private-engine-033.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
           if ($LASTEXITCODE -ne 0) { throw "Android native fixtures failed" }
 
       - name: Flutter regression tests

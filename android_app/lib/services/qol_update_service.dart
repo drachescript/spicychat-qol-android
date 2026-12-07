@@ -703,7 +703,7 @@ class QolUpdateService extends ChangeNotifier {
 
       if (remoteSha == _activeSha && hasDownloadedBundle &&
           _activeHasHashes &&
-          (!const {'0.3.16', '0.3.17'}.contains(_activeVersion) || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
+          (!const {'0.3.16', '0.3.17', '0.3.18'}.contains(_activeVersion) || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
         await _recordSuccessfulCheck();
         _status = QolUpdateStatus.upToDate;
         return;
@@ -812,7 +812,7 @@ class QolUpdateService extends ChangeNotifier {
           optionsPage,
           ..._optionDependenciesFromHtml(optionsHtml),
           ..._androidOptionsSupportFiles,
-          if (const {'0.3.16', '0.3.17'}.contains(manifest['version'])) 'CHANGELOG-LEGACY.md',
+          if (const {'0.3.16', '0.3.17', '0.3.18'}.contains(manifest['version'])) 'CHANGELOG-LEGACY.md',
         ]);
         final required = _orderedUnique([
           ...js,

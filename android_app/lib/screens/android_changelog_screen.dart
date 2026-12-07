@@ -5,7 +5,6 @@ class AndroidReleaseNote {
   final String title;
   final Map<String, List<String>> groups;
   AndroidReleaseNote(this.title, this.groups);
-  bool get unreleased => title.toLowerCase().contains('unreleased');
   bool matches(String query) => ('$title ${groups.entries.map((e) => '${e.key} ${e.value.join(' ')}').join(' ')}').toLowerCase().contains(query);
   static List<AndroidReleaseNote> parse(String markdown) {
     final result = <AndroidReleaseNote>[];
@@ -55,7 +54,7 @@ class _AndroidChangelogScreenState extends State<AndroidChangelogScreen> {
       setState(() {
         _notes = rows; _error = null;
         if (_opened.isEmpty && _closed.isEmpty) {
-          final latest = rows.firstWhere((row) => !row.unreleased, orElse: () => rows.first);
+          final latest = rows.first;
           _opened.add(latest.title);
           _opened.addAll(latest.groups.keys.map((key) => '${latest.title}/$key'));
         }
@@ -85,7 +84,7 @@ class _AndroidChangelogScreenState extends State<AndroidChangelogScreen> {
       if (entry.key.isNotEmpty) ListTile(dense: true, title: Text(entry.key),
         trailing: Icon(expand ? Icons.expand_less : Icons.expand_more), onTap: () => _toggle(key)),
       if (expand) for (final line in entry.value) Padding(
-        padding: const EdgeInsets.fromLTRB(14, 3, 14, 8), child: Text(entry.key.isEmpty && (line.startsWith('APK:') || line.startsWith('Published:') || line.startsWith('Target build')) ? line : '• $line')),
+        padding: const EdgeInsets.fromLTRB(14, 3, 14, 8), child: Text(entry.key.isEmpty && (line.startsWith('APK:') || line.startsWith('Published:')) ? line : '• $line')),
     ]);
   }
   @override
@@ -107,7 +106,7 @@ class _AndroidChangelogScreenState extends State<AndroidChangelogScreen> {
         itemCount:rows.length, itemBuilder:(context,index) {
           final note=rows[index]; final expand=_expanded(note.title);
           return Card(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            ListTile(title:Text(note.title),subtitle:note.unreleased?const Text('Development notes — publication not implied'):null,
+            ListTile(title:Text(note.title),
               trailing:Icon(expand?Icons.expand_less:Icons.expand_more),onTap:()=>_toggle(note.title)),
             if(expand) for(final entry in note.groups.entries) _group(note,entry),
           ]));

@@ -66,7 +66,7 @@ internal class QolPrivateStorage(private val context: Context) {
     @Suppress("SetJavaScriptEnabled", "DEPRECATION")
     private fun start() {
         try {
-            val engine = context.assets.open("flutter_assets/assets/native/qol-private-engine-033.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val engine = context.assets.open("flutter_assets/assets/native/qol-private-engine.js").bufferedReader(Charsets.UTF_8).use { it.readText() }
             val view = WebView(context)
             web = view; nonce = UUID.randomUUID().toString(); ready = false; installed = false
             val key = nonce

@@ -136,18 +136,31 @@ class AndroidLocalFeatureStorage {
       final compareNext = {...next}..remove('updatedAt');
       if (!same(compareOld,compareNext)) { records[mid] = next; accepted++; }
     }
-    // Preserve model evidence ahead of ordinary history. Do not guess unknown models.
-    final entries = records.entries.toList();
-    if (entries.any((e) => e.value is! Map)) throw const FormatException('Invalid metadata cache');
-    num updated(MapEntry<String,dynamic> e) => time((e.value as Map)['updatedAt']) ?? 0;
-    entries.sort((a,b) => updated(b).compareTo(updated(a)));
-    final usefulRows = entries.where((e) => useful(e.value as Map)).toList();
-    usefulRows.sort((a,b) {
-      final order = (modelBearing(b.value as Map)?1:0).compareTo(modelBearing(a.value as Map)?1:0);
-      return order != 0 ? order : updated(b).compareTo(updated(a));
-    });
-    final ordinary = entries.where((e) => !useful(e.value as Map));
-    final retained = Map<String,dynamic>.fromEntries([...usefulRows.take(12000),...ordinary.take(3000)]);
+    // Count retention classes once. Only sort when a cap is exceeded.
+    // Preserve model-bearing evidence ahead of ordinary history.
+    var usefulCount = 0, ordinaryCount = 0, modelBearingCount = 0;
+    for (final value in records.values) {
+      if (value is! Map) throw const FormatException('Invalid metadata cache');
+      if (useful(value)) {
+        usefulCount++;
+        if (modelBearing(value)) modelBearingCount++;
+      } else {
+        ordinaryCount++;
+      }
+    }
+    var retained = records;
+    if (usefulCount > 12000 || ordinaryCount > 3000) {
+      final entries = records.entries.toList();
+      num updated(MapEntry<String,dynamic> e) => time((e.value as Map)['updatedAt']) ?? 0;
+      entries.sort((a,b) => updated(b).compareTo(updated(a)));
+      final usefulRows = entries.where((e) => useful(e.value as Map)).toList();
+      usefulRows.sort((a,b) {
+        final order = (modelBearing(b.value as Map)?1:0).compareTo(modelBearing(a.value as Map)?1:0);
+        return order != 0 ? order : updated(b).compareTo(updated(a));
+      });
+      final ordinary = entries.where((e) => !useful(e.value as Map));
+      retained = Map<String,dynamic>.fromEntries([...usefulRows.take(12000),...ordinary.take(3000)]);
+    }
     final confirmed = <String>{};
     for (final value in rows) {
       if (value is! Map || !id(value['id']) || !id(value['conversationId'])) continue;
@@ -167,8 +180,8 @@ class AndroidLocalFeatureStorage {
     }
     final reply = <String,dynamic>{'ok':true,'accepted':accepted,'retained':confirmed.length,
       'ledgerSaved':0,
-      'modelBearing':usefulRows.where((e) => modelBearing(e.value as Map)).length,'evicted':records.length-retained.length};
-    if (accepted > 0) reply['encoded'] = jsonEncode(retained);
+      'modelBearing':modelBearingCount,'evicted':records.length-retained.length};
+    if (accepted > 0 || records.length != retained.length) reply['encoded'] = jsonEncode(retained);
     return reply;
   }
 

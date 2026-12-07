@@ -2,11 +2,20 @@
 
 Android APK release history. QoL extension updates have their own changelog and can be installed independently. Dates below are verified GitHub publication dates in UTC. Build numbers are included where confirmed; older release notes sometimes describe a series of changes together, which is explicitly indicated rather than attributed to an unsupported individual version.
 
-<!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Keep development entries marked Unreleased until a public APK release is verified. Use actual release dates and confirmed build codes, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
+<!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use actual release dates and confirmed build codes, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
-## Unreleased — v0.1.71+149
+## v0.1.72+150
 
-Target build; not a public release.
+### Compatibility
+- Added Android compatibility for QoL 0.3.18 while preserving reviewed Chat Export, saved-list synchronization, protected conversations and retained WebView behavior.
+- Kept on-demand Settings loading available with the updated QoL navigation, including the new release-note shortcuts to Settings controls.
+
+### Performance & Data Safety
+- Reduced unnecessary sorting of the local message metadata cache. Required removals of excess cached records are saved even when an update adds no new records. Existing model evidence remains prioritized; historical models are not guessed.
+
+## v0.1.71+149
+
+Published: 2026-12-07 (UTC).
 
 ### Performance
 - Restored on-demand loading for Android QoL Settings panels and deferred tools. Visiting one section no longer initializes every deferred panel. Saved settings for unopened panels are retained.
