@@ -278,7 +278,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
             _lastNativeStorageSample = now;
             unawaited(AppLogService.instance.log('NativeStorage', 'Options read total=${total}ms '
                 'decodeKeys=${readStart}ms projection=${total - readStart}ms '
-                'snapshotMs=${result.snapshotMs} queueMs=${result.queueMs} '
+                'mutationWaitMs=${result.mutationWaitMs} snapshotMs=${result.snapshotMs} queueMs=${result.queueMs} '
                 'workerElapsedMs=${result.workerMs} dispatchWaitMs=${result.dispatchMs} sharedProjection=${result.sharedProjection} '
                 '${sample.fields} keys=${result.keyCount} chars=${response.length}'));
           }
@@ -326,6 +326,54 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
+    // A single native storage mutation returns the committed old/new delta.
+    // Keep the legacy optionsStorageSet handler for older callers.
+    controller.addJavaScriptHandler(
+      handlerName: 'optionsStorageSetWithChanges',
+      callback: (args) async {
+        try {
+          if (!mounted || args.length != 1) return {'ok': false, 'error': 'invalid-write'};
+          final decoded = jsonDecode(args.first.toString());
+          if (decoded is! Map) return {'ok': false, 'error': 'invalid-write'};
+          final changes = await widget.storageChanges.track(() => settingsService.storageSetWithChanges(
+            Map<String, dynamic>.from(decoded),
+          ));
+          return {'ok': true, 'changes': changes};
+        } catch (_) {
+          return {'ok': false, 'error': 'storage-write-unconfirmed'};
+        }
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'optionsCompareCloudStorage',
+      callback: (args) async {
+        try {
+          if (!mounted || args.length != 2) return {'ok': false};
+          final expected = jsonDecode(args[0].toString()) as Map<String, dynamic>;
+          final payload = jsonDecode(args[1].toString()) as Map<String, dynamic>;
+          final changes = await widget.storageChanges.track(() => settingsService.androidCompareCloudStorage(
+            expected, payload, isCurrent: () => mounted,
+          ));
+          return {'ok': true, 'changes': changes};
+        } catch (_) { return {'ok': false, 'error': 'cloud-list-write-unconfirmed'}; }
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'optionsStorageRemoveWithChanges',
+      callback: (args) async {
+        try {
+          if (!mounted || args.length != 1) return {'ok': false, 'error': 'invalid-removal'};
+          final decoded = jsonDecode(args.first.toString());
+          if (decoded is! List || decoded.any((key) => key is! String)) {
+            return {'ok': false, 'error': 'invalid-removal'};
+          }
+          final changes = await widget.storageChanges.track(() => settingsService.storageRemoveWithChanges(decoded));
+          return {'ok': true, 'changes': changes};
+        } catch (_) {
+          return {'ok': false, 'error': 'storage-removal-unconfirmed'};
+        }
+      },
+    );
     controller.addJavaScriptHandler(
       handlerName: 'optionsStorageRemove',
       callback: (args) async {
@@ -435,7 +483,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           if (decoded is Map) {
             final type = (decoded['type'] ?? '').toString();
             if (AndroidReportLinks.types.contains(type)) {
-              if (!const {'0.3.15', '0.3.16'}.contains(widget.extensionVersion) ||
+              if (!const {'0.3.15', '0.3.16', '0.3.17'}.contains(widget.extensionVersion) ||
                   !AndroidReportLinks.permitsOptions(type)) {
                 return {'ok':false};
               }

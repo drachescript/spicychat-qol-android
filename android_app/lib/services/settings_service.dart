@@ -481,16 +481,18 @@ class SettingsService extends ChangeNotifier {
 
   Object? _authoritativeRaw(String key) {
     final prefs = _prefs;
-    final file = _largeFileForKey(key);
-    if (prefs == null || file == null) {
+    if (prefs == null || _largeStorageDir == null) {
       throw StateError('Native storage backing store unavailable');
     }
     if (_uncertainRemovals.contains(key)) throw StateError('Storage removal unconfirmed');
     if (_largeStringValues.containsKey(key)) return _largeStringValues[key];
+    if (_integrityListKeys.contains(key) && _memoryFallback.containsKey(key)) {
+      throw StateError('Critical list storage not durable');
+    }
     // A failed initial file load cannot be mistaken for a confirmed deletion.
     // On the normal path there is no disk stat per absent settings key.
     final raw = prefs.get(key) ?? _memoryFallback[key];
-    if (_largeStorageReadIncomplete && (raw == null || file.existsSync())) {
+    if (_largeStorageReadIncomplete && (raw == null || _largeFileForKey(key)!.existsSync())) {
       throw StateError('Saved storage value unreadable or inventory incomplete');
     }
     return raw;
@@ -588,6 +590,116 @@ class SettingsService extends ChangeNotifier {
     _memoryFallback.remove(key);
   }
 
+  static const _integrityListKeys = <String>{
+    'blockedBots', 'laterBots', 'favoriteBots', 'notInterestedBots', 'openedChats',
+    'dsSettingV1:blockedBotIds', 'dsSettingV1:blockedBotNames',
+    'qolSyncListLedgerV1',
+  };
+
+  Set<String> _integrityMembers(Object? raw) {
+    final value = _decodeStoredValue(raw);
+    if (value is List) return value.whereType<String>().toSet();
+    if (value is Map && value['ids'] is List) {
+      return <String>{...((value['ids'] as List).whereType<String>()),
+        if (value['names'] is List) ...(value['names'] as List).whereType<String>().map((name) => 'name:$name')};
+    }
+    return <String>{};
+  }
+
+  void _validateIntegrityValue(String key, Object? raw) {
+    if (!_integrityListKeys.contains(key)) return;
+    final value = _decodeStoredValue(raw);
+    bool validMembers(Object? members) => members is List &&
+        members.every((member) => member is String && member.trim().isNotEmpty);
+    if (key == 'openedChats' || key.startsWith('dsSettingV1:')) {
+      if (!validMembers(value)) {
+        throw StateError('Invalid critical list replacement');
+      }
+    } else if (key == 'qolSyncListLedgerV1') {
+      if (value is! Map || value['version'] != 1 ||
+          const ['local', 'cloud', 'lastIds', 'dirty'].any((name) => value[name] is! Map)) {
+        throw StateError('Invalid Cloud Sync ledger replacement');
+      }
+    } else if (value is! Map || !validMembers(value['ids']) ||
+        (key == 'blockedBots' && value.containsKey('names') && !validMembers(value['names']))) {
+      throw StateError('Invalid critical list replacement');
+    }
+  }
+
+  void _requireSafeListShrink(String key, Object? previous, Object? next) {
+    if (!_integrityListKeys.contains(key) || key == 'qolSyncListLedgerV1') return;
+    final before = _integrityMembers(previous);
+    final removed = before.difference(_integrityMembers(next)).length;
+    // An ordinary replacement carries no explicit bulk-deletion intent.
+    // Keep large losses quarantined; explicit storage.remove remains valid.
+    if (removed >= 25 && (removed >= 100 || removed * 5 >= before.length)) {
+      throw StateError('Large saved-list shrink quarantined; explicit reconciliation required');
+    }
+  }
+
+  Future<void> _preserveListBeforeShrink(String key, Object? previous, Object? next) async {
+    if (!_integrityListKeys.contains(key) || key == 'qolSyncListLedgerV1' || previous == null) return;
+    final members = _integrityMembers(previous);
+    if (members.isEmpty || _integrityMembers(next).containsAll(members)) return;
+    final directory = Directory('${_largeStorageDir!.parent.path}/qol_android_list_recovery_v1');
+    final path = '${directory.path}/${_largeFilenameForKey(key)}';
+    if (await File(path).exists()) return;
+    await directory.create(recursive: true);
+    await _projectInOrder(() => compute(writeNativeLargeEnvelope, <String, String>{
+      'path': path, 'key': key, 'value': previous is String ? previous : jsonEncode(previous),
+    }));
+  }
+
+  // Cloud list reconciliation is a compare-and-set on the serialized native
+  // lane. An old WebView cannot replace a more recent local list or journal.
+  Future<Map<String, dynamic>> androidCompareCloudStorage(Map<String, dynamic> expected,
+      Map<String, dynamic> payload, {required bool Function() isCurrent}) => _mutateInOrder(() async {
+    const permitted = <String>{..._integrityListKeys, 'dsSettingsIndexV1'};
+    if (!isCurrent() || payload.isEmpty || expected.isEmpty ||
+        expected.keys.any((key) => !permitted.contains(key)) ||
+        payload.keys.any((key) => !permitted.contains(key) || !expected.containsKey(key))) {
+      throw StateError('Invalid or stale cloud list mutation');
+    }
+    final before = <String, dynamic>{};
+    for (final entry in expected.entries) {
+      final raw = await _checkedNativeLargeRaw(entry.key);
+      if (_memoryFallback.containsKey(entry.key)) throw StateError('Cloud storage not durable');
+      final value = _decodeStoredValue(raw);
+      if (jsonEncode(value) != jsonEncode(entry.value)) throw StateError('Cloud list changed; retry from authoritative storage');
+      before[entry.key] = value;
+    }
+    if (!isCurrent()) throw StateError('Cloud document stale');
+    final changes = <String, dynamic>{};
+    try {
+      // Save every affected pre-shrink value before any replacement. The
+      // primary list is written last, and no recovery copy is overwritten.
+      for (final key in payload.keys) {
+        _validateIntegrityValue(key, payload[key]);
+        final previous = _authoritativeRaw(key);
+        await _preserveListBeforeShrink(key, previous, payload[key]);
+        _requireSafeListShrink(key, previous, payload[key]);
+      }
+      if (!isCurrent()) throw StateError('Cloud document stale');
+      final keys = payload.keys.toList()..sort((a,b) =>
+          (_integrityListKeys.contains(a) && !a.startsWith('dsSettingV1:') ? 1 : 0)
+          .compareTo(_integrityListKeys.contains(b) && !b.startsWith('dsSettingV1:') ? 1 : 0));
+      for (final key in keys) {
+        if (!isCurrent()) throw StateError('Cloud document stale');
+        final value = payload[key];
+        if (jsonEncode(before[key]) == jsonEncode(value)) continue;
+        if (!await _storeLargeString(key, jsonEncode(value))) throw StateError('Cloud list write not durable');
+        _qolCountCache.remove(key);
+        _nativeByteCounts.remove(key);
+        changes[key] = <String, dynamic>{'oldValue': before[key], 'newValue': value};
+      }
+      return changes;
+    } finally {
+      // Notify even if a later file failed. All old values were preserved
+      // before the first write. This is not a multi-file transaction.
+      notifyListeners();
+    }
+  });
+
   Future<void> _setRaw(String key, Object? value) async {
     _markAndroidChanged(key);
     _qolCountCache.remove(key);
@@ -597,6 +709,16 @@ class SettingsService extends ChangeNotifier {
       return;
     }
 
+    if (_integrityListKeys.contains(key)) {
+      _validateIntegrityValue(key, value);
+      final previous = await _checkedNativeLargeRaw(key);
+      await _preserveListBeforeShrink(key, previous, value);
+      _requireSafeListShrink(key, previous, value);
+      if (!await _storeLargeString(key, value is String ? value : jsonEncode(value))) {
+        throw StateError('Critical list write not durable');
+      }
+      return;
+    }
     if (_shouldUseLargeStorage(value)) {
       if (await _storeLargeString(key, value as String)) return;
       // Native file storage failed; keep the newest value in SharedPreferences
@@ -621,6 +743,9 @@ class SettingsService extends ChangeNotifier {
     final file = _largeFileForKey(key);
     if (prefs == null || file == null) {
       throw StateError('Native storage backing store unavailable');
+    }
+    if (_integrityListKeys.contains(key) && !_uncertainRemovals.contains(key)) {
+      await _preserveListBeforeShrink(key, await _checkedNativeLargeRaw(key), null);
     }
     // Preferences first: a failed preference removal leaves the file/cache
     // untouched. Never announce an absent key while its durable file remains.
@@ -671,7 +796,7 @@ class SettingsService extends ChangeNotifier {
     final keyList = requested ?? (_allKeys().toList()..sort());
 
     for (final key in keyList) {
-      final raw = _rawGet(key);
+      final raw = _integrityListKeys.contains(key) ? _authoritativeRaw(key) : _rawGet(key);
       if (raw != null) {
         result[key] = _decodeStoredValue(raw);
       } else if (keys is Map && keys.containsKey(key)) {
@@ -698,7 +823,7 @@ class SettingsService extends ChangeNotifier {
     return result.future;
   }
 
-  Future<({String response, int keyCount, int snapshotMs, int queueMs,
+  Future<({String response, int keyCount, int mutationWaitMs, int snapshotMs, int queueMs,
       int workerMs, int dispatchMs, bool sharedProjection})>
       storageGetJson(dynamic keys, {bool Function()? isCurrent}) async {
     final clock = Stopwatch()..start();
@@ -706,6 +831,7 @@ class SettingsService extends ChangeNotifier {
     final revision = await _stableReadRevision();
     bool current() => _readRevision.matches(revision) && (isCurrent?.call() ?? true);
     if (!current()) throw const AndroidReadCanceled('document-stale');
+    final mutationWaitMs = clock.elapsedMilliseconds;
     final requested = _requestedKeys(keys);
     if ((keys != null && keys is! String && keys is! List && keys is! Map) ||
         (keys is List && keys.any((key) => key is! String)) ||
@@ -726,11 +852,12 @@ class SettingsService extends ChangeNotifier {
       }
     }
     final input = <String, dynamic>{'raw': raw, 'defaults': defaults};
-    final snapshotMs = clock.elapsedMilliseconds;
+    final snapshotEndMs = clock.elapsedMilliseconds;
+    final snapshotMs = snapshotEndMs - mutationWaitMs;
     if (chars < 128 * 1024 && defaults.isEmpty) {
       final result = projectNativeStorageTimed(input);
       if (!current()) throw const AndroidReadCanceled('storage-changed');
-      return (response: result.response, keyCount: raw.length, snapshotMs: snapshotMs,
+      return (response: result.response, keyCount: raw.length, mutationWaitMs: mutationWaitMs, snapshotMs: snapshotMs,
           queueMs: 0, workerMs: result.workerMs, dispatchMs: 0, sharedProjection: false);
     }
     // Default-value objects may differ even with the same keys. Do not share
@@ -739,7 +866,7 @@ class SettingsService extends ChangeNotifier {
     final flight = await _readFlights.run(key: flightKey, current: current,
         maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
       if (!wanted()) throw const AndroidReadCanceled('storage-changed');
-      final queueMs = clock.elapsedMilliseconds - snapshotMs;
+      final queueMs = clock.elapsedMilliseconds - snapshotEndMs;
       final workerStart = clock.elapsedMilliseconds;
       final result = await compute(projectNativeStorageTimed, input);
       final dispatchMs = (clock.elapsedMilliseconds - workerStart - result.workerMs)
@@ -753,9 +880,9 @@ class SettingsService extends ChangeNotifier {
     // A joiner has no independent worker/queue measurement. Its time is
     // recorded by the caller's total and labeled as shared.
     return (response: flight.value.response, keyCount: raw.length + defaults.length,
-        snapshotMs: snapshotMs, queueMs: flight.shared ? 0 : flight.value.queueMs,
+        mutationWaitMs: mutationWaitMs, snapshotMs: snapshotMs, queueMs: flight.shared ? 0 : flight.value.queueMs,
         workerMs: flight.shared ? 0 : flight.value.workerMs,
-        dispatchMs: flight.shared ? clock.elapsedMilliseconds - snapshotMs : flight.value.dispatchMs,
+        dispatchMs: flight.shared ? clock.elapsedMilliseconds - snapshotEndMs : flight.value.dispatchMs,
         sharedProjection: flight.shared);
   }
 
@@ -878,8 +1005,24 @@ class SettingsService extends ChangeNotifier {
     _androidChangedKeys.clear();
     return keys;
   }
+  final _androidKeyRevisions = <String, int>{};
+  int _androidRevisionFloor = 0;
   void _markAndroidChanged(String key) {
     _androidChangedKeys.add(key);
+    if (_androidKeyRevisions.length >= 4096 && !_androidKeyRevisions.containsKey(key)) {
+      _androidKeyRevisions.clear();
+      _androidRevisionFloor = _readRevision.current;
+    }
+    _androidKeyRevisions[key] = _readRevision.current;
+  }
+
+  Future<Map<String, dynamic>> androidStorageChangesSince(int? since) async {
+    final revision = await _stableReadRevision();
+    if (!_readRevision.matches(revision)) throw const AndroidReadCanceled('storage-changed');
+    final previous = since ?? -1;
+    final complete = since != null && previous >= _androidRevisionFloor && previous <= revision;
+    return <String, dynamic>{'ok': true, 'revision': revision, 'complete': complete,
+      'keys': complete ? _androidKeyRevisions.entries.where((entry) => entry.value > previous).map((entry) => entry.key).toList() : <String>[]};
   }
 
   // A foreground handover waits for admitted shared mutations, not projections
@@ -1167,6 +1310,31 @@ class SettingsService extends ChangeNotifier {
     });
     return result.future;
   }
+
+  Future<Map<String, dynamic>> storageRemoveWithChanges(dynamic keys) => _mutateInOrder(() async {
+    final keyList = _requestedKeys(keys) ?? const <String>[];
+    final changes = <String, dynamic>{};
+    // Preflight every requested key before any deletion; an unreadable value
+    // is never treated as a missing key.
+    for (final key in keyList.toSet()) {
+      final raw = _authoritativeRaw(key);
+      if (raw != null) {
+        changes[key] = <String, dynamic>{'oldValue': _decodeStoredValue(raw)};
+      }
+    }
+    try {
+      for (final key in keyList.toSet()) {
+        await _removeRaw(key);
+      }
+    } finally {
+      if (keyList.contains(_settingsKey)) {
+        _loadSettings();
+      } else if (keyList.isNotEmpty) {
+        notifyListeners();
+      }
+    }
+    return changes;
+  });
 
   Future<void> storageRemove(dynamic keys) => _mutateInOrder(() async {
     final keyList = _requestedKeys(keys) ?? const <String>[];

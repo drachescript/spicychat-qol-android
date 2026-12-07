@@ -121,7 +121,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
-        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16'}.contains(_documentQolVersion)) {
+        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17'}.contains(_documentQolVersion)) {
       return;
     }
     final keys = slot.dirtyStorageKeys.toList();
@@ -153,7 +153,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final host = widget._host, controller = _webController;
     final id = _liveDocumentId, nav = _navigationSequence, spa = _spaRouteSequence, epoch = _liveLifecycleEpoch;
     bool current() => mounted && _slotAlive && _foregroundBridge && _lastInjectionVerified &&
-        !_rendererExitBlocksCurrentWebView && const {'0.3.13', '0.3.14', '0.3.15', '0.3.16'}.contains(_documentQolVersion) &&
+        !_rendererExitBlocksCurrentWebView && const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17'}.contains(_documentQolVersion) &&
         controller == _webController && id == _liveDocumentId && nav == _navigationSequence &&
         spa == _spaRouteSequence && epoch == _liveLifecycleEpoch;
     if (host == null || controller == null || id == null || !current()) return;
@@ -270,7 +270,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final revision = host._storageRevision;
         // QoL 0.3.11 applies confirmed deletions, including both Persona
         // sources. Keep the native deletion fallback until device validation.
-        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16'}.contains(_documentQolVersion) ||
+        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17'}.contains(_documentQolVersion) ||
             slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
           await _pushSettingsToWebView();
         } else {
@@ -3935,7 +3935,7 @@ $source
               cooldown: const Duration(seconds: 15)))) {
             unawaited(_appLog.log('NativeStorage', 'main read total=${total}ms '
                 'trust=${trustedMs}ms decodeKeys=${readStart - trustedMs}ms '
-                'projection=${total - readStart}ms snapshotMs=${result.snapshotMs} '
+                'projection=${total - readStart}ms mutationWaitMs=${result.mutationWaitMs} snapshotMs=${result.snapshotMs} '
                 'queueMs=${result.queueMs} workerElapsedMs=${result.workerMs} '
                 'dispatchWaitMs=${result.dispatchMs} sharedProjection=${result.sharedProjection} ${sample.fields} '
                 'keys=${result.keyCount} chars=${response.length}'));
@@ -4000,6 +4000,40 @@ $source
           debugPrint('[Bridge] storageSetWithChanges error: $e');
           return jsonEncode({'ok': false});
         }
+      },
+    );
+
+    controller.addJavaScriptHandler(
+      handlerName: 'androidStorageChangesSince',
+      callback: (args) async {
+        final id = _liveDocumentId;
+        final epoch = _liveLifecycleEpoch;
+        bool current() => mounted && _slotAlive && _foregroundBridge &&
+            controller == _webController && id == _liveDocumentId && epoch == _liveLifecycleEpoch;
+        try {
+          if (!await _isCurrentUrlTrusted(controller) || !current()) return {'ok': false};
+          final since = args.isNotEmpty && args.first is num ? (args.first as num).toInt() : null;
+          final result = await settingsService.androidStorageChangesSince(since);
+          return current() ? result : {'ok': false};
+        } catch (_) { return {'ok': false}; }
+      },
+    );
+    controller.addJavaScriptHandler(
+      handlerName: 'androidCompareCloudStorage',
+      callback: (args) async {
+        final id = _liveDocumentId;
+        final epoch = _liveLifecycleEpoch;
+        final nav = _navigationSequence;
+        final spa = _spaRouteSequence;
+        bool current() => mounted && _slotAlive && _foregroundBridge && !_optionsPageOpen &&
+            controller == _webController && id == _liveDocumentId && epoch == _liveLifecycleEpoch && nav == _navigationSequence && spa == _spaRouteSequence;
+        try {
+          if (!await _isCurrentUrlTrusted(controller) || !current() || args.length != 2) return {'ok': false};
+          final expected = jsonDecode(args[0].toString()) as Map<String, dynamic>;
+          final payload = jsonDecode(args[1].toString()) as Map<String, dynamic>;
+          final changes = await settingsService.androidCompareCloudStorage(expected, payload, isCurrent: current);
+          return {'ok': true, 'changes': changes};
+        } catch (_) { return {'ok': false, 'error': 'cloud-list-write-unconfirmed'}; }
       },
     );
 
@@ -4071,7 +4105,7 @@ $source
             bool current() => mounted && _slotAlive && _foregroundBridge && !_optionsPageOpen &&
                 key == _webViewKey && nav == _navigationSequence && spa == _spaRouteSequence &&
                 controller == _webController && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.15', '0.3.16'}.contains(_documentQolVersion) && token.isNotEmpty &&
+                const {'0.3.15', '0.3.16', '0.3.17'}.contains(_documentQolVersion) && token.isNotEmpty &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
                  token == _injectionInProgressToken);
             if (!current()) return jsonEncode({'ok':false,'error':'Document not ready'});
@@ -4097,7 +4131,7 @@ $source
             bool current() => mounted && _slotAlive && key == _webViewKey &&
                 nav == _navigationSequence && spa == _spaRouteSequence &&
                 _webController == controller && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.14', '0.3.15', '0.3.16'}.contains(_documentQolVersion) && token.isNotEmpty &&
+                const {'0.3.14', '0.3.15', '0.3.16', '0.3.17'}.contains(_documentQolVersion) && token.isNotEmpty &&
                 (_foregroundBridge || metadata) &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
                  token == _injectionInProgressToken);
@@ -4128,7 +4162,7 @@ $source
             final refresh = type == 'DSQ_OPENED_TEMP_REFRESH';
             bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
                 spa == _spaRouteSequence && _webController == controller && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.13', '0.3.14', '0.3.15', '0.3.16'}.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
+                const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17'}.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) || token == _injectionInProgressToken);
             if (!current()) return jsonEncode({'ok':false,'error':'Opened document not ready'});
             if (refresh) {
@@ -6621,7 +6655,23 @@ $source
     }
   }
 
+  bool _healthProbeInFlight = false;
   Future<void> _runWebViewHealthCheck({String trigger = 'timer'}) async {
+    if (_healthProbeInFlight || _nativeBackBusy || _handoffInProgress ||
+        _optionsPageOpen || _quickMenuOpen || _storageRefreshRunning ||
+        _foregroundRestoreDepth > 0 ||
+        (widget._slot?.work.busy(widget._host?._now ?? 0) ?? false)) {
+      return;
+    }
+    _healthProbeInFlight = true;
+    try {
+      await _runSettledWebViewHealthCheck(trigger: trigger);
+    } finally {
+      _healthProbeInFlight = false;
+    }
+  }
+
+  Future<void> _runSettledWebViewHealthCheck({required String trigger}) async {
     final controller = _webController;
     if (!mounted || !_ownsForeground ||
         !_appIsResumed ||

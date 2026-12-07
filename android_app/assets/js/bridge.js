@@ -111,6 +111,13 @@
     }
     return Promise.reject(error);
   }
+  window.__dsAndroidCloudCompareSet = async (expected,payload) => {
+    const raw = await window.flutter_inappwebview.callHandler("androidCompareCloudStorage", JSON.stringify(expected), JSON.stringify(payload));
+    const result = storageReply(raw);
+    if (result?.ok !== true) return false;
+    emitStorageChanges(result.changes);
+    return true;
+  };
   const storageLocal = {
     get(keys, callback) {
       const promise = window.flutter_inappwebview
@@ -929,6 +936,8 @@
 
   function keyAllowed(prefs, key) {
     if (parseListDataKey(key)) return true; // The list direction is checked separately.
+    // The saved-list journal, not ordinary settings sync, owns these mirrors.
+    if (key === "blockedBotIds" || key === "blockedBotNames") return false;
     const allowed = allowedKeySet(prefs);
     return !allowed || allowed.has(String(key || ""));
   }
@@ -999,12 +1008,64 @@
     // If clocks tie, prefer a block over removing one (safer than dropping it).
     return Number(b[1] || 0) > Number(a[1] || 0) ? b : a;
   }
+  // DS_ANDROID_0317_LIST_INTEGRITY: a successful missing key is different
+  // from a denied, cancelled, malformed or unavailable storage response.
+  const cloudObject = value => !!value && typeof value === "object" && !Array.isArray(value);
+  function requireCloudRead(value, error) {
+    if (error || !cloudObject(value) || value.ok === false || value.__dsAndroidStorageError === true) {
+      throw Error("Cloud storage read unavailable; local data retained");
+    }
+    return value;
+  }
+  function requireListShape(scope, value, allowMissing=false) {
+    if (value === undefined && allowMissing) return;
+    if (scope === "openedChats" ? !Array.isArray(value) :
+        !cloudObject(value) || !Array.isArray(value.ids) ||
+        (scope === "blockedBots" && value.names !== undefined && !Array.isArray(value.names))) {
+      throw Error(`Invalid ${scope} list projection; local data retained`);
+    }
+    const ids = scope === "openedChats" ? value : value.ids;
+    if (ids.some(id=>typeof id!=="string" || !/^[0-9a-f-]{20,80}$/i.test(id.trim()))) throw Error(`Invalid ${scope} member; local data retained`);
+    if (scope === "blockedBots" && (value.names||[]).some(name=>typeof name!=="string" || !name.trim() || name.trim().length>120 || /[\x00-\x1f]/.test(name))) throw Error("Invalid blocked name; local data retained");
+  }
+  function validJournalOp(op) {
+    return Array.isArray(op) && Number.isFinite(Number(op[0])) && Number(op[0]) > 0 && (op[1] === 0 || op[1] === 1);
+  }
+  function requireAccountedList(scope, oldIds, best) {
+    const unaccounted = oldIds.filter(id => !Object.hasOwn(best,id) || !validJournalOp(best[id]));
+    if (unaccounted.length) throw Error(`Cloud sync retained ${scope}: ${unaccounted.length} local members have no valid journal operation`);
+    const removed = oldIds.filter(id => best[id][1] === 0);
+    requireSafeRemovalBatch(scope, oldIds.length, removed.length);
+  }
+  // Existing journals may already contain accidental tombstones from an older
+  // client. Quarantine suspicious batches even when operations are well formed.
+  function requireSafeRemovalBatch(scope, before, removed) {
+    if (removed >= 25 && (removed >= 100 || removed * 5 >= before)) {
+      throw Error(`Cloud sync quarantined ${scope}: ${removed} removals require explicit reconciliation`);
+    }
+  }
+  const cloudLedgerBaselines = new WeakMap();
+  async function compareCloudStorage(expected, payload) {
+    if (!await window.__dsAndroidCloudCompareSet(expected,payload)) throw Error("Cloud list or ledger changed; retry from authoritative storage");
+  }
   async function readListLedger() {
     const r = await storageGet([LIST_LEDGER_KEY]);
-    return normalizeListLedger(r[LIST_LEDGER_KEY]);
+    const raw = r[LIST_LEDGER_KEY];
+    if (raw !== undefined && (!cloudObject(raw) || raw.version !== 1 ||
+        ['local','cloud','lastIds','dirty'].some(key => !cloudObject(raw[key])))) {
+      throw Error("Invalid Cloud Sync ledger; local data retained");
+    }
+    const ledger = normalizeListLedger(raw);
+    cloudLedgerBaselines.set(ledger, JSON.stringify(raw ?? null));
+    return ledger;
   }
   async function writeListLedger(ledger) {
-    if (!await storageSet({ [LIST_LEDGER_KEY]: ledger })) throw new Error("Could not save the local sync ledger");
+    const baseline = cloudLedgerBaselines.get(ledger);
+    if (baseline === undefined) throw Error("Unverified Cloud Sync ledger");
+    const next = JSON.stringify(ledger);
+    if (baseline === next) return;
+    await compareCloudStorage({[LIST_LEDGER_KEY]:JSON.parse(baseline)}, {[LIST_LEDGER_KEY]:ledger});
+    cloudLedgerBaselines.set(ledger,next);
   }
 
 
@@ -1019,12 +1080,13 @@
   }
 
   function storageGet(keys) {
-    return new Promise(resolve => {
+    return new Promise((resolve,reject) => {
       try {
-        chrome.storage.local.get(keys, result => resolve(chrome.runtime.lastError ? {} : (result || {})));
-      } catch {
-        resolve({});
-      }
+        chrome.storage.local.get(keys, result => {
+          try { resolve(requireCloudRead(result, chrome.runtime.lastError)); }
+          catch (error) { reject(error); }
+        });
+      } catch (error) { reject(error); }
     });
   }
 
@@ -1407,6 +1469,7 @@
     let finalRevision = cursor;
     let changed = 0;
     try {
+      await initializeSelectedLists(prefs);
       let completed = false;
       for (let page = 0; page < 40; page += 1) {
         const result = await api(`/v1/sync?since=${encodeURIComponent(cursor)}`, { token: auth.token });
@@ -1452,6 +1515,7 @@
       if (prefs.listModes[scope] === "off") continue;
       if (Array.isArray(ledger.lastIds[scope])) continue;
       const row = await storageGet([info.storage]);
+      requireListShape(scope,row[info.storage],true);
       const ids = listIds(row[info.storage], scope);
       ledger.local[scope] = ledger.local[scope] || {};
       ledger.dirty[scope] = ledger.dirty[scope] || [];
@@ -1470,7 +1534,13 @@
   async function recordLocalListChange(scope, value) {
     const { prefs } = await getSyncContext();
     if (prefs.listModes[scope] === "off") return;
+    requireListShape(scope,value);
+    const actual = await storageGet([LIST_SOURCES[scope].storage]);
+    requireListShape(scope,actual[LIST_SOURCES[scope].storage]);
     const next = listIds(value, scope);
+    if (JSON.stringify(next)!==JSON.stringify(listIds(actual[LIST_SOURCES[scope].storage],scope))) {
+      throw Error("Stale saved-list notification; no deletion journaled");
+    }
     const expected = expectedListWrites.get(scope);
     if (expected && JSON.stringify(next) === expected) {
       expectedListWrites.delete(scope);
@@ -1488,6 +1558,7 @@
     const additions = next.filter(id => !before.has(id));
     const removals = [...before].filter(id => !after.has(id));
     if (!additions.length && !removals.length) return;
+    requireSafeRemovalBatch(scope,before.size,removals.length);
     ledger.lastIds[scope] = next;
     ledger.local[scope] = ledger.local[scope] || {};
     ledger.dirty[scope] = ledger.dirty[scope] || [];
@@ -1549,28 +1620,33 @@
       }
       const data = await storageGet([info.storage]);
       const oldValue = data[info.storage];
+      requireListShape(scope,oldValue,(ledger.lastIds[scope] || []).length === 0);
       const oldIds = listIds(oldValue, scope);
-      const nextIds = Object.keys(best).filter(id => Number(best[id]?.[1]) === 1).sort();
+      requireAccountedList(scope,oldIds,best);
+      // Never drop a mirror-only block simply because a primary projection is smaller.
+      const beforeMirror = scope === "blockedBots" ? await storageGet([`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) : null;
+      if (beforeMirror) {
+        for (const key of [`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) {
+          if (Object.hasOwn(beforeMirror,key) && !Array.isArray(beforeMirror[key])) throw Error("Invalid blocked mirror or settings index; local data retained");
+        }
+        const mirrored = listIds({ids:beforeMirror[`${GRANULAR_PREFIX}blockedBotIds`],names:beforeMirror[`${GRANULAR_PREFIX}blockedBotNames`]},scope);
+        requireAccountedList(scope,[...new Set([...oldIds,...mirrored])],best);
+      }
+      const nextIds = Object.keys(best).filter(id => validJournalOp(best[id]) && best[id][1] === 1).sort();
       // DS_ANDROID_V073_BLOCKED_MIRROR_PARITY: QoL 0.2.73's blocked-list
       // fallback repair is APK-owned on Android, in both WebView bridges.
       const listUnchanged = JSON.stringify(oldIds) === JSON.stringify(nextIds);
-      let mirror = null;
+      let mirror = beforeMirror;
       if (listUnchanged && scope === "blockedBots") {
         // Repair stale granular fallbacks even if the primary list matches.
         // Only read these small keys when the primary list is current.
-        mirror = await storageGet([`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]);
+        // Use the same authoritative mirror snapshot for comparison and CAS.
         const index = Array.isArray(mirror[INDEX_KEY]) ? mirror[INDEX_KEY] : [];
         const mirrorIds = listIds({ ids: mirror[`${GRANULAR_PREFIX}blockedBotIds`], names: mirror[`${GRANULAR_PREFIX}blockedBotNames`] }, scope);
         if (index.includes("blockedBotIds") && index.includes("blockedBotNames") &&
             JSON.stringify(mirrorIds) === JSON.stringify(nextIds)) continue;
       } else if (listUnchanged) continue;
-      if (scope === "blockedBots") {
-        // A remote unblock must not immediately be undone by local auto-block
-        // matching on a word or tag card. Grant the same rule-scoped exemption
-        // as the local quick-unblock path.
-        const removed = oldIds.filter(id => !id.startsWith("name:") && !nextIds.includes(id));
-        if (removed.length) await rememberRemoteUnblocks(removed);
-      }
+      const removed = scope === "blockedBots" ? oldIds.filter(id => !id.startsWith("name:") && !nextIds.includes(id)) : [];
       const value = info.kind === "array" ? nextIds : {
         ...(oldValue && typeof oldValue === "object" ? oldValue : {}),
         ids: nextIds.filter(id => !id.startsWith("name:")),
@@ -1592,10 +1668,19 @@
           payload[INDEX_KEY] = [...index].sort();
         }
       }
-      const saved = await storageSet(payload);
-      if (!saved) {
+      const expected = {[info.storage]:oldValue ?? null,[LIST_LEDGER_KEY]:JSON.parse(cloudLedgerBaselines.get(ledger))};
+      if (beforeMirror) {
+        for (const key of [`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) expected[key] = beforeMirror[key] ?? null;
+      }
+      try {
+        await compareCloudStorage(expected,payload);
+        const verified = await storageGet([info.storage]);
+        requireListShape(scope,verified[info.storage]);
+        if (JSON.stringify(listIds(verified[info.storage],scope)) !== JSON.stringify(nextIds)) throw Error(`Could not verify merged ${scope} list`);
+        if (removed.length) await rememberRemoteUnblocks(removed);
+      } catch (error) {
         expectedListWrites.delete(scope);
-        throw new Error(`Could not merge ${scope} into local storage`);
+        throw error;
       }
       ledger.lastIds[scope] = nextIds;
     }
@@ -1634,6 +1719,16 @@
     for (const scope of LIST_NAMES) {
       if (!listMayUpload(prefs, scope)) continue;
       const dirty = [...new Set(ledger.dirty[scope] || [])].sort((a,b) => a-b);
+      if (dirty.length) {
+        const current = await storageGet([LIST_SOURCES[scope].storage]);
+        const value = current[LIST_SOURCES[scope].storage];
+        requireListShape(scope,value,(ledger.lastIds[scope]||[]).length===0);
+        if (JSON.stringify(listIds(value,scope)) !== JSON.stringify(ledger.lastIds[scope]||[])) throw Error(`Cloud ${scope} changed since journal; upload quarantined`);
+        const operations = Object.entries(ledger.local[scope]||{});
+        if (operations.some(([,op])=>!validJournalOp(op))) throw Error(`Invalid ${scope} journal operation`);
+        const dirtySet = new Set(dirty);
+        requireSafeRemovalBatch(scope,operations.length,operations.filter(([id,op])=>dirtySet.has(listShard(id))&&op[1]===0).length);
+      }
       for (const shard of dirty) {
         const entries = Object.entries(ledger.local[scope] || {})
           .filter(([id]) => listShard(id) === shard)

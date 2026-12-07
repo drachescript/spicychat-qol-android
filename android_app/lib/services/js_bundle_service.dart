@@ -224,6 +224,12 @@ class JsBundleService extends ChangeNotifier {
           blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
         return await rootBundle.loadString('assets/native/chat-export-0314.js');
       }
+      if (_extensionVersion == '0.3.17' &&
+          blob == 'f6ad7f16d062bc20af4f28b819a9866f1cc3d164') {
+        // Memory snapshots are read on explicit export only; the previous
+        // native checkpoint/streaming contract is unchanged.
+        return await rootBundle.loadString('assets/native/chat-export-0317.js');
+      }
       if (_extensionVersion == '0.3.9' &&
           blob == '55b263abfee66f0c0e17a4a906bf87ea14a4a0c8') {
         return await rootBundle.loadString('assets/native/chat-export-039.js');
@@ -348,16 +354,74 @@ class JsBundleService extends ChangeNotifier {
       return source;
     }
 
+    if (file.endsWith('/core.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '71133824b239afd126f49d7be9010e73c37f245a') {
+        const replacements = <(String, String)>[
+          (r'''  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {
+    const ownership = DS.foregroundWorkToken();''', r'''  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {
+    const ownership = DS.foregroundWorkToken();
+    const since = Number.isSafeInteger(DS.androidRestoreRevision) ? DS.androidRestoreRevision : null;
+    const revision = await window.flutter_inappwebview.callHandler('androidStorageChangesSince',since);
+    requireCurrent(ownership);
+    if (revision?.ok!==true || !Number.isSafeInteger(revision.revision) || !Array.isArray(revision.keys)) throw Error('Native storage revision unavailable');
+    const shared = new Set([DS.OPENED_KEY,DS.OPENED_META_KEY,DS.BLOCKED_BOTS_KEY,DS.PERSONAS_KEY,DS.NOT_INTERESTED_KEY,DS.FAVORITE_CREATORS_KEY,DS.FOLLOWED_CREATORS_KEY,DS.FAVORITE_BOTS_KEY,DS.LATER_BOTS_KEY,DS.BOT_ORGANIZER_KEY,DS.OOC_TEMPLATES_KEY,DS.LEGACY_PERSONAS_KEY,DS.CHAT_ORGANIZER_KEY,DS.RECENTLY_SEEN_BOTS_KEY,DS.CHARACTER_QOL_PROFILES_KEY].filter(Boolean));
+    const dirty = new Set([...dirtyKeys,...revision.keys]);
+    const full = revision.complete!==true;
+    const settingsNeeded = full || [...dirty].some(key=>key==='settings'||key===DS.GRANULAR_SETTINGS_INDEX_KEY||key===DS.GRANULAR_SETTINGS_MIGRATION_KEY||DS.settingNameFromStorageKey(key));
+    dirtyKeys = [...new Set([...dirty,...(full?shared:[])])].filter(key=>shared.has(key));'''),
+          (r'''    const result = await DS.storageGet(["settings", ...keys]);
+    requireCurrent(ownership);
+    // storageGet rejects''', r'''    const requested = [...(settingsNeeded?["settings"]:[]),...keys];
+    if (!requested.length) {
+      DS.androidRestoreRevision=revision.revision;
+      return {settingsChanged:false,sharedKeysChanged:false};
+    }
+    const result = await DS.storageGet(requested);
+    const after = await window.flutter_inappwebview.callHandler('androidStorageChangesSince',revision.revision);
+    requireCurrent(ownership);
+    if(after?.ok!==true || after.revision!==revision.revision)throw Error('Native shared storage changed during restoration');
+    // storageGet rejects'''),
+          (r'''    if (!Object.hasOwn(result,"settings")) throw new Error("Shared settings missing; previous state retained");
+    const changes = {};
+    const nextSettings''', r'''    const changes = {};
+    if(settingsNeeded){
+    if (!Object.hasOwn(result,"settings")) throw new Error("Shared settings missing; previous state retained");
+    const nextSettings'''),
+          (r'''    // A missing projection is not proof of a list deletion.''', r'''    }
+    // A missing projection is not proof of a list deletion.'''),
+          (r'''      if (!Object.hasOwn(result,key) || result[key]==null) {
+        if(key===DS.BLOCKED_BOTS_KEY''', r'''      if (!Object.hasOwn(result,key) || result[key]==null) {
+        if(full && !dirty.has(key))continue; // never initialized; retain cache
+        if(key===DS.BLOCKED_BOTS_KEY'''),
+          (r'''    return {settingsChanged:!!changes.settings,sharedKeysChanged:keys.size>0};''', r'''    DS.androidRestoreRevision=revision.revision;
+    return {settingsChanged:!!changes.settings,sharedKeysChanged:Object.keys(changes).some(key=>key!=="settings")};'''),
+        ];
+        if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
+        }
+      }
+      return source;
+    }
+
     if (file.endsWith('/main.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725'}.contains(blob)) {
+      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725','4dffccfc4039cca25ebc11413cb0e8b2e117c142'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  function queueAndroidRestore() {''', r'''  window.__dsAndroidOpenedHistoryChanged=()=>{androidDirtyKeys.add(DS.OPENED_KEY);androidDirtyKeys.add(DS.OPENED_META_KEY);queueAndroidRestore();return true;};
   function queueAndroidRestore() {'''),
         ];
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
+        }
+        if (blob == '4dffccfc4039cca25ebc11413cb0e8b2e117c142') {
+          const oldAccount = r'''    if (!previous || !previous.foreground || !previous.appVisible || previous.handoff || reason==='account-change') {''';
+          if (source.split(oldAccount).length == 2) {
+            source = source.replaceFirst(oldAccount, r'''    if(reason==='account-change') DS.androidRestoreRevision=null;
+    if (!previous || !previous.foreground || !previous.appVisible || previous.handoff || reason==='account-change') {''');
+          }
         }
       }
       return source;
