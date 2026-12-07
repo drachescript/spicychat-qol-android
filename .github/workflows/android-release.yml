@@ -283,8 +283,7 @@ jobs:
           $canonicalVersion = [string]$manifest.version
           if ($canonicalVersion -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $publicVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid QoL manifest version' }
           if ([version]$canonicalVersion -ne [version]$publicVersion -or $publicVersion -ne $env:QOL_TAG.Substring(1)) { throw 'Tag and manifest version mismatch' }
-          .\update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE\spicychat-qol-extension"
-          python tools/validate_qol_bundle.py --extension spicychat-qol-extension --android android_app
+          # The build script syncs and validates this exact checkout once.
 
       - name: Set up Java 17
         if: steps.version.outputs.should_build == 'true'
@@ -292,6 +291,17 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Cache Gradle dependencies and wrapper
+        if: steps.version.outputs.should_build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+          key: gradle-deps-${{ runner.os }}-flutter-3.47.9-${{ hashFiles('android_app/android/**/*.gradle*', 'android_app/android/**/gradle-wrapper.properties', 'android_app/android/gradle.properties', 'android_app/pubspec.lock') }}
+          restore-keys: |
+            gradle-deps-${{ runner.os }}-flutter-3.47.9-
 
       - name: Set up Flutter
         if: steps.version.outputs.should_build == 'true'
@@ -387,6 +397,8 @@ jobs:
           & ".\build_android.ps1" `
             -ExtensionSourceRoot $extensionRoot `
             -NoVersionBump `
+            -FreshCiCheckout `
+            -ValidateExtensionBundle `
             -ExpectedVersion $env:ANDROID_VERSION `
             -ExpectedVersionCode ([int]$env:ANDROID_VERSION_CODE)
 
@@ -419,6 +431,15 @@ jobs:
 
           if ([int]$metadata.versionCode -ne [int]"${{ steps.version.outputs.effective_code }}") {
             throw "update.json versionCode does not match the effective CI build code."
+          }
+
+      - name: Verify release source is still current
+        if: steps.version.outputs.should_build == 'true'
+        shell: pwsh
+        run: |
+          $mainRef = & git ls-remote origin refs/heads/main
+          if ($LASTEXITCODE -ne 0 -or -not $mainRef -or ($mainRef -split '\s+')[0] -ne $env:RELEASE_SHA) {
+            throw 'Main changed during the build; refusing to publish stale APK.'
           }
 
       - name: Create release tag on this commit

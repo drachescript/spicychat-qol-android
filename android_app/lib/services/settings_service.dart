@@ -11,6 +11,7 @@ import 'android_read_diagnostics.dart';
 import 'android_live_tab_policy.dart';
 import 'android_opened_lifecycle.dart';
 import 'android_local_feature_storage.dart';
+import 'android_cloud_transaction.dart';
 import 'android_report_links.dart';
 import 'android_storage_coordination.dart';
 
@@ -145,6 +146,14 @@ bool writeNativeLargeEnvelope(Map<String, String> input) {
   } finally {
     if (temp.existsSync()) temp.deleteSync();
   }
+}
+
+// Encode the complete write-ahead journal on the worker isolate, not the UI.
+bool writeAndroidCloudJournal(Map<String,dynamic> input) {
+  final transaction = AndroidCloudTransaction(Map<String,dynamic>.from(input['before'] as Map),
+      Map<String,dynamic>.from(input['after'] as Map));
+  return writeNativeLargeEnvelope(<String,String>{'path':input['path'] as String,
+    'key':AndroidCloudTransaction.key,'value':transaction.encode()});
 }
 
 // Count UTF-8 without constructing a second full-size byte array. Match Dart's
@@ -297,7 +306,10 @@ class SettingsService extends ChangeNotifier {
     }
 
     await _initLargeStorage();
-    await _migrateExistingLargeStrings();
+    await _recoverCloudTransaction();
+    if (!_cloudJournalBlocked && _cloudPendingKeys.isEmpty) {
+      await _migrateExistingLargeStrings();
+    }
     _loadSettings();
   }
 
@@ -380,7 +392,8 @@ class SettingsService extends ChangeNotifier {
                 nativeUtf8Length(value) >= _largeValueThresholdBytes));
   }
 
-  Future<bool> _storeLargeString(String key, String value) async {
+  Future<bool> _storeLargeString(String key, String value, {bool cloudTransaction = false}) async {
+    if (!cloudTransaction) _requireCloudKeyAvailable(key);
     final file = _largeFileForKey(key);
     if (file == null) return false;
 
@@ -446,6 +459,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   Object? _rawGet(String key) {
+    _requireCloudKeyAvailable(key);
     if (_largeStringValues.containsKey(key)) {
       return _largeStringValues[key];
     }
@@ -480,6 +494,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   Object? _authoritativeRaw(String key) {
+    _requireCloudKeyAvailable(key);
     final prefs = _prefs;
     if (prefs == null || _largeStorageDir == null) {
       throw StateError('Native storage backing store unavailable');
@@ -499,6 +514,9 @@ class SettingsService extends ChangeNotifier {
   }
 
   List<String> _authoritativeKeys() {
+    if (_cloudJournalBlocked || _cloudPendingKeys.isNotEmpty) {
+      throw StateError('Cloud list transaction recovery pending');
+    }
     final prefs = _prefs;
     if (prefs == null || _largeStorageDir == null || _largeStorageReadIncomplete || _uncertainRemovals.isNotEmpty) {
       throw StateError('Complete storage key inventory unavailable');
@@ -650,11 +668,145 @@ class SettingsService extends ChangeNotifier {
     }));
   }
 
+  // DS_ANDROID_0317_CLOUD_JOURNAL: a durable intent lives outside the ordinary
+  // extension storage namespace and the independent pre-shrink snapshots.
+  final Set<String> _cloudPendingKeys = <String>{};
+  bool _cloudJournalBlocked = false;
+  File? get _cloudJournalFile {
+    final directory = _largeStorageDir;
+    return directory == null ? null : File('${directory.parent.path}/qol_android_cloud_transaction_v1.json');
+  }
+  void _requireCloudKeyAvailable(String key) {
+    if (_cloudPendingKeys.contains(key) ||
+        (_cloudJournalBlocked && AndroidCloudTransaction.allowedKeys.contains(key))) {
+      throw StateError('Cloud list transaction recovery pending');
+    }
+  }
+  Future<void> _publishCloudTransaction(AndroidCloudTransaction transaction, File file) async {
+    _cloudPendingKeys.addAll(transaction.after.keys);
+    for (final entry in transaction.after.entries) {
+      // These exact values were validated before admission. Never cancel a
+      // durable admitted operation midway through a foreground handover.
+      if (!await _storeLargeString(entry.key, jsonEncode(entry.value), cloudTransaction:true)) {
+        throw StateError('Cloud transaction write not durable; recovery pending');
+      }
+      _qolCountCache.remove(entry.key);
+      _nativeByteCounts.remove(entry.key);
+    }
+    await file.delete();
+    _cloudPendingKeys.clear();
+  }
+  Future<void> _recoverCloudTransaction() async {
+    final file = _cloudJournalFile;
+    if (file == null) return;
+    try {
+      if (!await file.exists()) return;
+      if (await file.length() > AndroidCloudTransaction.maxChars * 4 + 4096) {
+        throw const FormatException('Cloud transaction journal too large');
+      }
+      final envelope = jsonDecode(await file.readAsString());
+      if (envelope is! Map || envelope['key'] != AndroidCloudTransaction.key ||
+          envelope['value'] is! String) {
+        throw const FormatException('Invalid cloud transaction envelope');
+      }
+      final transaction = AndroidCloudTransaction.decode(envelope['value'] as String);
+      final current = <String,dynamic>{};
+      for (final key in transaction.after.keys) {
+        final raw = await _checkedNativeLargeRaw(key);
+        if (_memoryFallback.containsKey(key)) throw StateError('Cloud storage not durable');
+        current[key] = _decodeStoredValue(raw);
+        _validateIntegrityValue(key, transaction.after[key]);
+        if (key == 'dsSettingsIndexV1' &&
+            (transaction.after[key] is! List || (transaction.after[key] as List).any((v) => v is! String))) {
+          throw const FormatException('Invalid settings index in cloud journal');
+        }
+      }
+      if (!transaction.canRecover(current)) throw StateError('Cloud transaction conflicts with stored data');
+      await _publishCloudTransaction(transaction, file);
+      debugPrint('[SettingsService] Recovered admitted Cloud Sync list transaction');
+    } catch (_) {
+      // Preserve the journal for recovery; do not initialize or migrate a
+      // damaged list into an apparently authoritative empty store.
+      _cloudJournalBlocked = true;
+      debugPrint('[SettingsService] Cloud Sync transaction quarantined; saved journal retained');
+    }
+  }
+
+
+  static const _bulkListKeys = {'blockedBots','favoriteBots','laterBots'};
+  void _requireLocalBulkMode(String key) {
+    if (!_bulkListKeys.contains(key)) throw StateError('Unsupported saved list');
+    final raw = _decodeStoredValue(_authoritativeRaw('qolSyncDevicePrefsV1'));
+    if (raw != null && (raw is! Map || (raw['listModes'] != null && raw['listModes'] is! Map))) {
+      throw StateError('Cloud Sync preferences unavailable');
+    }
+    final mode = raw is Map && raw['listModes'] is Map ? (raw['listModes'] as Map)[key] : null;
+    if (mode != null && mode != 'off') {
+      throw StateError('Turn off Cloud Sync for this saved list before a local bulk removal.');
+    }
+  }
+
+  Future<({Map<String,dynamic> expected, Map<String,dynamic> payload})> androidPrepareLocalBulkRemoval(String key, Set<String> selected) async {
+    if (selected.isEmpty || selected.length > 20000 ||
+        selected.any((id) => !RegExp(r'^[0-9a-f-]{20,80}$',caseSensitive:false).hasMatch(id))) {
+      throw const FormatException('Invalid selected bot IDs');
+    }
+    final revision = await _stableReadRevision();
+    _requireLocalBulkMode(key);
+    final before = _decodeStoredValue(_authoritativeRaw(key));
+    _validateIntegrityValue(key,before);
+    if (before is! Map || before['ids'] is! List || !(before['ids'] as List).toSet().containsAll(selected)) {
+      throw StateError('Selected saved bots changed; refresh the manager.');
+    }
+    final next = Map<String,dynamic>.from(before);
+    next['ids'] = (before['ids'] as List).where((id) => !selected.contains(id)).toList();
+    if (before['meta'] is Map) {
+      final meta = Map<String,dynamic>.from(before['meta'] as Map);
+      for (final id in selected) { meta.remove(id); }
+      next['meta'] = meta;
+    }
+    final expected = <String,dynamic>{key:before};
+    final payload = <String,dynamic>{key:next};
+    if (key == 'blockedBots') {
+      const mirrorKey = 'dsSettingV1:blockedBotIds';
+      final mirror = _decodeStoredValue(_authoritativeRaw(mirrorKey));
+      expected[mirrorKey] = mirror;
+      if (mirror != null) {
+        _validateIntegrityValue(mirrorKey,mirror);
+        payload[mirrorKey] = (mirror as List).where((id) => !selected.contains(id)).toList();
+      }
+    }
+    if (!_readRevision.matches(revision)) throw StateError('Storage changed; refresh the selection.');
+    return (expected:expected,payload:payload);
+  }
+
+  void _validateConfirmedBulk(String key, Set<String> selected, Map<String,dynamic> before, Map<String,dynamic> after) {
+    _requireLocalBulkMode(key);
+    if (selected.isEmpty || !after.containsKey(key) ||
+        after.keys.any((name) => name != key && (key != 'blockedBots' || name != 'dsSettingV1:blockedBotIds'))) {
+      throw StateError('Invalid confirmed bulk removal');
+    }
+    for (final name in after.keys) {
+      final prior = _integrityMembers(before[name]);
+      final next = _integrityMembers(after[name]);
+      if (next.difference(prior).isNotEmpty || prior.difference(next).any((id) => !selected.contains(id))) {
+        throw StateError('Confirmed bulk removal does not match selection');
+      }
+      if (name == key && prior.difference(next).length != selected.length) {
+        throw StateError('Confirmed selection changed');
+      }
+    }
+  }
+
   // Cloud list reconciliation is a compare-and-set on the serialized native
   // lane. An old WebView cannot replace a more recent local list or journal.
   Future<Map<String, dynamic>> androidCompareCloudStorage(Map<String, dynamic> expected,
-      Map<String, dynamic> payload, {required bool Function() isCurrent}) => _mutateInOrder(() async {
-    const permitted = <String>{..._integrityListKeys, 'dsSettingsIndexV1'};
+      Map<String, dynamic> payload, {required bool Function() isCurrent,
+        String? confirmedRemovalKey, Set<String>? confirmedRemovalIds}) => _mutateInOrder(() async {
+    const permitted = AndroidCloudTransaction.allowedKeys;
+    if (_cloudJournalBlocked || _cloudPendingKeys.isNotEmpty) {
+      throw StateError('Cloud transaction recovery pending; reopen app');
+    }
     if (!isCurrent() || payload.isEmpty || expected.isEmpty ||
         expected.keys.any((key) => !permitted.contains(key)) ||
         payload.keys.any((key) => !permitted.contains(key) || !expected.containsKey(key))) {
@@ -669,6 +821,9 @@ class SettingsService extends ChangeNotifier {
       before[entry.key] = value;
     }
     if (!isCurrent()) throw StateError('Cloud document stale');
+    if (confirmedRemovalKey != null) {
+      _validateConfirmedBulk(confirmedRemovalKey, confirmedRemovalIds ?? <String>{}, before, payload);
+    }
     final changes = <String, dynamic>{};
     try {
       // Save every affected pre-shrink value before any replacement. The
@@ -677,30 +832,61 @@ class SettingsService extends ChangeNotifier {
         _validateIntegrityValue(key, payload[key]);
         final previous = _authoritativeRaw(key);
         await _preserveListBeforeShrink(key, previous, payload[key]);
-        _requireSafeListShrink(key, previous, payload[key]);
+        if (confirmedRemovalKey == null) {
+          _requireSafeListShrink(key, previous, payload[key]);
+        }
       }
       if (!isCurrent()) throw StateError('Cloud document stale');
       final keys = payload.keys.toList()..sort((a,b) =>
           (_integrityListKeys.contains(a) && !a.startsWith('dsSettingV1:') ? 1 : 0)
           .compareTo(_integrityListKeys.contains(b) && !b.startsWith('dsSettingV1:') ? 1 : 0));
+      final previousValues = <String,dynamic>{};
+      final nextValues = <String,dynamic>{};
       for (final key in keys) {
-        if (!isCurrent()) throw StateError('Cloud document stale');
         final value = payload[key];
         if (jsonEncode(before[key]) == jsonEncode(value)) continue;
-        if (!await _storeLargeString(key, jsonEncode(value))) throw StateError('Cloud list write not durable');
-        _qolCountCache.remove(key);
-        _nativeByteCounts.remove(key);
+        if (key == 'dsSettingsIndexV1' && (value is! List || value.any((v) => v is! String))) {
+          throw const FormatException('Invalid cloud settings index');
+        }
+        previousValues[key] = before[key];
+        nextValues[key] = value;
         changes[key] = <String, dynamic>{'oldValue': before[key], 'newValue': value};
       }
+      if (nextValues.isEmpty) return changes;
+      // A single native file already has atomic replacement semantics; do
+      // not double every ledger-only shard checkpoint with a new journal.
+      if (nextValues.length == 1) {
+        if (!isCurrent()) throw StateError('Cloud document stale');
+        final entry = nextValues.entries.single;
+        if (!await _storeLargeString(entry.key, jsonEncode(entry.value))) {
+          throw StateError('Cloud list write not durable');
+        }
+        _qolCountCache.remove(entry.key);
+        _nativeByteCounts.remove(entry.key);
+        return changes;
+      }
+      final journal = _cloudJournalFile;
+      if (journal == null || await journal.exists()) {
+        throw StateError('Cloud transaction journal unavailable');
+      }
+      final transaction = AndroidCloudTransaction(previousValues, nextValues);
+      if (!isCurrent()) throw StateError('Cloud document stale');
+      await _projectInOrder(() => compute(writeAndroidCloudJournal, <String,dynamic>{
+        'path': journal.path, 'before': transaction.before, 'after': transaction.after,
+      }));
+      // The durable journal is the admission boundary. Any later error keeps
+      // the affected keys unavailable until startup can finish recovery.
+      await _publishCloudTransaction(transaction, journal);
       return changes;
     } finally {
-      // Notify even if a later file failed. All old values were preserved
-      // before the first write. This is not a multi-file transaction.
+      // No partial committed delta is returned. Read fences remain active if
+      // a durable transaction has not yet finished publishing its members.
       notifyListeners();
     }
   });
 
   Future<void> _setRaw(String key, Object? value) async {
+    _requireCloudKeyAvailable(key);
     _markAndroidChanged(key);
     _qolCountCache.remove(key);
     _nativeByteCounts.remove(key);
@@ -739,6 +925,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   Future<void> _removeRaw(String key) async {
+    _requireCloudKeyAvailable(key);
     final prefs = _prefs;
     final file = _largeFileForKey(key);
     if (prefs == null || file == null) {

@@ -764,8 +764,12 @@ if ($OptionsPage) {
         -Destination (Join-Path $AndroidOptions "options.html") `
         -Content $AndroidOptionsHtml
 
+    # The Android release history belongs to this repository, not the extension.
+    Copy-IfChanged -Source (Join-Path $TargetRoot "android-CHANGELOG.md") `
+        -Destination (Join-Path $AndroidOptions "android-CHANGELOG.md")
+
     # Text resources read by the Options UI through the Android native bridge.
-    foreach ($Name in @("CHANGELOG.md", "features.md")) {
+    foreach ($Name in @("CHANGELOG.md", "CHANGELOG-LEGACY.md", "features.md")) {
         $SourceFile = Join-Path $ResolvedSource $Name
         if (Test-Path -LiteralPath $SourceFile) {
             Copy-IfChanged `

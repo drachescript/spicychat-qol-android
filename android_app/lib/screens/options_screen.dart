@@ -345,6 +345,37 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
     controller.addJavaScriptHandler(
+      handlerName: 'optionsConfirmLocalBulkRemoval',
+      callback: (args) async {
+        try {
+          if (!mounted || args.length != 2) return {'ok':false,'error':'Invalid selection'};
+          final key = args[0].toString();
+          final raw = jsonDecode(args[1].toString());
+          if (raw is! List || raw.any((value) => value is! String)) {
+            return {'ok':false,'error':'Invalid selected IDs'};
+          }
+          final ids = raw.cast<String>().toSet();
+          final plan = await settingsService.androidPrepareLocalBulkRemoval(key, ids);
+          if (!mounted) return {'ok':false,'error':'Settings closed'};
+          final label = {'blockedBots':'Blocked bots','favoriteBots':'Favorite history','laterBots':'Later'}[key]!;
+          final approved = await showDialog<bool>(context:context,builder:(dialogContext)=>AlertDialog(
+            title:Text('Remove ${ids.length} selected bots?'),
+            content:Text('$label: only the selected IDs will be removed. This is local to Android. Cloud Sync for this list must be off; enabling it again may bring back cloud entries. A recovery copy is retained.'),
+            actions:[TextButton(onPressed:()=>Navigator.of(dialogContext).pop(false),child:const Text('Cancel')),
+              FilledButton(onPressed:()=>Navigator.of(dialogContext).pop(true),child:const Text('Remove selected'))],
+          ));
+          if (approved != true || !mounted) return {'ok':false,'cancelled':true};
+          final changes = await widget.storageChanges.track(()=>settingsService.androidCompareCloudStorage(
+            plan.expected,plan.payload,isCurrent:()=>mounted,confirmedRemovalKey:key,confirmedRemovalIds:ids,
+          ));
+          return {'ok':true,'changes':changes};
+        } catch (error) {
+          // These errors contain only safe local validation status, not values.
+          return {'ok':false,'error':error is StateError ? error.message : 'Bulk removal not confirmed; refresh the saved list.'};
+        }
+      },
+    );
+    controller.addJavaScriptHandler(
       handlerName: 'optionsCompareCloudStorage',
       callback: (args) async {
         try {

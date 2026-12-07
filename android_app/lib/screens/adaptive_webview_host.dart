@@ -380,7 +380,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
       final result = jsonDecode(response);
       if (result is! Map || result['ok'] != true) return;
       if (message['type'] == 'DS_CHAT_EXPORT_CHECKPOINT') {
-        if (const {'get', 'page', 'commit', 'append'}.contains(message['action'])) slot.work.checkpoint(_now);
+        if (const {'get', 'page', 'commit', 'append', 'replace-short'}.contains(message['action'])) slot.work.checkpoint(_now);
         if (message['action'] == 'release') slot.work.releaseCheckpoint();
         return;
       }

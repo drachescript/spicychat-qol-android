@@ -226,8 +226,8 @@ class JsBundleService extends ChangeNotifier {
       }
       if (_extensionVersion == '0.3.17' &&
           blob == 'f6ad7f16d062bc20af4f28b819a9866f1cc3d164') {
-        // Memory snapshots are read on explicit export only; the previous
-        // native checkpoint/streaming contract is unchanged.
+        // Explicit Memory snapshots and verified short checkpoint refresh;
+        // native streaming and existing checkpoint database are preserved.
         return await rootBundle.loadString('assets/native/chat-export-0317.js');
       }
       if (_extensionVersion == '0.3.9' &&
@@ -1616,7 +1616,25 @@ $earlyMainSource
     }
 
     final androidBridge =
-        await rootBundle.loadString('assets/options/options-bridge.js');
+        '${await rootBundle.loadString("assets/options/options-bridge.js")}\n'
+        '${await rootBundle.loadString("assets/native/options-lazy-0317.js")}';
+    String gitBlob(String value) {
+      final bytes = utf8.encode(value.replaceAll('\r\n','\n'));
+      return sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+    }
+    final optionAdapters = <String,(String,String)>{
+      'settings/options-section-navigation.js':('7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav-0317.js'),
+      'settings/options-lazy-tab-cleanup.js':('3d0c674ae80256e09e15d3f2d03014db8819867a','options-lazy-tools-0317.js'),
+      'settings/options-account-sync.js':('c24e767513457408d100e304d5f214f25c4e4618','options-sync-timing-0317.js'),
+      'settings/features/options-saved-bot-managers.js':('4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced','options-managers-0317.js'),
+    };
+    var lazySupported = false;
+    if (_extensionVersion == '0.3.17') {
+      final nav = await loadOptional('settings/options-section-navigation.js','assets/options/options-section-navigation.js');
+      final tools = await loadOptional('settings/options-lazy-tab-cleanup.js','assets/options/options-lazy-tab-cleanup.js');
+      lazySupported = nav != null && tools != null && gitBlob(nav) == '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05' && gitBlob(tools) == '3d0c674ae80256e09e15d3f2d03014db8819867a';
+    }
+
 
     final scriptRegex = RegExp(
       r'''<script\b[^>]*\bsrc=["']([^"']+\.js(?:[?#][^"']*)?)["'][^>]*>\s*</script>''',
@@ -1625,7 +1643,9 @@ $earlyMainSource
 
     // The modular Settings controller runs before options.js in QoL 0.2.47.
     // Install Android's chrome/storage shim before the FIRST script.
-    final firstRuntimeScriptStart = scriptRegex.firstMatch(html)?.start;
+    final runtimeMatches = scriptRegex.allMatches(html).where((match) =>
+        _baseName(match.group(1) ?? '').toLowerCase() != 'options-bridge.js').toList();
+    final firstRuntimeScriptStart = runtimeMatches.isEmpty ? null : runtimeMatches.first.start;
     final scriptMatches =
         scriptRegex.allMatches(html).toList().reversed.toList();
 
@@ -1660,10 +1680,25 @@ $earlyMainSource
       if (name == 'options.js') {
         source = _androidCompatOptionsScript(source);
       }
+      final adapter = optionAdapters[relative];
+      if (_extensionVersion == '0.3.17' && adapter != null && gitBlob(source) == adapter.$1) {
+        source = await rootBundle.loadString('assets/native/${adapter.$2}');
+      }
+
 
       final prefix = match.start == firstRuntimeScriptStart
           ? '<script>${_safeScript(androidBridge)}</script>\n'
           : '';
+      final lazyType = RegExp(r'''\btype=["'](application/x-dsq-lazy-feature-panel|application/x-ds-lazy)["']''').firstMatch(match.group(0) ?? '')?.group(1);
+      if (lazySupported && lazyType != null) {
+        // The src is an inert owner path, not a network request. Local bytes
+        // are loaded by the reviewed on-demand Settings loader on first use.
+        html = html.replaceRange(match.start, match.end,
+            '$prefix<script type="$lazyType" src="${_htmlAttr(relative)}" data-ds-options-lazy>'
+            '${_safeScript(source)}</script>');
+        continue;
+      }
+
       final suffix = name == 'options.js'
           ? '\n<script>${_safeScript(_androidOptionsRecoveryScript())}</script>'
           : '';

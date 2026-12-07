@@ -142,6 +142,15 @@
     emitStorageChanges(result.changes);
     return true;
   };
+  window.__dsAndroidConfirmLocalBulkRemove = async (key,ids) => {
+    const raw = await call('optionsConfirmLocalBulkRemoval',key,JSON.stringify(ids));
+    const value = typeof raw==='string'?JSON.parse(raw):raw;
+    if(value?.cancelled) return null;
+    const result = checkedStorageReply(value);
+    if (result.ok !== true || !result.changes?.[key]?.newValue) throw Error(result.error || 'Bulk removal not confirmed');
+    emitStorageChanges(result.changes);
+    return result.changes[key].newValue;
+  };
   const storageLocal = {
     get(keys, callback) {
       const promise = call("optionsStorageGet", JSON.stringify(keys ?? null))
@@ -1017,7 +1026,7 @@
   const ALARM_NAME = "ds-qol-account-sync-v1";
   // DS_ANDROID_QOL_030_SYNC_INTERVAL_V1: match shared QoL device preferences.
   const DEFAULT_SYNC_INTERVAL_MINUTES = 720;
-  const VALID_SYNC_INTERVAL_MINUTES = new Set([180, 360, 720, 1440]);
+  const VALID_SYNC_INTERVAL_MINUTES = new Set([0, 30, 60, 180, 360, 720, 1440]);
   const AUTO_SYNC_QUIET_MS = 15 * 60_000;
   const AUTO_SYNC_FALLBACK_MS = 180 * 60_000;
   const REQUEST_TIMEOUT_MS = 30000;
@@ -1110,10 +1119,11 @@
     return {
       schemaVersion: 2,
       mode: VALID_SYNC_MODES.has(requestedMode) ? requestedMode : "two-way",
-      syncIntervalMinutes: VALID_SYNC_INTERVAL_MINUTES.has(Number(source.syncIntervalMinutes))
+      syncIntervalMinutes: source.syncIntervalMinutes != null && VALID_SYNC_INTERVAL_MINUTES.has(Number(source.syncIntervalMinutes))
         ? Number(source.syncIntervalMinutes) : DEFAULT_SYNC_INTERVAL_MINUTES,
       allowedKeys,
       listModes,
+      listUploadDelayMinutes: Object.fromEntries(LIST_NAMES.map(name=>[name,androidListDelay(source,name)])),
       scopes: Array.isArray(source.scopes) ? [...new Set(source.scopes.map(scope => String(scope || "").trim()).filter(Boolean))] : [],
       fullDownloadNeeded: source.fullDownloadNeeded === true,
       fullUploadNeeded: source.fullUploadNeeded === true
@@ -1763,7 +1773,7 @@
     if (listMayUpload(prefs, scope)) {
       pendingListSources.add(scope);
       clearTimeout(listSyncTimer);
-      listSyncTimer = setTimeout(() => queued(() => syncListData()).catch(() => {}), 1600);
+      await armAndroidListUpload();
     }
   }
 
@@ -1855,8 +1865,13 @@
       if (beforeMirror) {
         for (const key of [`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) expected[key] = beforeMirror[key] ?? null;
       }
+      const nextLedger = {...ledger,lastIds:{...ledger.lastIds,[scope]:nextIds}};
+      payload[LIST_LEDGER_KEY] = nextLedger;
       try {
         await compareCloudStorage(expected,payload);
+        // The list, mirrors and ledger are now one recoverable native commit.
+        ledger.lastIds[scope] = nextIds;
+        cloudLedgerBaselines.set(ledger,JSON.stringify(ledger));
         const verified = await storageGet([info.storage]);
         requireListShape(scope,verified[info.storage]);
         if (JSON.stringify(listIds(verified[info.storage],scope)) !== JSON.stringify(nextIds)) throw Error(`Could not verify merged ${scope} list`);
@@ -1865,22 +1880,58 @@
         expectedListWrites.delete(scope);
         throw error;
       }
-      ledger.lastIds[scope] = nextIds;
     }
     await writeListLedger(ledger);
   }
 
-  async function syncListData({ explicit = false } = {}) {
+  const ANDROID_LIST_DELAYS = new Set([2,5,15,30,60,180,720]);
+  function androidListDelay(prefs,scope) {
+    const n=Number(prefs.listUploadDelayMinutes?.[scope]);
+    return ANDROID_LIST_DELAYS.has(n)?n:(scope==='blockedBots'?2:60);
+  }
+  function androidListDue(ledger,prefs,scope) {
+    const shards = new Set(ledger.dirty[scope] || []);
+    if (!listMayUpload(prefs,scope) || !shards.size) return Infinity;
+    let stamp=0;
+    for (const [id,op] of Object.entries(ledger.local[scope]||{})) {
+      if (shards.has(listShard(id)) && validJournalOp(op)) stamp=Math.max(stamp,Number(op[0]));
+    }
+    return Math.min(stamp,Date.now()) + androidListDelay(prefs,scope)*60000;
+  }
+  let androidListArmEpoch=0;
+  async function armAndroidListUpload() {
+    if (IS_ANDROID_OPTIONS || !syncForeground()) return;
+    const epoch=++androidListArmEpoch;
+    clearTimeout(listSyncTimer); listSyncTimer=null;
+    const {state,auth,prefs}=await getSyncContext();
+    if (!state.accountId || !auth.token || state.paused || state.automatic===false) return;
+    const ledger=await readListLedger();
+    const due=Math.min(...LIST_NAMES.map(scope=>androidListDue(ledger,prefs,scope)));
+    if (!Number.isFinite(due) || !syncForeground()) return;
+    const backoff=await getCloudBackoff();
+    if(epoch!==androidListArmEpoch || !syncForeground())return;
+    listSyncTimer=setTimeout(()=>{
+      if(epoch!==androidListArmEpoch)return;
+      listSyncTimer=null;
+      queued(()=>syncListData({uploadDueOnly:true})).then(result=>{
+        if(epoch!==androidListArmEpoch||!syncForeground())return;
+        listSyncTimer=setTimeout(()=>armAndroidListUpload().catch(()=>{}),result?.ok?1200:900000);
+      },()=>{
+        if(epoch===androidListArmEpoch&&syncForeground())listSyncTimer=setTimeout(()=>armAndroidListUpload().catch(()=>{}),900000);
+      });
+    },Math.max(1200,due-Date.now(),Number(backoff.until||0)-Date.now()));
+  }
+  async function syncListData({ explicit = false, uploadDueOnly = false } = {}) {
     const { state, auth, prefs } = await getSyncContext();
     if (!state.accountId || !auth.token) return { ok: false, error: "not_linked" };
-    if (state.paused && !explicit) return { ok: true, skipped: true, reason: "paused" };
+    if ((state.paused || state.automatic===false) && !explicit) return { ok: true, skipped: true, reason: "paused" };
     if (!anyListsActive(prefs)) return { ok: true, lists: 0, skipped: true };
     await initializeSelectedLists(prefs);
     let revision = state.lastRevision;
-    const hasDownloads = LIST_NAMES.some(scope => listMayDownload(prefs, scope));
+    const hasDownloads = !uploadDueOnly && (explicit || prefs.syncIntervalMinutes!==0) && LIST_NAMES.some(scope => listMayDownload(prefs, scope));
     if (!hasDownloads) {
       const pending = await readListLedger();
-      if (!LIST_NAMES.some(scope => listMayUpload(prefs, scope) && (pending.dirty[scope] || []).length)) {
+      if (!LIST_NAMES.some(scope => listMayUpload(prefs, scope) && (pending.dirty[scope] || []).length && (explicit || androidListDue(pending,prefs,scope)<=Date.now()))) {
         pendingListSources.clear();
         return {ok:true,lists:0,skipped:true,reason:"no-local-list-changes"};
       }
@@ -1900,7 +1951,7 @@
     let applied = 0;
     let ledger = await readListLedger();
     for (const scope of LIST_NAMES) {
-      if (!listMayUpload(prefs, scope)) continue;
+      if (!listMayUpload(prefs, scope) || (!explicit && androidListDue(ledger,prefs,scope)>Date.now())) continue;
       const dirty = [...new Set(ledger.dirty[scope] || [])].sort((a,b) => a-b);
       if (dirty.length) {
         const current = await storageGet([LIST_SOURCES[scope].storage]);
@@ -2005,6 +2056,7 @@
       return syncListData({ explicit });
     }
 
+    if (!explicit && prefs.syncIntervalMinutes===0) return syncListData({uploadDueOnly:true});
     const pulled = await pullRemote({ full: prefs.fullDownloadNeeded });
     if (!pulled?.ok) return pulled;
 
@@ -2280,6 +2332,7 @@
         let first = await pushPatchBatches(changes, deleted, { localRevision });
         if (first?.conflict) {
           let retryChanges = changes;
+          if (prefs.mode === "two-way" && prefs.syncIntervalMinutes===0) return;
           if (prefs.mode === "two-way") {
             const pulled = await pullRemote();
             if (!pulled?.ok) return;
@@ -2291,7 +2344,7 @@
           const latest = (await getSyncContext()).state;
           first = await pushPatchBatches(retryChanges, deleted, { baseRevision: latest.lastRevision, localRevision });
         }
-        if (first?.ok && prefs.mode === "two-way") await pullRemote();
+        if (first?.ok && prefs.mode === "two-way" && prefs.syncIntervalMinutes!==0) await pullRemote();
         else if (first?.ok) await observeRemoteRevision();
       }).catch(() => {});
     }, 650);
@@ -2515,6 +2568,8 @@
           lastAutoSuccess = 0;
         }
         if (!state.accountId || !auth.token || state.paused || state.automatic === false) return;
+        await armAndroidListUpload();
+        if (prefs.syncIntervalMinutes===0) { nextDelay=AUTO_SYNC_FALLBACK_MS; return; }
         if (["off", "manual"].includes(prefs.mode) && !anyListsActive(prefs)) return;
         const interval = prefs.syncIntervalMinutes * 60_000;
         const nowMs = Date.now();

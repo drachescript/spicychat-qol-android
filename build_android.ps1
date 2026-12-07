@@ -2,10 +2,15 @@ param(
     [string]$ExtensionSourceRoot = "",
     [switch]$NoVersionBump,
     [string]$ExpectedVersion = "",
-    [int]$ExpectedVersionCode = 0
+    [int]$ExpectedVersionCode = 0,
+    [switch]$FreshCiCheckout,
+    [switch]$ValidateExtensionBundle
 )
 
 $ErrorActionPreference = "Stop"
+if ($FreshCiCheckout -and ($env:GITHUB_ACTIONS -ne "true" -or -not $NoVersionBump)) {
+    throw "FreshCiCheckout is restricted to the version-pinned GitHub runner build."
+}
 
 
 
@@ -430,6 +435,10 @@ Write-Host ""
 # Always perform the complete extension -> Android sync before compiling.
 
 & $UpdateScript -SourceRoot $ExtensionSourceRoot
+if ($ValidateExtensionBundle) {
+    & python (Join-Path $Root "tools\validate_qol_bundle.py") --extension $ExtensionSourceRoot --android $Project
+    if ($LASTEXITCODE -ne 0) { Fail "Stable QoL bundle validation failed." }
+}
 
 if ((Get-Item -LiteralPath $BundleService).Length -gt 262144) {
 
@@ -546,6 +555,10 @@ try {
 
     try {
 
+        $skipClean = $FreshCiCheckout -and -not (Test-Path -LiteralPath (Join-Path $Project 'build')) `
+            -and -not (Test-Path -LiteralPath (Join-Path $Project 'android\app\build')) `
+            -and -not (Test-Path -LiteralPath (Join-Path $Project 'android\.kotlin'))
+        if (-not $skipClean) {
         Stop-Gradle
 
         # The app package changed from com.dragonscript.dragonscript_app to
@@ -570,6 +583,9 @@ try {
 
             Fail "flutter clean failed."
 
+        }
+        } else {
+            Write-Host "Fresh CI checkout: no previous project build to clean."
         }
 
 

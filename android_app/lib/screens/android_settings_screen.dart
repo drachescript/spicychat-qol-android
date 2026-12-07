@@ -10,6 +10,7 @@ import '../services/android_ui_service.dart';
 import '../services/android_update_service.dart';
 import '../services/qol_update_service.dart';
 import '../services/js_bundle_service.dart';
+import 'android_changelog_screen.dart';
 
 class AndroidSettingsScreen extends StatelessWidget {
   const AndroidSettingsScreen({super.key});
@@ -529,6 +530,17 @@ class AndroidSettingsScreen extends StatelessWidget {
                       color: Colors.white70,
                       fontSize: 13,
                     ),
+                  ),
+                  TextButton.icon(
+                    icon: const Icon(Icons.history), label: const Text('Android release notes'),
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) {
+                      final latest = updates.latest;
+                      return AndroidChangelogScreen(
+                        installed: 'v${updates.currentVersionName}+${updates.currentVersionCode}',
+                        latest: latest == null ? 'Not checked / unavailable' : 'v${latest.versionName}${latest.versionCode == null ? '' : '+${latest.versionCode}'}',
+                        qol: qolUpdates.activeVersion.isEmpty ? JsBundleService.bundledExtensionVersion : qolUpdates.activeVersion,
+                      );
+                    })),
                   ),
                   const SizedBox(height: 4),
                   const Text(
