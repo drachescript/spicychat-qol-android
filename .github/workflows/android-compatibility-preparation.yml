@@ -1,0 +1,102 @@
+name: Android Compatibility Preparation Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths:
+      - 'tools/**'
+      - '.github/workflows/android-compatibility-preparation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  patch-replay:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b53e57346682f40e21eea14501fc962721068bdd
+          path: old-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ff81e177077eda8a4d1ffb7a479a9b6e74475fe7
+          fetch-depth: 0
+          path: reviewed-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: candidate-qol
+          persist-credentials: false
+      - name: Negative mutation and archive fixtures
+        run: python -m unittest discover -s tools -p test_compatibility_preparation.py -v
+      - name: Replay routine version registration against manual patch
+        run: python tools/prepare_review_patch.py --baseline old-android --oracle reviewed-android --candidate candidate-qol --output evidence
+      - name: Require strict read on actual production adapter
+        run: node reviewed-android/android_app/tools/android_restore_fixtures.js reviewed-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+      - name: Confirm old adapter does not pass stricter fixture
+        run: |
+          set -euo pipefail
+          if node reviewed-android/android_app/tools/android_restore_fixtures.js old-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js > old.log 2>&1; then
+            echo 'Old adapter unexpectedly passed'; exit 1
+          fi
+          grep -F 'Core source has not been reviewed for this adapter' old.log
+          python - <<'PY'
+          from pathlib import Path
+          p=Path('old-android/android_app/lib/services/js_bundle_service.dart')
+          s=p.read_text()
+          old="if (blob == '71133824b239afd126f49d7be9010e73c37f245a')"
+          assert s.count(old)==1
+          Path('hash-only.dart').write_text(s.replace(old,"if (blob == 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb')"))
+          PY
+          if node reviewed-android/android_app/tools/android_restore_fixtures.js hash-only.dart candidate-qol/content/core.js > hash-only.log 2>&1; then
+            echo 'Hash-only adapter unexpectedly passed'; exit 1
+          fi
+          grep -E 'strict|undefined' hash-only.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: review-only-patch-evidence
+          path: evidence/
+          retention-days: 1
+  release-provenance:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.3.17
+            sha: b858f9dccf2536d51a3f11b3d26870f55447c63d
+          - tag: v0.3.18
+            sha: 15159ab754c26acd1017966cab135f728eacf7f6
+          - tag: v0.3.19
+            sha: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ matrix.sha }}
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify published archives against tag and checksums
+        env:
+          TAG: ${{ matrix.tag }}
+          SHA: ${{ matrix.sha }}
+        run: python tools/verify_qol_release.py "$TAG" "$SHA" candidate-qol evidence/release.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-provenance-${{ matrix.tag }}
+          path: evidence/
+          retention-days: 1
