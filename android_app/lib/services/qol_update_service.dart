@@ -1,3 +1,4 @@
+import 'android_compatibility_registry.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -703,7 +704,7 @@ class QolUpdateService extends ChangeNotifier {
 
       if (remoteSha == _activeSha && hasDownloadedBundle &&
           _activeHasHashes &&
-          (!const {'0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_activeVersion) || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
+          (!AndroidCompatibilityRegistry.legacyChangelog.contains(_activeVersion) || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
         await _recordSuccessfulCheck();
         _status = QolUpdateStatus.upToDate;
         return;
@@ -812,7 +813,7 @@ class QolUpdateService extends ChangeNotifier {
           optionsPage,
           ..._optionDependenciesFromHtml(optionsHtml),
           ..._androidOptionsSupportFiles,
-          if (const {'0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(manifest['version'])) 'CHANGELOG-LEGACY.md',
+          if (AndroidCompatibilityRegistry.legacyChangelog.contains(manifest['version'])) 'CHANGELOG-LEGACY.md',
         ]);
         final required = _orderedUnique([
           ...js,

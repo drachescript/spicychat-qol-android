@@ -1,3 +1,4 @@
+import '../services/android_compatibility_registry.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -121,7 +122,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
-        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion)) {
+        !AndroidCompatibilityRegistry.retainedStorage.contains(_documentQolVersion)) {
       return;
     }
     final keys = slot.dirtyStorageKeys.toList();
@@ -153,7 +154,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final host = widget._host, controller = _webController;
     final id = _liveDocumentId, nav = _navigationSequence, spa = _spaRouteSequence, epoch = _liveLifecycleEpoch;
     bool current() => mounted && _slotAlive && _foregroundBridge && _lastInjectionVerified &&
-        !_rendererExitBlocksCurrentWebView && const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) &&
+        !_rendererExitBlocksCurrentWebView && AndroidCompatibilityRegistry.openedLifecycle.contains(_documentQolVersion) &&
         controller == _webController && id == _liveDocumentId && nav == _navigationSequence &&
         spa == _spaRouteSequence && epoch == _liveLifecycleEpoch;
     if (host == null || controller == null || id == null || !current()) return;
@@ -270,7 +271,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final revision = host._storageRevision;
         // QoL 0.3.11 applies confirmed deletions, including both Persona
         // sources. Keep the native deletion fallback until device validation.
-        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) ||
+        if (!AndroidCompatibilityRegistry.retainedStorage.contains(_documentQolVersion) ||
             slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
           await _pushSettingsToWebView();
         } else {
@@ -4105,7 +4106,7 @@ $source
             bool current() => mounted && _slotAlive && _foregroundBridge && !_optionsPageOpen &&
                 key == _webViewKey && nav == _navigationSequence && spa == _spaRouteSequence &&
                 controller == _webController && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) && token.isNotEmpty &&
+                AndroidCompatibilityRegistry.reportLinks.contains(_documentQolVersion) && token.isNotEmpty &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
                  token == _injectionInProgressToken);
             if (!current()) return jsonEncode({'ok':false,'error':'Document not ready'});
@@ -4131,7 +4132,7 @@ $source
             bool current() => mounted && _slotAlive && key == _webViewKey &&
                 nav == _navigationSequence && spa == _spaRouteSequence &&
                 _webController == controller && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) && token.isNotEmpty &&
+                AndroidCompatibilityRegistry.localFeatures.contains(_documentQolVersion) && token.isNotEmpty &&
                 (_foregroundBridge || metadata) &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
                  token == _injectionInProgressToken);
@@ -4162,7 +4163,7 @@ $source
             final refresh = type == 'DSQ_OPENED_TEMP_REFRESH';
             bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
                 spa == _spaRouteSequence && _webController == controller && !_rendererExitBlocksCurrentWebView &&
-                const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
+                AndroidCompatibilityRegistry.openedLifecycle.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) || token == _injectionInProgressToken);
             if (!current()) return jsonEncode({'ok':false,'error':'Opened document not ready'});
             if (refresh) {
