@@ -1,0 +1,61 @@
+name: Android Compatibility Historical Replay
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/**', '.github/workflows/android-compatibility-history.yml']
+  workflow_dispatch:
+    inputs:
+      release_event:
+        description: 'Optional stable release notification JSON (read only)'
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ff81e177077eda8a4d1ffb7a479a9b6e74475fe7
+          fetch-depth: 0
+          path: historical-android
+          persist-credentials: false
+      - run: python tools/replay_compatibility_patches.py --repo historical-android --output evidence
+      - uses: actions/upload-artifact@v4
+        with:
+          name: historical-review-patches
+          path: evidence/
+          retention-days: 3
+  events:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m unittest discover -s tools -p test_release_event.py -v
+      - name: Replay stable release notification
+        env:
+          EVENT: ${{ inputs.release_event }}
+        run: |
+          python - <<'PY'
+          import os,json,sys
+          sys.path.insert(0,'tools')
+          from verify_qol_release import get
+          api='https://api.github.com/repos/drachescript/spicychat-qol-extension'
+          if os.environ.get('EVENT'):
+              payload=json.loads(os.environ['EVENT'])
+          else:
+              tag='v0.3.19'
+              release=json.loads(get(api+'/releases/tags/'+tag))
+              payload={'schema':'qol-stable-release/v1','repository':'drachescript/spicychat-qol-extension','tag':tag,'commit':'9db8b0eaabaea6802ce98caebe21f42101f4d5fe','releaseId':release['id'],'assets':{a['name']:a['digest'] for a in release['assets']}}
+          open('release-event.json','w').write(json.dumps(payload))
+          PY
+          python tools/verify_release_event.py release-event.json
