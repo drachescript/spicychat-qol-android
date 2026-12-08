@@ -1,0 +1,126 @@
+name: Android Automatic Draft PR Rehearsal
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['.github/workflows/android-auto-draft-review-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-auto-draft-review-lab
+  cancel-in-progress: false
+jobs:
+  evidence:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 15159ab754c26acd1017966cab135f728eacf7f6
+          path: candidate-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf
+          path: reviewed-qol
+          persist-credentials: false
+      - name: Decision and receipt negative fixtures
+        run: python -m unittest discover -s tools -p test_compatibility_decision.py -v
+      - name: Independently verify release and generate evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p evidence
+          python - <<'PY'
+          import json,sys
+          sys.path.insert(0,'tools')
+          from verify_qol_release import get
+          from verify_release_event import validate
+          tag='v0.3.18'; sha='15159ab754c26acd1017966cab135f728eacf7f6'
+          repo='drachescript/spicychat-qol-extension';api='https://api.github.com/repos/'+repo
+          rel=json.loads(get(api+'/releases/tags/'+tag));commit=json.loads(get(api+'/commits/'+tag))['sha']
+          event=dict(schema='qol-stable-release/v1',repository=repo,tag=tag,commit=sha,releaseId=rel['id'],assets={x['name']:x['digest'] for x in rel['assets']})
+          validate(event,rel,commit)
+          open('evidence/event.json','w').write(json.dumps(event))
+          PY
+          python tools/verify_qol_release.py v0.3.18 15159ab754c26acd1017966cab135f728eacf7f6 candidate-qol evidence/provenance.json
+          python tools/audit_android_compatibility.py --baseline reviewed-qol --candidate candidate-qol --expected-sha 15159ab754c26acd1017966cab135f728eacf7f6 --tag v0.3.18 --output evidence/audit.json
+          python tools/compatibility_decision.py --event evidence/event.json --provenance evidence/provenance.json --audit evidence/audit.json --ledger evidence/ledger
+          python tools/compatibility_decision.py --event evidence/event.json --provenance evidence/provenance.json --audit evidence/audit.json --ledger evidence/ledger
+      - name: Generate draft review payload
+        run: |
+          python - <<'PY'
+          import json,pathlib
+          files=list(pathlib.Path('evidence/ledger').glob('*.json'));assert len(files)==1
+          r=json.loads(files[0].read_text());assert r['decision']['classification']=='D' and r['decision']['apkRequired'] is None
+          # Exercise the review path with evidence only, not a native patch.
+          # A routine duplicate in production would not create a PR.
+          pathlib.Path('evidence/PR.md').write_text('# Compatibility evidence rehearsal\n\nHistorical 0.3.18 replay requires review against the 0.3.19 APK baseline; this does not claim a downgrade or request an APK. This is an experimental evidence-only draft PR. No runtime changes, approval, merge or publication.\n\nReceipt: '+r['eventKey']+'\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: validated-review-evidence
+          path: evidence/
+          retention-days: 3
+  draft-review:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    needs: evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: compatibility-automation-lab
+          persist-credentials: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-review-evidence
+          path: evidence
+      - name: Persist immutable receipt and open experimental draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = drachescript/spicychat-qol-android
+          test "$GITHUB_REF" = refs/heads/compatibility-automation-lab
+          branch=compatibility-evidence-review-v0.3.18
+          mkdir -p "$RUNNER_TEMP/review-evidence"
+          cp evidence/ledger/*.json "$RUNNER_TEMP/review-evidence/"
+          cp evidence/PR.md "$RUNNER_TEMP/review-evidence/PR.md"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch origin "$branch"
+            git checkout -B "$branch" "origin/$branch"
+          else
+            git checkout -b "$branch"
+          fi
+          mkdir -p compatibility-evidence
+          for file in "$RUNNER_TEMP/review-evidence/"*.json; do
+            name=$(basename "$file")
+            [[ "$name" =~ ^[a-f0-9]{64}\.json$ ]]
+            if [ -e "compatibility-evidence/$name" ]; then
+              cmp "$file" "compatibility-evidence/$name"
+            else
+              cp "$file" "compatibility-evidence/$name"
+            fi
+          done
+          git add compatibility-evidence
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Record verified compatibility review evidence'
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          existing=$(gh pr list --state open --base compatibility-automation-lab --head "$branch" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            test "$(gh pr view "$existing" --json isDraft --jq .isDraft)" = true
+            echo "Existing experimental draft review PR: $existing"
+          else
+            gh pr create --draft --base compatibility-automation-lab --head "$branch" --title 'QoL 0.3.18 historical compatibility evidence (lab only)' --body-file "$RUNNER_TEMP/review-evidence/PR.md"
+          fi
