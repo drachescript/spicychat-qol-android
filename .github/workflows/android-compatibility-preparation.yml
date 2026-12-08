@@ -91,6 +91,7 @@ jobs:
           persist-credentials: false
       - name: Verify published archives against tag and checksums
         env:
+          GH_TOKEN: ${{ github.token }}
           TAG: ${{ matrix.tag }}
           SHA: ${{ matrix.sha }}
         run: python tools/verify_qol_release.py "$TAG" "$SHA" candidate-qol evidence/release.json

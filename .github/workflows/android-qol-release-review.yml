@@ -1,0 +1,71 @@
+name: Android QoL Release Review (Lab)
+on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  review:
+    if: github.repository == 'drachescript/spicychat-qol-extension' && github.ref == 'refs/heads/android-compatibility-notification-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out exact Android lab tools
+        uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-android
+          ref: c31fef00f60ced56940686d1b154eb5e5315ce9f
+          path: android-lab
+          persist-credentials: false
+      - name: Resolve and verify event source
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import os,re,json,subprocess
+          tag=os.environ['TAG']; sha=os.environ['SOURCE_SHA']
+          assert re.fullmatch(r'v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)',tag)
+          assert re.fullmatch('[a-f0-9]{40}',sha)
+          repo='drachescript/spicychat-qol-extension'
+          release=json.loads(subprocess.check_output(['gh','api',f'repos/{repo}/releases/tags/{tag}']))
+          commit=json.loads(subprocess.check_output(['gh','api',f'repos/{repo}/commits/{tag}']))['sha']
+          assert commit==sha
+          p={'schema':'qol-stable-release/v1','repository':repo,'tag':tag,'commit':sha,'releaseId':release['id'],'assets':{a['name']:a['digest'] for a in release['assets']}}
+          import sys
+          sys.path.insert(0,'android-lab/tools')
+          from verify_release_event import validate
+          print(json.dumps(validate(p,release,commit),indent=2))
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ inputs.source_sha }}
+          path: candidate-qol
+          persist-credentials: false
+      - name: Read-only compatibility analysis
+        env:
+          TAG: ${{ inputs.tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          python android-lab/tools/audit_android_compatibility.py --baseline reviewed-qol --candidate candidate-qol --expected-sha "$SOURCE_SHA" --tag "$TAG" --output evidence/compatibility.json
+          python android-lab/tools/prepare_compatibility_adapters.py --candidate candidate-qol --output evidence/adapted
+          node android-lab/tools/test_adapted_storage.js evidence/adapted/core.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cross-repository-compatibility-report
+          path: evidence/compatibility.json
+          retention-days: 3

@@ -43,6 +43,7 @@ jobs:
       - run: python -m unittest discover -s tools -p test_release_event.py -v
       - name: Replay stable release notification
         env:
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ inputs.release_event }}
         run: |
           python - <<'PY'
