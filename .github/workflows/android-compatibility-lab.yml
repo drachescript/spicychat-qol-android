@@ -55,29 +55,11 @@ jobs:
         run: |
           python tools/audit_android_compatibility.py --baseline reviewed-qol --candidate candidate-qol --expected-sha "$CANDIDATE_SHA" --tag "$CANDIDATE_TAG" --output evidence/compatibility.json
           python -c 'import json; r=json.load(open("evidence/compatibility.json")); print("Classification:",r["classification"],"| no automatic approval")' >> "$GITHUB_STEP_SUMMARY"
-      - name: Offline exact-anchor adaptation and syntax check
+      - name: Offline exact-anchor adaptation and behavior checks
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          import re, subprocess, tempfile
-          src = Path('candidate-qol/content/core.js').read_text()
-          dart = Path('android_app/lib/services/js_bundle_service.dart').read_text()
-          section = dart.split("if (file.endsWith('/core.js')) {",1)[1].split("if (file.endsWith('/main.js'))",1)[0]
-          pairs = re.findall(r"\(r'''(.*?)''',\s*r'''(.*?)'''\)",section,re.S)
-          assert len(pairs)==6
-          if any(src.count(a)!=1 for a,b in pairs):
-              print('Blocked: missing or ambiguous core anchor; no transformation')
-          else:
-              transformed=src
-              for a,b in pairs:
-                  assert transformed.count(a)==1
-                  transformed=transformed.replace(a,b,1)
-              with tempfile.TemporaryDirectory() as tmp:
-                  f=Path(tmp)/'adapted-core.js'
-                  f.write_text(transformed)
-                  subprocess.run(['node','--check',str(f)],check=True)
-              print('Experimental transformation syntax passed; no runtime registration or approval')
-          PY
+          python tools/prepare_compatibility_adapters.py --candidate candidate-qol --output evidence/adapted
+          node tools/test_adapted_storage.js evidence/adapted/core.js
+          node android_app/tools/android_protection_pagination_fixtures.js candidate-qol/shared/protected-conversations.js evidence/adapted/chat-list.js
       - uses: actions/upload-artifact@v4
         with:
           name: compatibility-${{ matrix.label }}
@@ -94,9 +76,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node android_app/tools/android_protection_pagination_fixtures.js candidate-qol/shared/protected-conversations.js candidate-qol/content/chat-list.js
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node android_app/tools/android_storage_bridge_fixtures.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js candidate-qol/content/core.js android_app/assets/native/qol-private-engine.js
+          node tools/test_native_storage_bridge.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js android_app/assets/native/qol-private-engine.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/setup-java@v4
         if: matrix.label == 'published-current'

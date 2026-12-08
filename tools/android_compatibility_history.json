@@ -1,0 +1,85 @@
+{
+  "schema": "android-compatibility-history/v1",
+  "note": "Historical source inspections, not proof of installed APK or runtime certification; counts refer to unique 40-character hex literals in js_bundle_service.dart.",
+  "android": [
+    {
+      "version": "0.1.58",
+      "commit": "d9150cc75bfc829f30641188e9f83b9c8953c7fd",
+      "highestPrivateStorageVersion": "0.3.4",
+      "uniqueFingerprintLiterals": 1,
+      "rawReplacementPairs": 0
+    },
+    {
+      "version": "0.1.63",
+      "commit": "cf197be59cf85595562708bf888127aa738b4bf0",
+      "highestPrivateStorageVersion": "0.3.10",
+      "uniqueFingerprintLiterals": 4,
+      "rawReplacementPairs": 0
+    },
+    {
+      "version": "0.1.66",
+      "commit": "2123c7460b11a2e3a9c4abb0bc8e13980589ee23",
+      "highestPrivateStorageVersion": "0.3.13",
+      "uniqueFingerprintLiterals": 6,
+      "rawReplacementPairs": 8
+    },
+    {
+      "version": "0.1.69",
+      "commit": "865e717e8ef3502b0e5dcf5be171ea88c2445123",
+      "highestPrivateStorageVersion": "0.3.16",
+      "uniqueFingerprintLiterals": 14,
+      "rawReplacementPairs": 12
+    },
+    {
+      "version": "0.1.70",
+      "commit": "309788b27b9699b05f0a66dd44d3f61315427a25",
+      "highestPrivateStorageVersion": "0.3.17",
+      "uniqueFingerprintLiterals": 17,
+      "rawReplacementPairs": 18
+    },
+    {
+      "version": "0.1.72",
+      "commit": "c1ae1988ec0b5443d945fd9f32de90d103c6a422",
+      "highestPrivateStorageVersion": "0.3.18",
+      "uniqueFingerprintLiterals": 22,
+      "rawReplacementPairs": 18
+    }
+  ],
+  "qol": [
+    {
+      "version": "0.3.4",
+      "commit": "1b2338784da865220e24124d8cef56b02676e647",
+      "exportBlob": "6be614c9bc44944f11499f5cafe548652f2b7b8a"
+    },
+    {
+      "version": "0.3.10",
+      "commit": "fb66174b4147674678cdb32fc5ce1603534f8cbe",
+      "exportBlob": "36d652b2b05ef85d4e61897e20e847d31e0c7264"
+    },
+    {
+      "version": "0.3.13",
+      "commit": "d8f44204bcf524f755cdc4b5ad7cc31b0adb79b9",
+      "exportBlob": "36d652b2b05ef85d4e61897e20e847d31e0c7264"
+    },
+    {
+      "version": "0.3.16",
+      "commit": "df44e0ddf84c947479ec0a34ebb92b6b36c943f5",
+      "exportBlob": "8d5c164aeee5b99aafc32c97fa77820ed2ef7455"
+    },
+    {
+      "version": "0.3.17",
+      "commit": "b858f9dccf2536d51a3f11b3d26870f55447c63d",
+      "exportBlob": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164"
+    },
+    {
+      "version": "0.3.18",
+      "commit": "15159ab754c26acd1017966cab135f728eacf7f6",
+      "exportBlob": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164"
+    },
+    {
+      "version": "0.3.19",
+      "commit": "9db8b0eaabaea6802ce98caebe21f42101f4d5fe",
+      "exportBlob": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164"
+    }
+  ]
+}
