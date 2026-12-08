@@ -249,7 +249,11 @@ jobs:
           temp = pathlib.Path(os.environ['RUNNER_TEMP'])
           expected = (temp/'benchmark-cert-sha256.txt').read_text().strip().lower()
           report = (temp/'cert.txt').read_text()
-          actual = {m.lower() for m in re.findall(r'(?im)^(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?) certificate SHA-256 digest:\s*([0-9a-f]{64})\s*$', report)}
+          pattern = r'(?im)^(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?:?) certificate SHA-256 digest:[ \t]*([0-9a-f]{64})[ \t]*$'
+          assert re.findall(pattern, 'V2 Signer: certificate SHA-256 digest: ' + expected) == [expected]
+          assert re.findall(pattern, 'Signer #1 certificate SHA-256 digest: ' + expected) == [expected]
+          assert not re.findall(pattern, 'V2 Signer: public key SHA-256 digest: ' + expected)
+          actual = {m.lower() for m in re.findall(pattern, report)}
           assert re.fullmatch(r'[0-9a-f]{64}', expected), 'Invalid expected certificate fingerprint'
           assert actual == {expected}, f'Certificate mismatch: expected {expected}, found {sorted(actual)}'
           print('PASS: certificate fingerprint matches disposable key exactly')
