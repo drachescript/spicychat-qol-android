@@ -1,0 +1,96 @@
+name: Android Compatibility Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-compatibility-lab
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - tag: v0.3.18
+            sha: a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf
+            label: reviewed-baseline
+          - tag: v0.3.17
+            sha: b858f9dccf2536d51a3f11b3d26870f55447c63d
+            label: historical
+          - tag: v0.3.18
+            sha: 15159ab754c26acd1017966cab135f728eacf7f6
+            label: published-previous
+          - tag: v0.3.19
+            sha: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+            label: published-current
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ matrix.sha }}
+          path: candidate-qol
+          persist-credentials: false
+      - name: Classification negative fixtures
+        run: python -m unittest discover -s tools -p test_android_compatibility.py -v
+      - name: Generate compatibility evidence
+        env:
+          CANDIDATE_SHA: ${{ matrix.sha }}
+          CANDIDATE_TAG: ${{ matrix.tag }}
+        run: |
+          python tools/audit_android_compatibility.py --baseline reviewed-qol --candidate candidate-qol --expected-sha "$CANDIDATE_SHA" --tag "$CANDIDATE_TAG" --output evidence/compatibility.json
+          python -c 'import json; r=json.load(open("evidence/compatibility.json")); print("Classification:",r["classification"],"| no automatic approval")' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compatibility-${{ matrix.label }}
+          path: evidence/compatibility.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Synchronize candidate and validate Android bundle
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_protection_pagination_fixtures.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_storage_bridge_fixtures.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-java@v4
+        if: matrix.label == 'published-current'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        if: matrix.label == 'published-current'
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Full Android regression suite on current candidate
+        if: matrix.label == 'published-current'
+        working-directory: android_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --concurrency=1

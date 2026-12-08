@@ -1,0 +1,18 @@
+# Android compatibility automation lab
+
+This branch is evidence-only. No release, key, live account, updater policy, production merge or source-hash registration is authorized.
+
+## Provenance
+The reviewed build input was a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf, not necessarily the source currently reachable by v0.3.18. Published tags are separately pinned. A signed build simulation is not device compatibility certification.
+
+## Roadmap
+1. Read-only inventory, pinned source comparison, reports, conservative A/B/C/D triage and negative tests. Verify release tag immutability, archive checksums and installed bundle provenance before any approval. Treat historical supported versions as individual contracts, not regressions by version number.
+2. Central registry of per-feature reviewed source dependencies, native protocol schemas, adapter revision, ownership requirements and test evidence. Keep all existing gates until equivalent tests pass. Do not authorize based on source hash alone. Unknown dependency or contract fails closed.
+3. Syntax-aware adapter experiments: verify exact unique anchors, then use AST and dependency/call-site review plus behavioral tests. Whole-file replacement must never discard unrelated upstream functionality. For storage and request ownership require device-level negative fixtures, not syntax success. Unknown or ambiguous transformation stays D.
+4. Release-triggered sender in QoL after successful publication, with tag, resolved commit and artifact hashes. Prefer a GitHub App with narrowly scoped cross-repo dispatch permission; alternatively manual dispatch or infrequent reconciliation. Default repository GITHUB_TOKEN cannot generally dispatch to another private repository. Do not add credentials to lab. Android independently verifies release identity and deduplicates by commit and package digest. Cross-repo release wiring needs coordination.
+5. Report-only candidate PR creation with exact source pin, reviewed changes, synchronized assets, version decision, authoritative changelog and test evidence. No version bump for A. B requires review initially; C/D remain blocked. Never merge or publish automatically without explicit approval.
+6. Upstream stable platform capabilities and native bridge schemas: shared storage semantics, explicit foreground/document ownership, adapter modules and shared fixtures, negotiated feature support. Desktop release must not depend on Android approval. Existing APK fallback remains usable; new runtime acceptance requires verified compatibility.
+7. Runtime test expansion: native storage and recovery, cloud/list integrity, multi-WebView, protected and Opened lifecycles, lazy Settings, export/checkpoints, generation metadata, Persona, report links, request ownership, foreground/background, settings persistence, unsupported modules, prior versions and fallback. Reuse Android Flutter and JS fixtures; add isolated behavioral tests against transformed upstream files and disposable emulator/device fixtures. Never treat build success as runtime proof.
+
+## Current limitations
+The initial registry covers selected high-risk adapter sources, not the full transitive feature graph. Inventory is lexical, not AST proof. Class A only means static equivalence to pinned reference; B only means candidate version registration, not approval. All changed tracked files except manifest version fields conservatively require review. Release archives are not verified yet. Historical runs may classify D even for known older versions; no approval is revoked by the lab. Core anchor diagnostics do not execute transformed code or change hashes. No actual Android runtime behavior is asserted by this lab. No production pipeline modified.

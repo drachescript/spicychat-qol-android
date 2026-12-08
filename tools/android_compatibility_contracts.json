@@ -1,0 +1,110 @@
+{
+  "schema": "android-compatibility-lab/v1",
+  "androidBaseline": "b53e57346682f40e21eea14501fc962721068bdd",
+  "reviewedSource": {
+    "version": "0.3.18",
+    "commit": "a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf",
+    "evidence": "Signed build simulation, not device certification"
+  },
+  "bridgeVersion": 1,
+  "allowedMainWorld": [
+    "content/card-token-main.js"
+  ],
+  "metadataOnlyPaths": [
+    "manifest.json"
+  ],
+  "features": [
+    {
+      "id": "storage-restore",
+      "paths": [
+        "content/core.js",
+        "content/main.js"
+      ],
+      "reviewed": [
+        "71133824b239afd126f49d7be9010e73c37f245a",
+        "4dffccfc4039cca25ebc11413cb0e8b2e117c142"
+      ],
+      "risk": "storage integrity and lifecycle"
+    },
+    {
+      "id": "opened-lifecycle",
+      "paths": [
+        "content/opened-chats.js"
+      ],
+      "reviewed": [
+        "e8ba59e702ad0fc30b17b7b6b9a10f96ccaab082"
+      ],
+      "risk": "document ownership and promotion"
+    },
+    {
+      "id": "chat-export",
+      "paths": [
+        "content/chat-export.js"
+      ],
+      "reviewed": [
+        "f6ad7f16d062bc20af4f28b819a9866f1cc3d164"
+      ],
+      "risk": "private storage and checkpoints"
+    },
+    {
+      "id": "generation-metadata",
+      "paths": [
+        "content/generation-metadata-loader.js"
+      ],
+      "reviewed": [
+        "74ffd25f8dec379dca102591ae6c223a36a23367"
+      ],
+      "risk": "native metadata persistence"
+    },
+    {
+      "id": "report-links",
+      "paths": [
+        "content/report-link-collector.js"
+      ],
+      "reviewed": [
+        "a671145bd987859f1c4b4be0cc3277cdb412dc24"
+      ],
+      "risk": "native request scope"
+    },
+    {
+      "id": "settings-lazy",
+      "paths": [
+        "settings/options-section-navigation.js",
+        "settings/options-lazy-tab-cleanup.js",
+        "settings/options-account-sync.js",
+        "settings/features/options-saved-bot-managers.js"
+      ],
+      "reviewed": [
+        "4f448451a4d90cee2b85ad5a4bdecb041d89999b",
+        "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "c24e767513457408d100e304d5f214f25c4e4618",
+        "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced"
+      ],
+      "risk": "lazy initialization and storage"
+    },
+    {
+      "id": "optional-loader",
+      "paths": [
+        "content/on-demand-modules.js"
+      ],
+      "reviewed": [
+        "4be38a4bb86a2ac5e5f8946145f7af7e2e2f2248"
+      ],
+      "risk": "loader contract and request routing"
+    }
+  ],
+  "historical": [
+    {
+      "tag": "v0.3.17",
+      "sha": "b858f9dccf2536d51a3f11b3d26870f55447c63d"
+    },
+    {
+      "tag": "v0.3.18",
+      "sha": "15159ab754c26acd1017966cab135f728eacf7f6"
+    },
+    {
+      "tag": "v0.3.19",
+      "sha": "9db8b0eaabaea6802ce98caebe21f42101f4d5fe"
+    }
+  ]
+}
