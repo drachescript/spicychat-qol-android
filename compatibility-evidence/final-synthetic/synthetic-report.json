@@ -1,0 +1,20 @@
+{
+  "schema": "synthetic-compatibility-integration/v1",
+  "sourceBaseline": "9db8b0eaabaea6802ce98caebe21f42101f4d5fe",
+  "androidBaseline": "ff81e177077eda8a4d1ffb7a479a9b6e74475fe7",
+  "candidateVersion": "0.3.20",
+  "published": false,
+  "synthetic": true,
+  "versionOnly": true,
+  "newRegistryAdmissions": 11,
+  "decision": {
+    "classification": "D",
+    "apkRequired": null,
+    "publicationAllowed": false,
+    "runtimeApproved": false,
+    "reason": "Unverified or inconsistent release identity"
+  },
+  "negativeManifestCases": 2,
+  "runtimeApproval": false,
+  "productionAllowed": false
+}

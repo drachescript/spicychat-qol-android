@@ -1,0 +1,390 @@
+diff --git a/android_app/lib/screens/adaptive_webview_host.dart b/android_app/lib/screens/adaptive_webview_host.dart
+index 9965da6..988e76a 100644
+--- a/android_app/lib/screens/adaptive_webview_host.dart
++++ b/android_app/lib/screens/adaptive_webview_host.dart
+@@ -51,7 +51,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
+     ]);
+   }
+   void _scheduleOpenedMembership() {
+-    if (!const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(widget.bundleService.extensionVersion) || _openedMembershipTimer != null) return;
++    if (!AndroidCompatibilityRegistry.openedLifecycle.contains(widget.bundleService.extensionVersion) || _openedMembershipTimer != null) return;
+     _openedMembershipTimer = Timer(const Duration(milliseconds: 90), () {
+       _openedMembershipTimer = null;
+       if (!mounted) return;
+@@ -92,7 +92,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
+   }
+   int get _now => _clock.elapsedMilliseconds;
+   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
+-      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(widget.bundleService.extensionVersion),
++      enabled: _tabs.enabled, reviewed: AndroidCompatibilityRegistry.multiWebView.contains(widget.bundleService.extensionVersion),
+       now: _now, pressureUntil: _pressureUntil);
+   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
+       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
+diff --git a/android_app/lib/screens/options_screen.dart b/android_app/lib/screens/options_screen.dart
+index a66a221..a85b398 100644
+--- a/android_app/lib/screens/options_screen.dart
++++ b/android_app/lib/screens/options_screen.dart
+@@ -1,3 +1,4 @@
++import '../services/android_compatibility_registry.dart';
+ import 'dart:async';
+ import 'dart:collection';
+ import 'dart:convert';
+@@ -514,7 +515,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
+           if (decoded is Map) {
+             final type = (decoded['type'] ?? '').toString();
+             if (AndroidReportLinks.types.contains(type)) {
+-              if (!const {'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(widget.extensionVersion) ||
++              if (!AndroidCompatibilityRegistry.reportSettings.contains(widget.extensionVersion) ||
+                   !AndroidReportLinks.permitsOptions(type)) {
+                 return {'ok':false};
+               }
+diff --git a/android_app/lib/screens/webview_screen.dart b/android_app/lib/screens/webview_screen.dart
+index e87d204..85c18e3 100644
+--- a/android_app/lib/screens/webview_screen.dart
++++ b/android_app/lib/screens/webview_screen.dart
+@@ -1,3 +1,4 @@
++import '../services/android_compatibility_registry.dart';
+ import 'dart:async';
+ import 'dart:collection';
+ import 'dart:convert';
+@@ -121,7 +122,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
+     final id = _liveDocumentId;
+     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
+         !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
+-        !const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion)) {
++        !AndroidCompatibilityRegistry.retainedStorage.contains(_documentQolVersion)) {
+       return;
+     }
+     final keys = slot.dirtyStorageKeys.toList();
+@@ -153,7 +154,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
+     final host = widget._host, controller = _webController;
+     final id = _liveDocumentId, nav = _navigationSequence, spa = _spaRouteSequence, epoch = _liveLifecycleEpoch;
+     bool current() => mounted && _slotAlive && _foregroundBridge && _lastInjectionVerified &&
+-        !_rendererExitBlocksCurrentWebView && const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) &&
++        !_rendererExitBlocksCurrentWebView && AndroidCompatibilityRegistry.openedLifecycle.contains(_documentQolVersion) &&
+         controller == _webController && id == _liveDocumentId && nav == _navigationSequence &&
+         spa == _spaRouteSequence && epoch == _liveLifecycleEpoch;
+     if (host == null || controller == null || id == null || !current()) return;
+@@ -270,7 +271,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
+         final revision = host._storageRevision;
+         // QoL 0.3.11 applies confirmed deletions, including both Persona
+         // sources. Keep the native deletion fallback until device validation.
+-        if (!const {'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) ||
++        if (!AndroidCompatibilityRegistry.retainedStorage.contains(_documentQolVersion) ||
+             slot.dirtyStorageKeys.isNotEmpty || _flushingRetainedKeys || slot.needsFullStorageRefresh) {
+           await _pushSettingsToWebView();
+         } else {
+@@ -4105,7 +4106,7 @@ $source
+             bool current() => mounted && _slotAlive && _foregroundBridge && !_optionsPageOpen &&
+                 key == _webViewKey && nav == _navigationSequence && spa == _spaRouteSequence &&
+                 controller == _webController && !_rendererExitBlocksCurrentWebView &&
+-                const {'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) && token.isNotEmpty &&
++                AndroidCompatibilityRegistry.reportLinks.contains(_documentQolVersion) && token.isNotEmpty &&
+                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
+                  token == _injectionInProgressToken);
+             if (!current()) return jsonEncode({'ok':false,'error':'Document not ready'});
+@@ -4131,7 +4132,7 @@ $source
+             bool current() => mounted && _slotAlive && key == _webViewKey &&
+                 nav == _navigationSequence && spa == _spaRouteSequence &&
+                 _webController == controller && !_rendererExitBlocksCurrentWebView &&
+-                const {'0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_documentQolVersion) && token.isNotEmpty &&
++                AndroidCompatibilityRegistry.localFeatures.contains(_documentQolVersion) && token.isNotEmpty &&
+                 (_foregroundBridge || metadata) &&
+                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) ||
+                  token == _injectionInProgressToken);
+@@ -4162,7 +4163,7 @@ $source
+             final refresh = type == 'DSQ_OPENED_TEMP_REFRESH';
+             bool current() => mounted && _slotAlive && key == _webViewKey && nav == _navigationSequence &&
+                 spa == _spaRouteSequence && _webController == controller && !_rendererExitBlocksCurrentWebView &&
+-                const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
++                AndroidCompatibilityRegistry.openedLifecycle.contains(version) && _documentQolVersion == version && token.isNotEmpty &&
+                 ((_lastInjectionVerified && token == _lastInjectedDocumentToken) || token == _injectionInProgressToken);
+             if (!current()) return jsonEncode({'ok':false,'error':'Opened document not ready'});
+             if (refresh) {
+diff --git a/android_app/lib/services/android_compatibility_registry.dart b/android_app/lib/services/android_compatibility_registry.dart
+new file mode 100644
+index 0000000..da88c52
+--- /dev/null
++++ b/android_app/lib/services/android_compatibility_registry.dart
+@@ -0,0 +1,19 @@
++// Exact reviewed sets; no semver ranges or implicit future admission.
++class AndroidCompatibilityRegistry {
++  static const privateStorage = <String>{'0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const multiWebView = <String>{'0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const retainedStorage = <String>{'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const openedLifecycle = <String>{'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const localFeatures = <String>{'0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const reportLinks = <String>{'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const reportSettings = <String>{'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const legacyChangelog = <String>{'0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const lazySettings = <String>{'0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++  static const settingsNavigation = <String>{'0.3.18', '0.3.19', '0.3.20'};
++  static const exportCheckpoint = <String>{'0.3.3', '0.3.4', '0.3.5'};
++  static const exportImageLinks = <String>{'0.3.6', '0.3.7', '0.3.8'};
++  static const exportGroupSpeakers = <String>{'0.3.9'};
++  static const exportForeground = <String>{'0.3.10', '0.3.11', '0.3.12', '0.3.13'};
++  static const exportRulebook = <String>{'0.3.14', '0.3.15', '0.3.16'};
++  static const exportCurrent = <String>{'0.3.17', '0.3.18', '0.3.19', '0.3.20'};
++}
+diff --git a/android_app/lib/services/android_private_storage.dart b/android_app/lib/services/android_private_storage.dart
+index 8746347..a7dcea3 100644
+--- a/android_app/lib/services/android_private_storage.dart
++++ b/android_app/lib/services/android_private_storage.dart
+@@ -1,3 +1,4 @@
++import 'android_compatibility_registry.dart';
+ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+@@ -12,7 +13,7 @@ import 'package:path_provider/path_provider.dart';
+ class AndroidPrivateStorage {
+   // DS_ANDROID_037_REVIEWED_VERSIONS: schema 2 quota worker accepts legacy
+   // observations and the 0.3.7 recovery contract. Existing export data is retained.
+-  static const supportedVersions = <String>{'0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'};
++  static const supportedVersions = AndroidCompatibilityRegistry.privateStorage;
+   static bool supportsVersion(String version) => supportedVersions.contains(version);
+   static const channel = MethodChannel('uk.drache.spicychatqol/app_info');
+   static final instance = AndroidPrivateStorage._();
+diff --git a/android_app/lib/services/js_bundle_service.dart b/android_app/lib/services/js_bundle_service.dart
+index 50b5fa3..a673580 100644
+--- a/android_app/lib/services/js_bundle_service.dart
++++ b/android_app/lib/services/js_bundle_service.dart
+@@ -1,3 +1,4 @@
++import 'android_compatibility_registry.dart';
+ import 'dart:convert';
+ 
+ import 'package:crypto/crypto.dart';
+@@ -216,29 +217,29 @@ class JsBundleService extends ChangeNotifier {
+       final normalized = source.replaceAll('\r\n', '\n');
+       final bytes = utf8.encode(normalized);
+       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+-      if (const {'0.3.10', '0.3.11', '0.3.12', '0.3.13'}.contains(_extensionVersion) &&
++      if (AndroidCompatibilityRegistry.exportForeground.contains(_extensionVersion) &&
+           blob == '36d652b2b05ef85d4e61897e20e847d31e0c7264') {
+         return await rootBundle.loadString('assets/native/chat-export-foreground-activity.js');
+       }
+-      if (const {'0.3.14', '0.3.15', '0.3.16'}.contains(_extensionVersion) &&
++      if (AndroidCompatibilityRegistry.exportRulebook.contains(_extensionVersion) &&
+           blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
+         return await rootBundle.loadString('assets/native/chat-export-rulebook-state.js');
+       }
+-      if (const {'0.3.17', '0.3.18', '0.3.19'}.contains(_extensionVersion) &&
++      if (AndroidCompatibilityRegistry.exportCurrent.contains(_extensionVersion) &&
+           blob == 'f6ad7f16d062bc20af4f28b819a9866f1cc3d164') {
+         // Explicit Memory snapshots and verified short checkpoint refresh;
+         // native streaming and existing checkpoint database are preserved.
+         return await rootBundle.loadString('assets/native/chat-export.js');
+       }
+-      if (_extensionVersion == '0.3.9' &&
++      if (AndroidCompatibilityRegistry.exportGroupSpeakers.contains(_extensionVersion) &&
+           blob == '55b263abfee66f0c0e17a4a906bf87ea14a4a0c8') {
+         return await rootBundle.loadString('assets/native/chat-export-group-speakers.js');
+       }
+-      if (const {'0.3.6', '0.3.7', '0.3.8'}.contains(_extensionVersion) &&
++      if (AndroidCompatibilityRegistry.exportImageLinks.contains(_extensionVersion) &&
+           blob == '968aa06be55ad19e81d27e0b00014a8f930c138f') {
+         return await rootBundle.loadString('assets/native/chat-export-image-links.js');
+       }
+-      if (const {'0.3.3', '0.3.4', '0.3.5'}.contains(_extensionVersion) &&
++      if (AndroidCompatibilityRegistry.exportCheckpoint.contains(_extensionVersion) &&
+           blob == '6be614c9bc44944f11499f5cafe548652f2b7b8a') {
+         return await rootBundle.loadString('assets/native/chat-export-checkpoints.js');
+       }
+@@ -1623,13 +1624,13 @@ $earlyMainSource
+       return sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+     }
+     final optionAdapters = <String,(String,String)>{
+-      'settings/options-section-navigation.js':(const {'0.3.18', '0.3.19'}.contains(_extensionVersion) ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
++      'settings/options-section-navigation.js':(AndroidCompatibilityRegistry.settingsNavigation.contains(_extensionVersion) ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
+       'settings/options-lazy-tab-cleanup.js':('3d0c674ae80256e09e15d3f2d03014db8819867a','options-lazy-tools.js'),
+       'settings/options-account-sync.js':('c24e767513457408d100e304d5f214f25c4e4618','options-sync-timing.js'),
+       'settings/features/options-saved-bot-managers.js':('4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced','options-managers.js'),
+     };
+     var lazySupported = false;
+-    if (const {'0.3.17', '0.3.18', '0.3.19'}.contains(_extensionVersion)) {
++    if (AndroidCompatibilityRegistry.lazySettings.contains(_extensionVersion)) {
+       final nav = await loadOptional('settings/options-section-navigation.js','assets/options/options-section-navigation.js');
+       final tools = await loadOptional('settings/options-lazy-tab-cleanup.js','assets/options/options-lazy-tab-cleanup.js');
+       lazySupported = nav != null && tools != null && gitBlob(nav) == optionAdapters['settings/options-section-navigation.js']!.$1 && gitBlob(tools) == '3d0c674ae80256e09e15d3f2d03014db8819867a';
+@@ -1681,7 +1682,7 @@ $earlyMainSource
+         source = _androidCompatOptionsScript(source);
+       }
+       final adapter = optionAdapters[relative];
+-      if (const {'0.3.17', '0.3.18', '0.3.19'}.contains(_extensionVersion) && adapter != null && gitBlob(source) == adapter.$1) {
++      if (AndroidCompatibilityRegistry.lazySettings.contains(_extensionVersion) && adapter != null && gitBlob(source) == adapter.$1) {
+         source = await rootBundle.loadString('assets/native/${adapter.$2}');
+       }
+ 
+diff --git a/android_app/lib/services/qol_update_service.dart b/android_app/lib/services/qol_update_service.dart
+index 847cccb..dc207fa 100644
+--- a/android_app/lib/services/qol_update_service.dart
++++ b/android_app/lib/services/qol_update_service.dart
+@@ -1,3 +1,4 @@
++import 'android_compatibility_registry.dart';
+ import 'dart:async';
+ import 'dart:convert';
+ import 'dart:io';
+@@ -703,7 +704,7 @@ class QolUpdateService extends ChangeNotifier {
+ 
+       if (remoteSha == _activeSha && hasDownloadedBundle &&
+           _activeHasHashes &&
+-          (!const {'0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(_activeVersion) || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
++          (!AndroidCompatibilityRegistry.legacyChangelog.contains(_activeVersion) || await readDownloadedText('CHANGELOG-LEGACY.md') != null)) {
+         await _recordSuccessfulCheck();
+         _status = QolUpdateStatus.upToDate;
+         return;
+@@ -812,7 +813,7 @@ class QolUpdateService extends ChangeNotifier {
+           optionsPage,
+           ..._optionDependenciesFromHtml(optionsHtml),
+           ..._androidOptionsSupportFiles,
+-          if (const {'0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(manifest['version'])) 'CHANGELOG-LEGACY.md',
++          if (AndroidCompatibilityRegistry.legacyChangelog.contains(manifest['version'])) 'CHANGELOG-LEGACY.md',
+         ]);
+         final required = _orderedUnique([
+           ...js,
+diff --git a/android_app/test/android_bundle_rollback_test.dart b/android_app/test/android_bundle_rollback_test.dart
+new file mode 100644
+index 0000000..495cc73
+--- /dev/null
++++ b/android_app/test/android_bundle_rollback_test.dart
+@@ -0,0 +1,74 @@
++import 'dart:convert';
++import 'dart:io';
++import 'package:crypto/crypto.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:shared_preferences/shared_preferences.dart';
++import 'package:spicychat_qol_app/services/qol_update_service.dart';
++
++void main() {
++  TestWidgetsFlutterBinding.ensureInitialized();
++  const channel=MethodChannel('plugins.flutter.io/path_provider');
++  late Directory support;
++  late Directory root;
++  setUp(() async {
++    support=await Directory.systemTemp.createTemp('qol-integration-');
++    root=Directory(support.path+'/qol_updates');
++    await root.create();
++    SharedPreferences.setMockInitialValues({'fixture.user.preference':'keep'});
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel,(call) async=>support.path);
++  });
++  tearDown(() async {
++    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel,null);
++    await support.delete(recursive:true);
++  });
++  Future<void> bundle(String name,String version,{bool corrupt=false}) async {
++    final d=Directory(root.path+'/'+name);
++    await d.create(recursive:true);
++    final contents=<String,String>{
++      'manifest.json':jsonEncode({'version':version,'content_scripts':[{'js':['content/fixture.js']}]}),
++      'options.html':'<!doctype html><title>fixture</title>',
++      'content/fixture.js':'// fixture '+version,
++    };
++    final hashes=<String,String>{};
++    for(final entry in contents.entries){
++      final file=File(d.path+'/'+entry.key);
++      await file.parent.create(recursive:true);
++      await file.writeAsString(entry.value);
++      hashes[entry.key]=sha256.convert(utf8.encode(entry.value)).toString();
++    }
++    if(corrupt) await File(d.path+'/content/fixture.js').writeAsString('tampered');
++    await File(d.path+'/metadata.json').writeAsString(jsonEncode({
++      'schemaVersion':2,'version':version,'sha':version=='0.3.19'?List.filled(40,'a').join():List.filled(40,'b').join(),
++      'runtimeJs':['content/fixture.js'],'runtimeCss':[],'webResources':[],
++      'optionsFiles':['options.html'],'fileHashes':hashes,
++    }));
++  }
++  test('corrupt active bundle recovers verified previous at startup',() async {
++    await bundle('previous','0.3.19');
++    await bundle('current','0.3.20',corrupt:true);
++    final s=QolUpdateService();addTearDown(s.dispose);
++    await s.init();
++    expect(s.hasDownloadedBundle,isTrue);expect(s.activeVersion,'0.3.19');
++    expect(await s.readDownloadedText('content/fixture.js'),'// fixture 0.3.19');
++    expect((await SharedPreferences.getInstance()).getString('fixture.user.preference'),'keep');
++  });
++  test('explicit rollback restores previous and retains preferences',() async {
++    await bundle('previous','0.3.19');
++    await bundle('current','0.3.20');
++    final s=QolUpdateService();addTearDown(s.dispose);await s.init();
++    expect(s.activeVersion,'0.3.20');
++    expect(await s.rollbackToPrevious(),isTrue);
++    expect(s.activeVersion,'0.3.19');
++    expect(await s.readDownloadedText('content/fixture.js'),'// fixture 0.3.19');
++    expect((await SharedPreferences.getInstance()).getString('fixture.user.preference'),'keep');
++  });
++  test('corrupt previous and current fail closed to immutable APK bundle',() async {
++    await bundle('previous','0.3.19',corrupt:true);
++    await bundle('current','0.3.20',corrupt:true);
++    final s=QolUpdateService();addTearDown(s.dispose);await s.init();
++    expect(s.hasDownloadedBundle,isFalse);expect(s.activeSha,isEmpty);
++    expect(await s.readDownloadedText('content/fixture.js'),isNull);
++    expect((await SharedPreferences.getInstance()).getString('fixture.user.preference'),'keep');
++  });
++}
+diff --git a/android_app/test/android_compatibility_registry_test.dart b/android_app/test/android_compatibility_registry_test.dart
+new file mode 100644
+index 0000000..a4d424a
+--- /dev/null
++++ b/android_app/test/android_compatibility_registry_test.dart
+@@ -0,0 +1,38 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:spicychat_qol_app/services/android_compatibility_registry.dart';
++void main() {
++  test('exact legacy admission parity and unknown versions rejected', () {
++    expect(AndroidCompatibilityRegistry.privateStorage, equals(<String>{'0.3.3', '0.3.4', '0.3.5', '0.3.6', '0.3.7', '0.3.8', '0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.privateStorage.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.multiWebView, equals(<String>{'0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.multiWebView.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.retainedStorage, equals(<String>{'0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.retainedStorage.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.openedLifecycle, equals(<String>{'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.openedLifecycle.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.localFeatures, equals(<String>{'0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.localFeatures.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.reportLinks, equals(<String>{'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.reportLinks.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.reportSettings, equals(<String>{'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.reportSettings.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.legacyChangelog, equals(<String>{'0.3.16', '0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.legacyChangelog.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.lazySettings, equals(<String>{'0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.lazySettings.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.settingsNavigation, equals(<String>{'0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.settingsNavigation.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.exportCheckpoint, equals(<String>{'0.3.3', '0.3.4', '0.3.5'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.exportCheckpoint.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.exportImageLinks, equals(<String>{'0.3.6', '0.3.7', '0.3.8'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.exportImageLinks.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.exportGroupSpeakers, equals(<String>{'0.3.9'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.exportGroupSpeakers.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.exportForeground, equals(<String>{'0.3.10', '0.3.11', '0.3.12', '0.3.13'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.exportForeground.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.exportRulebook, equals(<String>{'0.3.14', '0.3.15', '0.3.16'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.exportRulebook.contains(v), isFalse); }
++    expect(AndroidCompatibilityRegistry.exportCurrent, equals(<String>{'0.3.17', '0.3.18', '0.3.19', '0.3.20'}));
++    for (final v in ['', '0.3.21', '0.3.99', 'v0.3.19', '0.3.019', '1.0.0']) { expect(AndroidCompatibilityRegistry.exportCurrent.contains(v), isFalse); }
++  });
++}
+diff --git a/android_app/test/android_private_storage_test.dart b/android_app/test/android_private_storage_test.dart
+index f3a4989..b74378f 100644
+--- a/android_app/test/android_private_storage_test.dart
++++ b/android_app/test/android_private_storage_test.dart
+@@ -38,7 +38,8 @@ void main() {
+     expect(AndroidPrivateStorage.supportsVersion('0.3.17'), isTrue);
+     expect(AndroidPrivateStorage.supportsVersion('0.3.18'), isTrue);
+     expect(AndroidPrivateStorage.supportsVersion('0.3.19'), isTrue);
+-    for (final version in ['0.3.2', '0.3.20', '0.3.50', 'v0.3.5', '']) {
++    expect(AndroidPrivateStorage.supportsVersion('0.3.20'), isTrue);
++    for (final version in ['0.3.2', '0.3.21', '0.3.50', 'v0.3.5', '']) {
+       expect(AndroidPrivateStorage.supportsVersion(version), isFalse);
+     }
+   });
+@@ -64,7 +65,7 @@ void main() {
+     expect(invalid, contains('Invalid private storage scope'));
+   });
+   test('unknown QoL versions and invalid settings action fail before native request', () async {
+-    final incompatible = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: 'https://spicychat.ai', version: '0.3.20');
++    final incompatible = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: 'https://spicychat.ai', version: '0.3.21');
+     expect(incompatible, contains('requires reviewed QoL'));
+     final invalid = await AndroidPrivateStorage.request({'type': 'DS_GENERATION_QUOTA_RESEARCH'}, url: '', version: '0.3.3', settings: true);
+     expect(invalid, contains('Invalid Settings operation'));
