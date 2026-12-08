@@ -1,0 +1,71 @@
+name: Android Central Registry Prototype
+on:
+  push:
+    branches: [compatibility-registry-review]
+  pull_request:
+    branches: [compatibility-automation-lab]
+permissions:
+  contents: read
+jobs:
+  refactor:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ff81e177077eda8a4d1ffb7a479a9b6e74475fe7
+          path: candidate-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: candidate-qol
+          persist-credentials: false
+      - name: Generate exact-preserving central registry
+        run: |
+          python tools/centralize_android_compatibility.py --repo candidate-android
+          mkdir -p evidence
+          git -C candidate-android add -N android_app/lib/services/android_compatibility_registry.dart android_app/test/android_compatibility_registry_test.dart
+          git -C candidate-android diff -- android_app/lib android_app/test > evidence/central-registry.diff
+      - name: Sync current stable QoL and validate assets
+        working-directory: candidate-android
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension ../candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../tools/test_strict_restore_runtime.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Full Flutter regression suite with centralized registrations
+        working-directory: candidate-android/android_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --concurrency=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: central-registry-review-diff
+          path: evidence/
+          retention-days: 3

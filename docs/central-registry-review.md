@@ -1,0 +1,7 @@
+# Compatibility registry prototype — review only
+
+This proposal targets the experimental compatibility branch, never main. It generates a scratch-checkout refactor of Android v0.1.73 (ff81e177077eda8a4d1ffb7a479a9b6e74475fe7) and tests it against pinned QoL 0.3.19. The refactor preserves exact reviewed version sets, all fingerprint gates, foreground/route/ownership checks, and fallback behavior. It does not admit future versions or modify production source.
+
+Prior evidence: [four compatibility cases](https://github.com/drachescript/spicychat-qol-android/actions/runs/48033750424), [patch and provenance checks](https://github.com/drachescript/spicychat-qol-android/actions/runs/48033750533) passed. Five of six targeted runtime files reproduced exactly in historical patch replay; strict reads required manual changes.
+
+New CI checks version-set parity, strict reads, invalid and missing projections, ownership, native revision races, complete Flutter regressions. The generated diff is a review artifact. No signing, publishing, auto-merge or approval. This PR demonstrates a review path; it is not an automatic production patch PR. Cross-repository event transport still needs a separately authorized narrowly scoped credential and upstream coordination. A stable notification schema and read-only replay exist on the lab branch; deduplication key is not yet a persistent delivery ledger. Device tests and complete transitive source attestations remain outstanding.
