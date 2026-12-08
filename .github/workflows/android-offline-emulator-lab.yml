@@ -1,0 +1,87 @@
+name: Android Offline Emulator Compatibility Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['.github/workflows/android-offline-emulator-lab.yml', 'tools/test_offline_emulator.sh']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-offline-emulator-lab
+  cancel-in-progress: false
+jobs:
+  offline-smoke:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ff81e177077eda8a4d1ffb7a479a9b6e74475fe7
+          path: candidate-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: candidate-qol
+          persist-credentials: false
+      - name: Require free runner KVM
+        run: |
+          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Synchronize exact stable assets
+        working-directory: candidate-android
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension ../candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build disposable offline debug APK
+        working-directory: candidate-android/android_app
+        run: |
+          set -euo pipefail
+          test ! -e android/key.properties
+          test ! -e android/upload-keystore.jks
+          chmod +x android/gradlew
+          cat > android/app/src/debug/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+            <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+          </manifest>
+          XML
+          flutter pub get --enforce-lockfile
+          flutter build apk --debug --target-platform android-x64 --no-pub
+      - name: Offline API 35 emulator startup and restart
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tools/test_offline_emulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: offline-emulator-evidence
+          path: evidence/emulator/
+          retention-days: 1
