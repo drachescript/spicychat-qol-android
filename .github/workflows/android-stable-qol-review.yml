@@ -1,0 +1,68 @@
+name: Android Stable QoL Compatibility Review
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: false
+        default: ''
+      source_sha:
+        type: string
+        required: false
+        default: ''
+permissions:
+  contents: read
+jobs:
+  review:
+    if: (github.repository == 'drachescript/spicychat-qol-android' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/compatibility-production-preparation')) || (github.repository == 'drachescript/spicychat-qol-extension' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out trusted reviewed analysis tools
+        uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-android
+          ref: d9fe524b5b6ab65e2464252fa3725becd8c9d312
+          path: reviewer
+          persist-credentials: false
+      - name: Resolve exact published stable release
+        id: source
+        env:
+          TAG: ${{ inputs.tag }}
+          SHA: ${{ inputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if test -n "$TAG" || test -n "$SHA"; then args=(--tag "$TAG" --sha "$SHA"); fi
+          python reviewer/tools/review_stable_qol.py --resolve "${args[@]}" --output evidence/event.json
+          python - <<'PY'
+          import json,os
+          x=json.load(open('evidence/event.json'))
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write('tag='+x['tag']+'\nsha='+x['commit']+'\n')
+          PY
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ steps.source.outputs.sha }}
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify packages and classify review candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python reviewer/tools/review_stable_qol.py --event evidence/event.json --baseline reviewed-qol --candidate candidate-qol --output evidence
+      - name: Upload review evidence (not runtime approval)
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-stable-compatibility-evidence
+          path: evidence/
+          retention-days: 7

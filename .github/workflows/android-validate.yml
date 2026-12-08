@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - compatibility-production-preparation
   pull_request:
     branches:
       - main
@@ -89,6 +90,18 @@ jobs:
       - name: Verify Android shared storage restoration
         shell: pwsh
         run: node android_app/tools/android_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+
+      - name: Verify strict storage and compatibility review contracts
+        shell: pwsh
+        run: |
+          node android_app/tools/android_strict_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          if ($LASTEXITCODE -ne 0) { throw "Strict storage fixtures failed" }
+          python -m unittest discover -s tools -p test_review_stable_qol.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Stable review fixtures failed" }
+          python -m unittest discover -s tools -p test_compatibility_decision.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Compatibility decision fixtures failed" }
+          python -m unittest discover -s tools -p test_release_event.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Release event fixtures failed" }
 
       - name: Flutter regression tests
         working-directory: android_app

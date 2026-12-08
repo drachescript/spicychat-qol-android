@@ -1,0 +1,37 @@
+name: Android Stable QoL Review and Draft
+on:
+  push:
+    branches: [main, compatibility-production-preparation]
+    paths: ['.github/workflows/android-stable-qol-review.yml', '.github/workflows/android-stable-qol-review-and-draft.yml', 'tools/review_stable_qol.py', 'tools/android_reviewed_release.json']
+  schedule:
+    - cron: '23 8 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-stable-qol-review
+  cancel-in-progress: false
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/compatibility-production-preparation'
+    uses: ./.github/workflows/android-stable-qol-review.yml
+  persist:
+    if: github.repository == 'drachescript/spicychat-qol-android' && github.ref == 'refs/heads/main'
+    needs: review
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-stable-compatibility-evidence
+          path: review-evidence
+      - name: Persist review and open draft only when required
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/persist_compatibility_review.py review-evidence
