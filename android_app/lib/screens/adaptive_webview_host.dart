@@ -51,7 +51,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     ]);
   }
   void _scheduleOpenedMembership() {
-    if (!const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18'}.contains(widget.bundleService.extensionVersion) || _openedMembershipTimer != null) return;
+    if (!const {'0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(widget.bundleService.extensionVersion) || _openedMembershipTimer != null) return;
     _openedMembershipTimer = Timer(const Duration(milliseconds: 90), () {
       _openedMembershipTimer = null;
       if (!mounted) return;
@@ -92,7 +92,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   }
   int get _now => _clock.elapsedMilliseconds;
   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
-      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18'}.contains(widget.bundleService.extensionVersion),
+      enabled: _tabs.enabled, reviewed: const {'0.3.9', '0.3.10', '0.3.11', '0.3.12', '0.3.13', '0.3.14', '0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(widget.bundleService.extensionVersion),
       now: _now, pressureUntil: _pressureUntil);
   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '

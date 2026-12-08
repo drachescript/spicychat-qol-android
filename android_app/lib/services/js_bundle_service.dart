@@ -224,7 +224,7 @@ class JsBundleService extends ChangeNotifier {
           blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
         return await rootBundle.loadString('assets/native/chat-export-rulebook-state.js');
       }
-      if (const {'0.3.17', '0.3.18'}.contains(_extensionVersion) &&
+      if (const {'0.3.17', '0.3.18', '0.3.19'}.contains(_extensionVersion) &&
           blob == 'f6ad7f16d062bc20af4f28b819a9866f1cc3d164') {
         // Explicit Memory snapshots and verified short checkpoint refresh;
         // native streaming and existing checkpoint database are preserved.
@@ -357,7 +357,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/core.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '71133824b239afd126f49d7be9010e73c37f245a') {
+      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {
     const ownership = DS.foregroundWorkToken();''', r'''  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {
@@ -378,7 +378,7 @@ class JsBundleService extends ChangeNotifier {
       DS.androidRestoreRevision=revision.revision;
       return {settingsChanged:false,sharedKeysChanged:false};
     }
-    const result = await DS.storageGet(requested);
+    const result = await DS.storageGet(requested, {strict:true});
     const after = await window.flutter_inappwebview.callHandler('androidStorageChangesSince',revision.revision);
     requireCurrent(ownership);
     if(after?.ok!==true || after.revision!==revision.revision)throw Error('Native shared storage changed during restoration');
@@ -1623,13 +1623,13 @@ $earlyMainSource
       return sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
     }
     final optionAdapters = <String,(String,String)>{
-      'settings/options-section-navigation.js':(_extensionVersion == '0.3.18' ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
+      'settings/options-section-navigation.js':(const {'0.3.18', '0.3.19'}.contains(_extensionVersion) ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
       'settings/options-lazy-tab-cleanup.js':('3d0c674ae80256e09e15d3f2d03014db8819867a','options-lazy-tools.js'),
       'settings/options-account-sync.js':('c24e767513457408d100e304d5f214f25c4e4618','options-sync-timing.js'),
       'settings/features/options-saved-bot-managers.js':('4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced','options-managers.js'),
     };
     var lazySupported = false;
-    if (const {'0.3.17', '0.3.18'}.contains(_extensionVersion)) {
+    if (const {'0.3.17', '0.3.18', '0.3.19'}.contains(_extensionVersion)) {
       final nav = await loadOptional('settings/options-section-navigation.js','assets/options/options-section-navigation.js');
       final tools = await loadOptional('settings/options-lazy-tab-cleanup.js','assets/options/options-lazy-tab-cleanup.js');
       lazySupported = nav != null && tools != null && gitBlob(nav) == optionAdapters['settings/options-section-navigation.js']!.$1 && gitBlob(tools) == '3d0c674ae80256e09e15d3f2d03014db8819867a';
@@ -1681,7 +1681,7 @@ $earlyMainSource
         source = _androidCompatOptionsScript(source);
       }
       final adapter = optionAdapters[relative];
-      if (const {'0.3.17', '0.3.18'}.contains(_extensionVersion) && adapter != null && gitBlob(source) == adapter.$1) {
+      if (const {'0.3.17', '0.3.18', '0.3.19'}.contains(_extensionVersion) && adapter != null && gitBlob(source) == adapter.$1) {
         source = await rootBundle.loadString('assets/native/${adapter.$2}');
       }
 

@@ -86,6 +86,10 @@ jobs:
           node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
           if ($LASTEXITCODE -ne 0) { throw "Android native fixtures failed" }
 
+      - name: Verify Android shared storage restoration
+        shell: pwsh
+        run: node android_app/tools/android_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+
       - name: Flutter regression tests
         working-directory: android_app
         shell: pwsh

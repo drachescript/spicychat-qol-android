@@ -4,7 +4,21 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use actual release dates and confirmed build codes, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.73+151
+
+### Compatibility
+- Updated native Android compatibility for QoL 0.3.19, preserving reviewed Chat Export, Report Link Collector, Opened history, lazy Settings and retained WebViews.
+- Preserved the shared composer and automatic image changes while retaining foreground ownership and native request restrictions.
+
+### Storage & Data Safety
+- Retained revision-aware foreground restoration with stricter shared Settings reads, including rejection of malformed folder projections and incomplete or stale reads. Existing saved lists and recovery copies remain protected.
+
+### Known Limitations
+- Desktop-only Persona history and the historical model evidence ledger are not yet available natively. Existing native model metadata remains supported; unconfirmed history is not guessed.
+
 ## v0.1.72+150
+
+Published: 2026-12-07 (UTC).
 
 ### Compatibility
 - Added Android compatibility for QoL 0.3.18 while preserving reviewed Chat Export, saved-list synchronization, protected conversations and retained WebView behavior.

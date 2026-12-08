@@ -514,7 +514,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           if (decoded is Map) {
             final type = (decoded['type'] ?? '').toString();
             if (AndroidReportLinks.types.contains(type)) {
-              if (!const {'0.3.15', '0.3.16', '0.3.17', '0.3.18'}.contains(widget.extensionVersion) ||
+              if (!const {'0.3.15', '0.3.16', '0.3.17', '0.3.18', '0.3.19'}.contains(widget.extensionVersion) ||
                   !AndroidReportLinks.permitsOptions(type)) {
                 return {'ok':false};
               }
