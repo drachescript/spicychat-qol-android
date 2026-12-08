@@ -1,0 +1,23 @@
+{
+  "decision": {
+    "apkRequired": null,
+    "classification": "D",
+    "publicationAllowed": false,
+    "reason": "New or rebuilt source/asset identity requires compatibility review; no inferred runtime authorization",
+    "runtimeApproved": false
+  },
+  "event": {
+    "assets": {
+      "SHA256SUMS.txt": "sha256:fb4ebcf060df09e4f7190f3e710a554cf24eb23d0976b1f521e586a7bd6c69b0",
+      "spicychat-qol-v0.3.18-chrome.zip": "sha256:e0c1ec6e195d583e9561a6cf28ff536caa46ee27e7bffe9a9072d768030a908c",
+      "spicychat-qol-v0.3.18-firefox.zip": "sha256:cff41747ba200c5aad953bf1dd3ad8672e58410ac666d40143560a197a165f6b"
+    },
+    "commit": "15159ab754c26acd1017966cab135f728eacf7f6",
+    "releaseId": 472612909,
+    "repository": "drachescript/spicychat-qol-extension",
+    "schema": "qol-stable-release/v1",
+    "tag": "v0.3.18"
+  },
+  "eventKey": "eed577cff02488bdb03bc7f03eeb6c69feefc06fd8d8b3626b61da490615b2ce",
+  "schema": "android-compatibility-receipt/v1"
+}
