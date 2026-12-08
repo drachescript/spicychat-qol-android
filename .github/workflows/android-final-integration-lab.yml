@@ -1,0 +1,174 @@
+name: Android Final Compatibility Integration Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['.github/workflows/android-final-integration-lab.yml', 'tools/final_integration_candidate.py', 'tools/test_bundle_rollback.dart']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-final-compatibility-integration
+  cancel-in-progress: false
+jobs:
+  integration:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-android
+          ref: ff81e177077eda8a4d1ffb7a479a9b6e74475fe7
+          path: candidate-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify real baseline and negative fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/verify_qol_release.py v0.3.19 9db8b0eaabaea6802ce98caebe21f42101f4d5fe candidate-qol evidence/baseline-release.json
+          python -m unittest discover -s tools -p test_compatibility_decision.py -v
+          python -m unittest discover -s tools -p test_release_event.py -v
+          python -m unittest discover -s tools -p test_compatibility_preparation.py -v
+      - name: Generate exact central registry and synthetic version-only candidate
+        run: |
+          python tools/centralize_android_compatibility.py --repo candidate-android
+          python tools/final_integration_candidate.py --qol candidate-qol --android candidate-android --evidence evidence
+          cp tools/test_bundle_rollback.dart candidate-android/android_app/test/android_bundle_rollback_test.dart
+          git -C candidate-android add -N android_app/lib/services/android_compatibility_registry.dart android_app/test/android_compatibility_registry_test.dart android_app/test/android_bundle_rollback_test.dart
+          git -C candidate-android diff -- android_app/lib android_app/test > evidence/SYNTHETIC-review-only.diff
+          test -s evidence/SYNTHETIC-review-only.diff
+      - name: Require hardware acceleration
+        run: |
+          test -e /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: true
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Sync candidate and run native JavaScript regressions
+        working-directory: candidate-android
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension ../candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node android_app/tools/android_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node ../tools/test_strict_restore_runtime.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Full Flutter regressions including actual rollback
+        working-directory: candidate-android/android_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --concurrency=1
+      - name: Build disposable candidate without network permission
+        working-directory: candidate-android/android_app
+        run: |
+          set -euo pipefail
+          test ! -e android/key.properties
+          chmod +x android/gradlew
+          cat > android/app/src/debug/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+            <uses-permission android:name="android.permission.INTERNET" tools:node="remove"/>
+          </manifest>
+          XML
+          flutter build apk --debug --target-platform android-x64 --no-pub
+      - name: Offline emulator test of generated candidate
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash tools/test_offline_emulator.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: final-integration-evidence
+          path: evidence/
+          retention-days: 3
+  draft:
+    needs: integration
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: final-integration-evidence
+          path: evidence
+      - name: Persist validated synthetic patch and create one draft (lab only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = drachescript/spicychat-qol-android
+          test "$GITHUB_REF" = refs/heads/compatibility-automation-lab
+          python - <<'PY'
+          import json
+          r=json.load(open('evidence/synthetic-report.json'))
+          assert r['synthetic'] is True and r['productionAllowed'] is False and r['decision']['classification']=='D'
+          PY
+          branch=compatibility-final-synthetic-review
+          mkdir -p "$RUNNER_TEMP/synthetic-review"
+          cp evidence/synthetic-report.json evidence/SYNTHETIC-review-only.diff "$RUNNER_TEMP/synthetic-review/"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch origin "$branch"
+            git checkout -B "$branch" "origin/$branch"
+          else
+            git checkout -b "$branch"
+          fi
+          mkdir -p compatibility-evidence/final-synthetic
+          for file in "$RUNNER_TEMP/synthetic-review/"*; do
+            name=$(basename "$file")
+            if test -e "compatibility-evidence/final-synthetic/$name"; then
+              cmp "$file" "compatibility-evidence/final-synthetic/$name"
+            else
+              cp "$file" "compatibility-evidence/final-synthetic/$name"
+            fi
+          done
+          git add compatibility-evidence/final-synthetic
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Record tested synthetic compatibility patch and evidence'
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+          existing=$(gh pr list --state open --base compatibility-automation-lab --head "$branch" --json number --jq '.[0].number // empty')
+          if test -n "$existing"; then
+            test "$(gh pr view "$existing" --json isDraft --jq .isDraft)" = true
+            echo "Duplicate notification reused draft $existing"
+          else
+            gh pr create --draft --head "$branch" --base compatibility-automation-lab --title 'Synthetic next-release compatibility rehearsal — DO NOT MERGE' --body 'Test-only version 0.3.20 derived from pinned 0.3.19, not an actual release. Review-only diff artifact and decision D. Offline emulator and regression gates passed. No production admission, merge or publication.'
+          fi
