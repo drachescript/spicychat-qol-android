@@ -1,0 +1,257 @@
+{
+  "schema": "android-adapter-selection-lab/v1",
+  "androidBaseline": "b53e57346682f40e21eea14501fc962721068bdd",
+  "bridgeVersion": 1,
+  "authority": "shadow-only; no runtime admission",
+  "exportRules": [
+    {
+      "versions": [
+        "0.3.10",
+        "0.3.11",
+        "0.3.12",
+        "0.3.13"
+      ],
+      "source": "36d652b2b05ef85d4e61897e20e847d31e0c7264",
+      "asset": "assets/native/chat-export-foreground-activity.js"
+    },
+    {
+      "versions": [
+        "0.3.14",
+        "0.3.15",
+        "0.3.16"
+      ],
+      "source": "8d5c164aeee5b99aafc32c97fa77820ed2ef7455",
+      "asset": "assets/native/chat-export-rulebook-state.js"
+    },
+    {
+      "versions": [
+        "0.3.17",
+        "0.3.18"
+      ],
+      "source": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164",
+      "asset": "assets/native/chat-export.js"
+    },
+    {
+      "versions": [
+        "0.3.9"
+      ],
+      "source": "55b263abfee66f0c0e17a4a906bf87ea14a4a0c8",
+      "asset": "assets/native/chat-export-group-speakers.js"
+    },
+    {
+      "versions": [
+        "0.3.6",
+        "0.3.7",
+        "0.3.8"
+      ],
+      "source": "968aa06be55ad19e81d27e0b00014a8f930c138f",
+      "asset": "assets/native/chat-export-image-links.js"
+    },
+    {
+      "versions": [
+        "0.3.3",
+        "0.3.4",
+        "0.3.5"
+      ],
+      "source": "6be614c9bc44944f11499f5cafe548652f2b7b8a",
+      "asset": "assets/native/chat-export-checkpoints.js"
+    }
+  ],
+  "settingsRules": [
+    {
+      "path": "settings/options-section-navigation.js",
+      "sources": {
+        "0.3.17": "7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05",
+        "0.3.18": "4f448451a4d90cee2b85ad5a4bdecb041d89999b"
+      },
+      "asset": "assets/native/options-nav.js"
+    },
+    {
+      "path": "settings/options-lazy-tab-cleanup.js",
+      "source": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+      "asset": "assets/native/options-lazy-tools.js"
+    },
+    {
+      "path": "settings/options-account-sync.js",
+      "source": "c24e767513457408d100e304d5f214f25c4e4618",
+      "asset": "assets/native/options-sync-timing.js"
+    },
+    {
+      "path": "settings/features/options-saved-bot-managers.js",
+      "source": "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced",
+      "asset": "assets/native/options-managers.js"
+    }
+  ],
+  "settingsVersions": [
+    "0.3.17",
+    "0.3.18"
+  ],
+  "dependencyPaths": [
+    "content/chat-export.js",
+    "content/core.js",
+    "content/main.js",
+    "content/on-demand-modules.js",
+    "settings/options-section-navigation.js",
+    "settings/options-lazy-tab-cleanup.js",
+    "settings/options-account-sync.js",
+    "settings/features/options-saved-bot-managers.js",
+    "options.html",
+    "options.js",
+    "shared/feature-registry.js",
+    "content/feature-lifecycle.js"
+  ],
+  "snapshots": [
+    {
+      "version": "0.3.4",
+      "commit": "1b2338784da865220e24124d8cef56b02676e647",
+      "files": {
+        "content/chat-export.js": "6be614c9bc44944f11499f5cafe548652f2b7b8a",
+        "content/core.js": "4706b18a1f0cb003a33c646d7f68b74c6d6afd42",
+        "content/main.js": "16bf3bf51a58e7641d56571378c84312d94077c9",
+        "content/on-demand-modules.js": "bc9fc52cd15f98df7095fc426a5843cd1d79ad00",
+        "manifest.json": "8e53c2503d930aa0df86d8eaf8ac2b95d2179079",
+        "settings/options-section-navigation.js": "831baa0e084439405215c6b293514ce530ad9261",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "cce34dc3a57ec4b5efbb39c280b51a7460f37985",
+        "settings/features/options-saved-bot-managers.js": "82f8cf7169e4ca9702b9c6d2bbe859c4abc50797",
+        "options.html": "ec92130737c1d7eefa5609d91ea1893645ff852a",
+        "options.js": "45320db4fbaa82a864013a6cfcde368732ffdeae",
+        "shared/feature-registry.js": "e2bb6e67e084ddeb97e1cbfe3f5b8ed26b596950",
+        "content/feature-lifecycle.js": "c5ce47dcc304318acd8a39e8f1d09449147ab38b"
+      }
+    },
+    {
+      "version": "0.3.10",
+      "commit": "fb66174b4147674678cdb32fc5ce1603534f8cbe",
+      "files": {
+        "content/chat-export.js": "36d652b2b05ef85d4e61897e20e847d31e0c7264",
+        "content/core.js": "bae142bc12d5f130803880587e3cf96f4bfc8258",
+        "content/main.js": "8351564c05525dfdcdfb4314aafdbc17e24772ce",
+        "content/on-demand-modules.js": "c871a18dceb0d646f6ffebf1de9422ae7b1501a2",
+        "manifest.json": "86ff4a5079bff006acc9f24a60c46c2d2ec3d602",
+        "settings/options-section-navigation.js": "8710c7052da491076b2ef48e4a5eb50348e93ef5",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "e5d9909963b68639e7dbd4a30209a40e09374688",
+        "settings/features/options-saved-bot-managers.js": "82f8cf7169e4ca9702b9c6d2bbe859c4abc50797",
+        "options.html": "f1dbc29fa2344ec3b179b72f7e6471e8615b3cf1",
+        "options.js": "45320db4fbaa82a864013a6cfcde368732ffdeae",
+        "shared/feature-registry.js": "1c6cf38845fbec89e8a471e09cb777d90d1f904b",
+        "content/feature-lifecycle.js": "64278deaada00d9ef04d3818726a601b40106203"
+      }
+    },
+    {
+      "version": "0.3.13",
+      "commit": "d8f44204bcf524f755cdc4b5ad7cc31b0adb79b9",
+      "files": {
+        "content/chat-export.js": "36d652b2b05ef85d4e61897e20e847d31e0c7264",
+        "content/core.js": "529191f742cbfe4fc838217d5df6e90c7d9e7694",
+        "content/main.js": "44535e472ca58e60893e70756e0d5d90da0fe19b",
+        "content/on-demand-modules.js": "9c250f9c95dfdd77c3458bfe1236e1c49f92bd93",
+        "manifest.json": "467b0dc8db0bc741a5a94a4d77d16c97fff14237",
+        "settings/options-section-navigation.js": "e1daaaa9a3bc128e8268e895d307aaa71e7d37f4",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "e5d9909963b68639e7dbd4a30209a40e09374688",
+        "settings/features/options-saved-bot-managers.js": "82f8cf7169e4ca9702b9c6d2bbe859c4abc50797",
+        "options.html": "4526d1674899efcdbd19198d0889936d1ba140b4",
+        "options.js": "45320db4fbaa82a864013a6cfcde368732ffdeae",
+        "shared/feature-registry.js": "e0b06660d91bec326b889b860cbe2f0736f7b4a2",
+        "content/feature-lifecycle.js": "c97070367a173bf3dd607c97ff3d521b9db194a5"
+      }
+    },
+    {
+      "version": "0.3.16",
+      "commit": "df44e0ddf84c947479ec0a34ebb92b6b36c943f5",
+      "files": {
+        "content/chat-export.js": "8d5c164aeee5b99aafc32c97fa77820ed2ef7455",
+        "content/core.js": "ecfc87b5fd96744377984f31dbb326882debc4af",
+        "content/main.js": "c80488795db2dbb5d493db757fecadc47b325725",
+        "content/on-demand-modules.js": "bebea401eaeed33d4538a0029773420ec012d593",
+        "manifest.json": "da4503eb1e2714e34689beca4e067468b282a4a9",
+        "settings/options-section-navigation.js": "78140703e9c410209ec321907518337308f80106",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "c24e767513457408d100e304d5f214f25c4e4618",
+        "settings/features/options-saved-bot-managers.js": "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced",
+        "options.html": "78e075c548aa0ce75093d07f477244e8292ff0cb",
+        "options.js": "9987ab07b4acb0c11709251ece381abe3531639f",
+        "shared/feature-registry.js": "85bef7b5bacd16fda74c8cab56d6d5a0121cfa47",
+        "content/feature-lifecycle.js": "c97070367a173bf3dd607c97ff3d521b9db194a5"
+      }
+    },
+    {
+      "version": "0.3.17",
+      "commit": "b858f9dccf2536d51a3f11b3d26870f55447c63d",
+      "files": {
+        "content/chat-export.js": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164",
+        "content/core.js": "71133824b239afd126f49d7be9010e73c37f245a",
+        "content/main.js": "4dffccfc4039cca25ebc11413cb0e8b2e117c142",
+        "content/on-demand-modules.js": "4be38a4bb86a2ac5e5f8946145f7af7e2e2f2248",
+        "manifest.json": "129bd62b189ebfdf3d6817a2622bd8a0fa452b7f",
+        "settings/options-section-navigation.js": "7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "c24e767513457408d100e304d5f214f25c4e4618",
+        "settings/features/options-saved-bot-managers.js": "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced",
+        "options.html": "b8c1e46ce42f309ee80925be502ae2ae82326d90",
+        "options.js": "9987ab07b4acb0c11709251ece381abe3531639f",
+        "shared/feature-registry.js": "36d8d45c61bb4f7a8238970ae8ca1864cbd20116",
+        "content/feature-lifecycle.js": "ac4a8db35f110c0d15fd67b6f48947a68a1b3709"
+      }
+    },
+    {
+      "version": "0.3.18",
+      "commit": "a49a786f1d37ffda7960b2ddcfe2c1fd7458aabf",
+      "files": {
+        "content/chat-export.js": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164",
+        "content/core.js": "71133824b239afd126f49d7be9010e73c37f245a",
+        "content/main.js": "4dffccfc4039cca25ebc11413cb0e8b2e117c142",
+        "content/on-demand-modules.js": "4be38a4bb86a2ac5e5f8946145f7af7e2e2f2248",
+        "manifest.json": "5e7960cea6c76836e8f3a8b55701acbc04be6556",
+        "settings/options-section-navigation.js": "4f448451a4d90cee2b85ad5a4bdecb041d89999b",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "c24e767513457408d100e304d5f214f25c4e4618",
+        "settings/features/options-saved-bot-managers.js": "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced",
+        "options.html": "b8c1e46ce42f309ee80925be502ae2ae82326d90",
+        "options.js": "9987ab07b4acb0c11709251ece381abe3531639f",
+        "shared/feature-registry.js": "36d8d45c61bb4f7a8238970ae8ca1864cbd20116",
+        "content/feature-lifecycle.js": "ac4a8db35f110c0d15fd67b6f48947a68a1b3709"
+      }
+    },
+    {
+      "version": "0.3.18",
+      "commit": "15159ab754c26acd1017966cab135f728eacf7f6",
+      "files": {
+        "content/chat-export.js": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164",
+        "content/core.js": "ea896b5abc7e8bed8ba3b764de16a7eb57af38eb",
+        "content/main.js": "4dffccfc4039cca25ebc11413cb0e8b2e117c142",
+        "content/on-demand-modules.js": "508d315e1e7fe2f4a927c4c5701a76be8886f5ce",
+        "manifest.json": "5e7960cea6c76836e8f3a8b55701acbc04be6556",
+        "settings/options-section-navigation.js": "4f448451a4d90cee2b85ad5a4bdecb041d89999b",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "c24e767513457408d100e304d5f214f25c4e4618",
+        "settings/features/options-saved-bot-managers.js": "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced",
+        "options.html": "7de6bda23a963efe25788d004c7ba761591405ce",
+        "options.js": "9987ab07b4acb0c11709251ece381abe3531639f",
+        "shared/feature-registry.js": "0df18897d35d057b4b33db6630580329d13f7d95",
+        "content/feature-lifecycle.js": "fbdbaeac2673e759dd451eb0bc3158d45d6c64e0"
+      }
+    },
+    {
+      "version": "0.3.19",
+      "commit": "9db8b0eaabaea6802ce98caebe21f42101f4d5fe",
+      "files": {
+        "content/chat-export.js": "f6ad7f16d062bc20af4f28b819a9866f1cc3d164",
+        "content/core.js": "ea896b5abc7e8bed8ba3b764de16a7eb57af38eb",
+        "content/main.js": "4dffccfc4039cca25ebc11413cb0e8b2e117c142",
+        "content/on-demand-modules.js": "508d315e1e7fe2f4a927c4c5701a76be8886f5ce",
+        "manifest.json": "ddc64d081e2aa65345fc8eefdd08d5f9f6d33136",
+        "settings/options-section-navigation.js": "4f448451a4d90cee2b85ad5a4bdecb041d89999b",
+        "settings/options-lazy-tab-cleanup.js": "3d0c674ae80256e09e15d3f2d03014db8819867a",
+        "settings/options-account-sync.js": "c24e767513457408d100e304d5f214f25c4e4618",
+        "settings/features/options-saved-bot-managers.js": "4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced",
+        "options.html": "7de6bda23a963efe25788d004c7ba761591405ce",
+        "options.js": "9987ab07b4acb0c11709251ece381abe3531639f",
+        "shared/feature-registry.js": "0df18897d35d057b4b33db6630580329d13f7d95",
+        "content/feature-lifecycle.js": "fbdbaeac2673e759dd451eb0bc3158d45d6c64e0"
+      }
+    }
+  ]
+}

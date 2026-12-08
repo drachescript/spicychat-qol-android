@@ -46,8 +46,11 @@ jobs:
           ref: ${{ matrix.sha }}
           path: candidate-qol
           persist-credentials: false
-      - name: Classification negative fixtures
-        run: python -m unittest discover -s tools -p test_android_compatibility.py -v
+      - name: Classification and shadow adapter selection fixtures
+        run: |
+          python -m unittest discover -s tools -p test_android_compatibility.py -v
+          python -m unittest discover -s tools -p test_android_adapter_selection.py -v
+          python tools/android_adapter_selection.py
       - name: Generate compatibility evidence
         env:
           CANDIDATE_SHA: ${{ matrix.sha }}
