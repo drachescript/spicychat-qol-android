@@ -359,7 +359,7 @@ function Update-BundleList {
 
     $Entries = [System.Collections.Generic.List[string]]::new()
     foreach ($ScriptPath in $ManifestScripts) {
-        $FileName = [System.IO.Path]::GetFileName(($ScriptPath -replace '/', '\'))
+        $FileName = [System.IO.Path]::GetFileName(($ScriptPath -replace '/', [System.IO.Path]::DirectorySeparatorChar))
         $Entries.Add("    'assets/js/$FileName',")
     }
     $EntriesText = $Entries -join "`r`n"
@@ -381,7 +381,7 @@ function Update-BundleList {
     # Otherwise a new CSS module would be copied into assets but never loaded.
     $CssEntries = [System.Collections.Generic.List[string]]::new()
     foreach ($CssPath in $ManifestStyles) {
-        $FileName = [System.IO.Path]::GetFileName(($CssPath -replace '/', '\\'))
+        $FileName = [System.IO.Path]::GetFileName(($CssPath -replace '/', [System.IO.Path]::DirectorySeparatorChar))
         $CssEntries.Add("    'assets/css/$FileName',")
     }
     $CssEntriesText = $CssEntries -join "`r`n"
@@ -550,8 +550,13 @@ $RoboArgs = @(
     "*.crx"
 )
 
-& robocopy @RoboArgs | Out-Null
-$RoboCopyExitCode = $LASTEXITCODE
+if ($IsLinux) {
+    & rsync -a --delete --exclude=.git --exclude=.github --exclude=node_modules --exclude=build --exclude=dist '--exclude=*.zip' '--exclude=*.apk' '--exclude=*.crx' ($ResolvedSource + '/') ($TargetExtension + '/') | Out-Null
+    $RoboCopyExitCode = if ($LASTEXITCODE -eq 0) { 0 } else { 8 }
+} else {
+    & robocopy @RoboArgs | Out-Null
+    $RoboCopyExitCode = $LASTEXITCODE
+}
 
 if ($RoboCopyExitCode -ge 8) {
     Fail "Could not mirror the extension folder. Robocopy exit code: $RoboCopyExitCode"
@@ -574,7 +579,7 @@ $AllowedJs = [System.Collections.Generic.HashSet[string]]::new(
 $SeenFileNames = @{}
 
 foreach ($RelativePath in $ContentScripts) {
-    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', '\')
+    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     $FileName = [System.IO.Path]::GetFileName($SourceFile)
 
     if ($SeenFileNames.ContainsKey($FileName) -and $SeenFileNames[$FileName] -ne $RelativePath) {
@@ -594,7 +599,7 @@ foreach ($RelativePath in $ContentScripts) {
 # 3) Copy current JS web_accessible_resources too.
 # These are not automatically injected; they are kept available for loader scripts.
 foreach ($RelativePath in $WebResourceJs) {
-    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', '\')
+    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     $FileName = [System.IO.Path]::GetFileName($SourceFile)
 
     if ($SeenFileNames.ContainsKey($FileName) -and $SeenFileNames[$FileName] -ne $RelativePath) {
@@ -629,7 +634,7 @@ $AllowedCss = [System.Collections.Generic.HashSet[string]]::new(
 )
 
 foreach ($RelativePath in $ContentStyles) {
-    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', '\')
+    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     $FileName = [System.IO.Path]::GetFileName($SourceFile)
     [void]$AllowedCss.Add($FileName)
 
@@ -669,7 +674,7 @@ else {
 if ($OptionsPage) {
     New-Item -ItemType Directory -Path $AndroidOptions -Force | Out-Null
 
-    $SourceOptionsHtml = Join-Path $ResolvedSource ($OptionsPage -replace '/', '\')
+    $SourceOptionsHtml = Join-Path $ResolvedSource ($OptionsPage -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     if (-not (Test-Path -LiteralPath $SourceOptionsHtml)) {
         Fail "Extension options page was not found: $OptionsPage"
     }
@@ -829,7 +834,7 @@ if ($BundleSize -gt 262144) {
 
 # 7) Verify the complete current manifest set before allowing a build.
 foreach ($RelativePath in $ContentScripts) {
-    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', '\')
+    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     $FileName = [System.IO.Path]::GetFileName($SourceFile)
     $Destination = Join-Path $AndroidJs $FileName
 
@@ -846,7 +851,7 @@ foreach ($RelativePath in $ContentScripts) {
 }
 
 foreach ($RelativePath in $WebResourceJs) {
-    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', '\')
+    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     $FileName = [System.IO.Path]::GetFileName($SourceFile)
     $Destination = Join-Path $AndroidJs $FileName
 
@@ -856,7 +861,7 @@ foreach ($RelativePath in $WebResourceJs) {
 }
 
 foreach ($RelativePath in $ContentStyles) {
-    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', '\')
+    $SourceFile = Join-Path $ResolvedSource ($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar)
     $FileName = [System.IO.Path]::GetFileName($SourceFile)
     $Destination = Join-Path $AndroidCss $FileName
 
@@ -885,7 +890,7 @@ if (-not $BundleText.Contains("Future<void> reloadAfterQolUpdate()")) {
 }
 
 foreach ($RelativePath in $ContentScripts) {
-    $FileName = [System.IO.Path]::GetFileName(($RelativePath -replace '/', '\'))
+    $FileName = [System.IO.Path]::GetFileName(($RelativePath -replace '/', [System.IO.Path]::DirectorySeparatorChar))
     if (-not $BundleText.Contains("assets/js/$FileName")) {
         Fail "Verification failed: $FileName is not registered in js_bundle_service.dart."
     }

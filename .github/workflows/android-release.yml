@@ -30,7 +30,7 @@ jobs:
            github.event.workflow_run.conclusion == 'success' &&
            github.event.workflow_run.event == 'push' &&
            github.event.workflow_run.head_branch == 'main') }}
-    runs-on: windows-latest
+    runs-on: ubuntu-24.04
     env:
       RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
 
@@ -50,14 +50,14 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          $text = Get-Content -LiteralPath "android_app\pubspec.yaml" -Raw
+          $text = Get-Content -LiteralPath "android_app/pubspec.yaml" -Raw
           $m = [regex]::Match(
             $text,
             '(?m)^version:\s*(\d+\.\d+\.\d+)\+(\d+)\s*$'
           )
 
           if (-not $m.Success) {
-            throw "Could not parse version from android_app\pubspec.yaml."
+            throw "Could not parse version from android_app/pubspec.yaml."
           }
 
           $version = $m.Groups[1].Value
@@ -292,16 +292,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Cache Gradle dependencies and wrapper
+      - name: Gradle managed cache
         if: steps.version.outputs.should_build == 'true'
-        uses: actions/cache@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
-          path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/wrapper/dists
-          key: gradle-deps-${{ runner.os }}-flutter-3.47.9-${{ hashFiles('android_app/android/**/*.gradle*', 'android_app/android/**/gradle-wrapper.properties', 'android_app/android/gradle.properties', 'android_app/pubspec.lock') }}
-          restore-keys: |
-            gradle-deps-${{ runner.os }}-flutter-3.47.9-
+          cache-read-only: false
 
       - name: Set up Flutter
         if: steps.version.outputs.should_build == 'true'
@@ -310,12 +305,26 @@ jobs:
           channel: stable
           flutter-version: '3.47.9'
           cache: true
+          pub-cache: true
 
       # Fail early if Flutter/Gradle/AGP/Kotlin versions drift out of their tested set.
       - name: Check pinned Android toolchain compatibility
         if: steps.version.outputs.should_build == 'true'
         shell: pwsh
         run: python tools/check_android_toolchain.py --check-flutter
+
+      - name: Apply verified Linux compiler settings
+        if: steps.version.outputs.should_build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x android_app/android/gradlew
+          props=android_app/android/gradle.properties
+          printf '\norg.gradle.parallel=true\norg.gradle.caching=true\n' >> "$props"
+          sed -i 's/^kotlin.incremental=false$/kotlin.incremental=true/; s/^kotlin.compiler.execution.strategy=in-process$/kotlin.compiler.execution.strategy=daemon/' "$props"
+          grep -qx 'kotlin.incremental=true' "$props"
+          grep -qx 'kotlin.compiler.execution.strategy=daemon' "$props"
+          printf '\nkotlin.daemon.jvmargs=-Xmx2g\n' >> "$props"
 
       - name: Restore Android signing files
         if: steps.version.outputs.should_build == 'true'
@@ -335,7 +344,7 @@ jobs:
             throw "One or more Android signing secrets are missing."
           }
 
-          $androidDir = Join-Path $env:GITHUB_WORKSPACE "android_app\android"
+          $androidDir = Join-Path $env:GITHUB_WORKSPACE "android_app/android"
           $keystorePath = Join-Path $androidDir "upload-keystore.jks"
           $propertiesPath = Join-Path $androidDir "key.properties"
 
@@ -351,6 +360,12 @@ jobs:
           keyAlias=$env:ANDROID_KEY_ALIAS
           storeFile=../upload-keystore.jks
           "@ | Set-Content -LiteralPath $propertiesPath -Encoding UTF8
+          # Export only the public certificate; never upload or cache the keystore.
+          $certificatePath = Join-Path $env:RUNNER_TEMP "android-release-cert.der"
+          & keytool -exportcert -keystore $keystorePath -storepass:env ANDROID_KEYSTORE_PASSWORD -alias $env:ANDROID_KEY_ALIAS -file $certificatePath
+          if ($LASTEXITCODE -ne 0) { throw 'Could not export expected signing certificate.' }
+          (Get-FileHash -LiteralPath $certificatePath -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP "android-release-cert.sha256")
+          Remove-Item -LiteralPath $certificatePath -Force
 
       - name: Prepare same-version hotfix versionCode
         if: steps.version.outputs.mode == 'hotfix'
@@ -359,7 +374,7 @@ jobs:
           ANDROID_VERSION: ${{ steps.version.outputs.version }}
           ANDROID_VERSION_CODE: ${{ steps.version.outputs.effective_code }}
         run: |
-          $path = "android_app\pubspec.yaml"
+          $path = "android_app/pubspec.yaml"
           $text = Get-Content -LiteralPath $path -Raw
 
           $updated = [regex]::Replace(
@@ -394,7 +409,7 @@ jobs:
         run: |
           $extensionRoot = Join-Path $env:GITHUB_WORKSPACE "spicychat-qol-extension"
 
-          & ".\build_android.ps1" `
+          & "./build_android.ps1" `
             -ExtensionSourceRoot $extensionRoot `
             -NoVersionBump `
             -FreshCiCheckout `
@@ -413,11 +428,11 @@ jobs:
           ANDROID_TAG: ${{ steps.version.outputs.tag }}
         run: |
           $required = @(
-            "output\SpicyChat-QOL-Android-$env:ANDROID_TAG.apk",
-            "output\SpicyChat-QOL-Android-$env:ANDROID_TAG.apk.sha256",
-            "output\SHA256SUMS.txt",
-            "output\update.json",
-            "output\current-version.txt"
+            "output/SpicyChat-QOL-Android-$env:ANDROID_TAG.apk",
+            "output/SpicyChat-QOL-Android-$env:ANDROID_TAG.apk.sha256",
+            "output/SHA256SUMS.txt",
+            "output/update.json",
+            "output/current-version.txt"
           )
 
           foreach ($path in $required) {
@@ -426,12 +441,62 @@ jobs:
             }
           }
 
-          $metadata = Get-Content -LiteralPath "output\update.json" -Raw |
+          $metadata = Get-Content -LiteralPath "output/update.json" -Raw |
             ConvertFrom-Json
 
           if ([int]$metadata.versionCode -ne [int]"${{ steps.version.outputs.effective_code }}") {
             throw "update.json versionCode does not match the effective CI build code."
           }
+
+      - name: Verify signed APK and release metadata integrity
+        if: steps.version.outputs.should_build == 'true'
+        shell: bash
+        env:
+          ANDROID_TAG: ${{ steps.version.outputs.tag }}
+          ANDROID_VERSION: ${{ steps.version.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ steps.version.outputs.effective_code }}
+        run: |
+          set -euo pipefail
+          apk="output/SpicyChat-QOL-Android-${ANDROID_TAG}.apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$RUNNER_TEMP/android-release-cert.txt"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/android-release-badging.txt"
+          python - <<'PY'
+          import hashlib, json, os, pathlib, re, zipfile
+          p = pathlib.Path('output')
+          tmp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          expected = (tmp/'android-release-cert.sha256').read_text().strip().lower()
+          report = (tmp/'android-release-cert.txt').read_text()
+          pattern = r'(?im)^(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?:?) certificate SHA-256 digest:[ \t]*([0-9a-f]{64})[ \t]*$'
+          actual = {m.lower() for m in re.findall(pattern, report)}
+          assert re.fullmatch(r'[0-9a-f]{64}', expected) and actual == {expected}, 'Signing certificate mismatch'
+          m = json.loads((p/'update.json').read_text())
+          tag, version, code = os.environ['ANDROID_TAG'], os.environ['ANDROID_VERSION'], int(os.environ['ANDROID_VERSION_CODE'])
+          assert m['apkFile'] == f'SpicyChat-QOL-Android-{tag}.apk'
+          apk = p/m['apkFile']
+          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+          assert m['packageName'] == 'uk.drache.spicychatqol' and m['minimumAndroidSdk'] == 24
+          assert m['tag'] == tag and m['versionName'] == version and m['versionCode'] == code
+          assert m['sha256'] == digest
+          assert m['apkUrl'].endswith(f'/{tag}/{apk.name}') and m['releaseUrl'].endswith(f'/tag/{tag}')
+          assert (p/'SpicyChat-QOL.apk').read_bytes() == apk.read_bytes()
+          for f in (p/'SHA256SUMS.txt', p/(apk.name+'.sha256'), p/'SpicyChat-QOL.apk.sha256'):
+              assert f.read_text().split()[0] == digest, f'Checksum mismatch: {f}'
+          assert f'versionCode={code}' in (p/'current-version.txt').read_text()
+          badging = (tmp/'android-release-badging.txt').read_text()
+          assert "package: name='uk.drache.spicychatqol'" in badging and f"versionCode='{code}'" in badging
+          root = pathlib.Path('android_app')
+          with zipfile.ZipFile(apk) as z:
+              assert z.testzip() is None
+              for directory in ('js','css','options','native'):
+                  for f in (root/'assets'/directory).iterdir():
+                      if f.is_file() and not f.name.startswith('.'):
+                          name = 'assets/flutter_assets/' + f.relative_to(root).as_posix()
+                          assert hashlib.sha256(z.read(name)).digest() == hashlib.sha256(f.read_bytes()).digest(), f'Stale asset: {name}'
+              for abi in ('armeabi-v7a','arm64-v8a','x86_64'):
+                  assert f'lib/{abi}/libapp.so' in z.namelist(), f'Missing ABI: {abi}'
+          print('Verified signing certificate, version, package, assets, ABIs and release metadata')
+          PY
 
       - name: Verify release source is still current
         if: steps.version.outputs.should_build == 'true'
@@ -583,11 +648,11 @@ jobs:
           gh release upload $tag `
             --repo $repo `
             --clobber `
-            "output\$currentApk" `
-            "output\$currentSha" `
-            "output\SHA256SUMS.txt" `
-            "output\update.json" `
-            "output\current-version.txt"
+            "output/$currentApk" `
+            "output/$currentSha" `
+            "output/SHA256SUMS.txt" `
+            "output/update.json" `
+            "output/current-version.txt"
           if ($LASTEXITCODE -ne 0) {
             throw "Could not upload same-version hotfix assets."
           }
@@ -636,3 +701,10 @@ jobs:
           Write-Host "New versionCode: $env:ANDROID_VERSION_CODE"
           Write-Host "Previous APK:     $oldApk"
           Write-Host "Current APK:      $currentApk"
+
+      - name: Remove signing material
+        if: always()
+        shell: bash
+        run: |
+          rm -f android_app/android/key.properties android_app/android/upload-keystore.jks
+          rm -f "$RUNNER_TEMP/android-release-cert.der" "$RUNNER_TEMP/android-release-cert.sha256" "$RUNNER_TEMP/android-release-cert.txt"

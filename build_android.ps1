@@ -20,7 +20,11 @@ $Project = Join-Path $Root "android_app"
 
 $OutputDir = Join-Path $Root "output"
 
-$DevBuildDir = "D:\Documents\extentions\spicychat-qol\dev_build"
+$DevBuildDir = if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_TEMP) {
+    Join-Path $env:RUNNER_TEMP "android-dev-build"
+} else {
+    "D:\Documents\extentions\spicychat-qol\dev_build"
+}
 
 $FlutterApk = Join-Path $Project "build\app\outputs\flutter-apk\app-release.apk"
 
@@ -28,7 +32,7 @@ $Keystore = Join-Path $Project "android\upload-keystore.jks"
 
 $KeyProperties = Join-Path $Project "android\key.properties"
 
-$Gradlew = Join-Path $Project "android\gradlew.bat"
+$Gradlew = if ($IsLinux) { Join-Path $Project "android/gradlew" } else { Join-Path $Project "android/gradlew.bat" }
 
 $Pubspec = Join-Path $Project "pubspec.yaml"
 
@@ -590,7 +594,11 @@ try {
 
 
 
-        flutter pub get
+        if ($FreshCiCheckout) {
+            flutter pub get --enforce-lockfile
+        } else {
+            flutter pub get
+        }
 
         if ($LASTEXITCODE -ne 0) {
 
