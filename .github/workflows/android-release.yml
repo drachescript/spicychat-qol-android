@@ -195,6 +195,7 @@ jobs:
           Write-Host ""
 
       - name: Require successful validation for release commit
+        id: validated
         if: steps.version.outputs.should_build == 'true'
         shell: pwsh
         env:
@@ -215,6 +216,8 @@ jobs:
                 $run.head_branch -ne 'main') {
               throw 'The matching Android Validate run did not succeed on main.'
             }
+            "run_id=$($run.id)" >> $env:GITHUB_OUTPUT
+            "attempt=$($run.run_attempt)" >> $env:GITHUB_OUTPUT
             Write-Host "Android Validate succeeded for $sourceSha (run $($run.id))."
           } else {
             # Manual same-version hotfixes also need an exact-SHA green check.
@@ -227,6 +230,8 @@ jobs:
             if ($matched.Count -eq 0) {
               throw 'No successful Android Validate run for this exact commit.'
             }
+            "run_id=$($matched[0].id)" >> $env:GITHUB_OUTPUT
+            "attempt=$($matched[0].run_attempt)" >> $env:GITHUB_OUTPUT
             Write-Host "Manual release validated by run $($matched[0].id)."
           }
 
@@ -256,34 +261,32 @@ jobs:
           Write-Host ""
           Write-Host "You can also use workflow_dispatch with force_same_version_hotfix=true."
 
-      - name: Resolve last published stable QoL release
+      - name: Download corresponding successful validation handoff
+        if: steps.version.outputs.should_build == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: android-validation-handoff-${{ steps.validated.outputs.attempt }}
+          path: handoff
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.validated.outputs.run_id }}
+
+      - name: Verify exact published QoL validation identity
         if: steps.version.outputs.should_build == 'true'
         id: qol_source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $r = Invoke-RestMethod -Uri 'https://api.github.com/repos/drachescript/spicychat-qol-extension/releases/latest' -Headers @{ 'User-Agent' = 'SpicyChat-QoL-Android-CI' } -TimeoutSec 30
-          if ($r.draft -or $r.prerelease -or $r.tag_name -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'No valid stable QoL release tag' }
-          "tag=$($r.tag_name)" >> $env:GITHUB_OUTPUT
-      - name: Check out published stable SpicyChat QoL extension
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RUN: ${{ steps.validated.outputs.run_id }}
+          VALIDATION_ATTEMPT: ${{ steps.validated.outputs.attempt }}
+        run: python tools/release_handoff.py consume --run "$VALIDATION_RUN" --attempt "$VALIDATION_ATTEMPT"
+
+      - name: Check out validated published stable SpicyChat QoL extension
         if: steps.version.outputs.should_build == 'true'
         uses: actions/checkout@v4
         with:
           repository: drachescript/spicychat-qol-extension
-          ref: ${{ steps.qol_source.outputs.tag }}
+          ref: ${{ steps.qol_source.outputs.sha }}
           path: spicychat-qol-extension
-      - name: Validate bundled stable QoL source
-        if: steps.version.outputs.should_build == 'true'
-        shell: pwsh
-        env:
-          QOL_TAG: ${{ steps.qol_source.outputs.tag }}
-        run: |
-          $manifest = Get-Content 'spicychat-qol-extension/manifest.json' -Raw | ConvertFrom-Json
-          $publicVersion = if ($manifest.version_name) { [string]$manifest.version_name } else { [string]$manifest.version }
-          $canonicalVersion = [string]$manifest.version
-          if ($canonicalVersion -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or $publicVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid QoL manifest version' }
-          if ([version]$canonicalVersion -ne [version]$publicVersion -or $publicVersion -ne $env:QOL_TAG.Substring(1)) { throw 'Tag and manifest version mismatch' }
-          # The build script syncs and validates this exact checkout once.
+          persist-credentials: false
 
       - name: Set up Java 17
         if: steps.version.outputs.should_build == 'true'
@@ -506,6 +509,14 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not $mainRef -or ($mainRef -split '\s+')[0] -ne $env:RELEASE_SHA) {
             throw 'Main changed during the build; refusing to publish stale APK.'
           }
+
+      - name: Recheck validated QoL identity immediately before publication
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VALIDATION_RUN: ${{ steps.validated.outputs.run_id }}
+          VALIDATION_ATTEMPT: ${{ steps.validated.outputs.attempt }}
+        run: python tools/release_handoff.py recheck --run "$VALIDATION_RUN" --attempt "$VALIDATION_ATTEMPT"
 
       - name: Create release tag on this commit
         if: steps.version.outputs.mode == 'new' && steps.version.outputs.needs_tag == 'true'
