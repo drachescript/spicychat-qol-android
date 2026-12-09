@@ -60,7 +60,7 @@ def main():
     # Build the second tuple's legacy anchor explicitly only for the new source;
     # no source normalization or temporary weakening of upstream strict reads.
     marker='        if (replacements.every((pair) => source.split(pair.$1).length == 2)) {'
-    added="        if (blob == '"+CORE+"') {\n          replacements[1] = (replacements[1].$1.replaceFirst(r'''"+strict_legacy+"''', r'''"+strict_old+"'''), replacements[1].$2);\n        }\n"
+    added="        if (blob == '"+CORE+"') {\n          const legacyReadAnchor = r'''"+strict_legacy+"''';\n          const strictReadAnchor = r'''"+strict_old+"''';\n          replacements[1] = (replacements[1].$1.replaceFirst(legacyReadAnchor, strictReadAnchor), replacements[1].$2);\n        }\n"
     new=one(new,marker,added+marker);new=extend_eq(new,'4422b4a47b6d806881fb68c9805a53547a72a39b',CORE)
     dart=one(dart,f,new);rows.append({'feature':'core','anchors':6,'changedAnchor':'strict storageGet now upstream','scopeBridgePreserved':True})
     # Main has the special account-reset gate in a nested exact set.
