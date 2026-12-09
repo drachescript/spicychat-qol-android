@@ -13,7 +13,7 @@ void main() {
   late Directory root;
   setUp(() async {
     support=await Directory.systemTemp.createTemp('qol-integration-');
-    root=Directory(support.path+'/qol_updates');
+    root=Directory('${support.path}/qol_updates');
     await root.create();
     SharedPreferences.setMockInitialValues({'fixture.user.preference':'keep'});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(channel,(call) async=>support.path);
@@ -23,22 +23,22 @@ void main() {
     await support.delete(recursive:true);
   });
   Future<void> bundle(String name,String version,{bool corrupt=false}) async {
-    final d=Directory(root.path+'/'+name);
+    final d=Directory('${root.path}/$name');
     await d.create(recursive:true);
     final contents=<String,String>{
       'manifest.json':jsonEncode({'version':version,'content_scripts':[{'js':['content/fixture.js']}]}),
       'options.html':'<!doctype html><title>fixture</title>',
-      'content/fixture.js':'// fixture '+version,
+      'content/fixture.js':'// fixture $version',
     };
     final hashes=<String,String>{};
     for(final entry in contents.entries){
-      final file=File(d.path+'/'+entry.key);
+      final file=File('${d.path}/${entry.key}');
       await file.parent.create(recursive:true);
       await file.writeAsString(entry.value);
       hashes[entry.key]=sha256.convert(utf8.encode(entry.value)).toString();
     }
-    if(corrupt) await File(d.path+'/content/fixture.js').writeAsString('tampered');
-    await File(d.path+'/metadata.json').writeAsString(jsonEncode({
+    if(corrupt) await File('${d.path}/content/fixture.js').writeAsString('tampered');
+    await File('${d.path}/metadata.json').writeAsString(jsonEncode({
       'schemaVersion':2,'version':version,'sha':version=='0.3.19'?List.filled(40,'a').join():List.filled(40,'b').join(),
       'runtimeJs':['content/fixture.js'],'runtimeCss':[],'webResources':[],
       'optionsFiles':['options.html'],'fileHashes':hashes,

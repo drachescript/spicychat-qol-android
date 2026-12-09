@@ -445,7 +445,17 @@ if ($ContentScripts -contains 'content/on-demand-modules.js') {
     $BundleSource = Read-Utf8Text $BundleService
     $WebViewSource = Read-Utf8Text (Join-Path $AndroidApp 'lib\screens\webview_screen.dart')
     $ImportAnchor = '    const promise = import(chrome.runtime.getURL(path)).then(() => {'
-    if (-not $LoaderSource.Contains($ImportAnchor) -or
+    # The revised native adapter accepts only this exact reviewed new loader.
+    $LoaderBytes = [System.Text.Encoding]::UTF8.GetBytes($LoaderSource.Replace("`r`n", "`n"))
+    $LoaderHeader = [System.Text.Encoding]::UTF8.GetBytes("blob $($LoaderBytes.Length)`0")
+    $LoaderSha = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $LoaderBlob = [System.BitConverter]::ToString($LoaderSha.ComputeHash([byte[]]($LoaderHeader + $LoaderBytes))).Replace('-', '').ToLowerInvariant()
+    } finally { $LoaderSha.Dispose() }
+    $ReviewedLoader = $LoaderBlob -eq '48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97' -and
+        $LoaderSource.Contains('      return import(chrome.runtime.getURL(path)).then(() => true);') -and
+        $BundleSource.Contains('48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97')
+    if ((-not $LoaderSource.Contains($ImportAnchor) -and -not $ReviewedLoader) -or
         -not $BundleSource.Contains("const importAnchor = '$ImportAnchor';") -or
         -not $BundleSource.Contains("file.endsWith('/on-demand-modules.js')") -or
         -not $BundleSource.Contains('dsLoadOptionalQolModule') -or

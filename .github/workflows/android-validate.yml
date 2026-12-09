@@ -103,6 +103,16 @@ jobs:
           python -m unittest discover -s tools -p test_release_event.py -v
           if ($LASTEXITCODE -ne 0) { throw "Release event fixtures failed" }
 
+      - name: Verify native model and export compatibility
+        shell: pwsh
+        run: |
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export-recovery.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          if ($LASTEXITCODE -ne 0) { throw "Updated native export fixtures failed" }
+          node android_app/tools/android_model_scope_fixtures.js android_app/assets/native/chat-export-recovery.js
+          if ($LASTEXITCODE -ne 0) { throw "Native model scope fixtures failed" }
+          node android_app/tools/android_optional_loader_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/on-demand-modules.js
+          if ($LASTEXITCODE -ne 0) { throw "Native optional loader fixtures failed" }
+
       - name: Flutter regression tests
         working-directory: android_app
         shell: pwsh

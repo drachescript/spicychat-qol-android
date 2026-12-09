@@ -1,8 +1,13 @@
 # Android Changelog
 
-Android APK release history. QoL extension updates have their own changelog and can be installed independently. Dates below are verified GitHub publication dates in UTC. Build numbers are included where confirmed; older release notes sometimes describe a series of changes together, which is explicitly indicated rather than attributed to an unsupported individual version.
+## v0.1.74+152
 
-<!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use actual release dates and confirmed build codes, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
+### Compatibility
+- Adapted the reviewed QoL 0.3.20 source for native storage, retained WebViews, Opened history, Report Link Collector, Chat Export and lazy Settings. Earlier native adapters remain available for their reviewed source versions.
+
+### Storage & Export
+- Preserved account-scoped generation metadata on new observations and rejected mismatched account evidence. Existing unscoped history is not reassigned to another account.
+- Integrated exact message timestamps and distinct model labels into native exports. Native recovery uses the bounded retained cache and exact scoped pending observations; a separate desktop-style historical ledger is not available on Android.
 
 ## v0.1.73+151
 
@@ -18,8 +23,6 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 ## v0.1.72+150
 
-Published: 2026-12-07 (UTC).
-
 ### Compatibility
 - Added Android compatibility for QoL 0.3.18 while preserving reviewed Chat Export, saved-list synchronization, protected conversations and retained WebView behavior.
 - Kept on-demand Settings loading available with the updated QoL navigation, including the new release-note shortcuts to Settings controls.
@@ -28,8 +31,6 @@ Published: 2026-12-07 (UTC).
 - Reduced unnecessary sorting of the local message metadata cache. Required removals of excess cached records are saved even when an update adds no new records. Existing model evidence remains prioritized; historical models are not guessed.
 
 ## v0.1.71+149
-
-Published: 2026-12-07 (UTC).
 
 ### Performance
 - Restored on-demand loading for Android QoL Settings panels and deferred tools. Visiting one section no longer initializes every deferred panel. Saved settings for unopened panels are retained.
@@ -131,8 +132,6 @@ APK: v0.1.66+144. Published: 2026-12-03 (UTC).
 
 ## 0.1.65
 
-Published: 2026-12-03 (UTC).
-
 ### Storage & Data Safety
 - Extended compatibility for the reviewed shared QoL runtime and native private-storage interfaces.
 - Added reliability checks for exact conversation identity, storage validation, protected tab limits and safe cleanup behavior.
@@ -148,8 +147,6 @@ Published: 2026-12-03 (UTC).
 - Added bounded Android chat-list pagination diagnostics without depending on the Inspector extension or introducing extra network requests.
 
 ## 0.1.64
-
-Published: 2026-12-02 (UTC).
 
 ### Navigation & Tabs
 - Improved native shared-storage coordination between Android QoL Options and main/retained WebViews.
@@ -181,8 +178,6 @@ APK: v0.1.63+141. Published: 2026-12-02 (UTC).
 
 ## 0.1.62
 
-Published: 2026-12-02 (UTC).
-
 ### Navigation & Tabs
 - Expanded experimental Android chat tabs with an Adaptive multi-WebView host alongside the lightweight mode.
 - Added a bounded retained-renderer budget and distinguished saved chat tabs from live WebView instances.
@@ -198,8 +193,6 @@ Published: 2026-12-02 (UTC).
 
 ## 0.1.61
 
-Published: 2026-11-30 (UTC).
-
 ### Storage & Data Safety
 - Improved Android storage and runtime diagnostics, including timed storage projections and separate reporting of stale or cancelled reads.
 - Scoped generic storage reads to the current document so normal same-document SPA navigation does not unnecessarily invalidate them.
@@ -212,8 +205,6 @@ Published: 2026-11-30 (UTC).
 - Improved native tab anchor persistence, tab identity checks and saved-tab restoration.
 
 ## 0.1.60
-
-Published: 2026-11-30 (UTC).
 
 ### Compatibility
 - Added compatibility for shared QoL 0.3.6 and 0.3.7, including an updated native Chat Export adapter.
@@ -233,8 +224,6 @@ Published: 2026-11-30 (UTC).
 
 ## 0.1.59
 
-Published: 2026-11-29 (UTC).
-
 ### Storage & Data Safety
 - Added compatibility for shared QoL 0.3.5 while preserving the existing native export, quota and private-storage data.
 
@@ -245,8 +234,6 @@ Published: 2026-11-29 (UTC).
 - Kept full source verification for downloaded updates and added regression tests for guide and asset validation.
 
 ## 0.1.58
-
-Published: 2026-11-28 (UTC).
 
 ### Storage & Data Safety
 - Added compatibility for shared QoL 0.3.4 using the reviewed native quota, storage and export interfaces.
@@ -261,8 +248,6 @@ Published: 2026-11-28 (UTC).
 
 ## 0.1.57
 
-Published: 2026-11-28 (UTC).
-
 ### Storage & Data Safety
 - Added compatibility for shared QoL 0.3.3 with a native private-storage engine for generation quota research and Chat Export captures.
 - Added Android-native Chat Export checkpoints and streaming file delivery, preserving captured history without requiring desktop browser downloads or background workers.
@@ -276,8 +261,6 @@ Published: 2026-11-28 (UTC).
 - Kept generation research, export captures and ordinary synchronized QoL preferences separate.
 
 ## 0.1.56
-
-Published: 2026-11-27 (UTC).
 
 ### Updates & Installation
 - Added compatibility for shared QoL 0.3.2 and aligned Android bundle validation with the public QoL release numbering.
@@ -296,8 +279,6 @@ Published: 2026-11-27 (UTC).
 
 ## 0.1.55
 
-Published: 2026-11-26 (UTC).
-
 ### Storage & Data Safety
 - Added compatibility for shared QoL 0.3.1, including private native Lorebook import and backup job checkpoints.
 - Improved native storage timing diagnostics and standardized App Log timestamps in UTC for correlation with QoL reports.
@@ -315,16 +296,12 @@ Published: 2026-11-26 (UTC).
 
 ## 0.1.54
 
-Published: 2026-11-26 (UTC).
-
 - Updated Android Cloud Sync to match the shared QoL 0.3.0 synchronization interval preferences.
 - Supported the shared 3-, 6-, 12- and 24-hour interval choices, with the 12-hour default.
 - Rechecked automatic synchronization scheduling when Android QoL Options closes after a relevant change.
 - Preserved account, visibility, automatic-sync and existing synchronization ownership checks.
 
 ## 0.1.53
-
-Published: 2026-11-25 (UTC).
 
 - Added native record-count reporting for the Android QoL storage overview.
 - Counted records in supported large stores on a worker isolate and returned summary numbers rather than loading complete records into Settings.
@@ -333,16 +310,12 @@ Published: 2026-11-25 (UTC).
 
 ## 0.1.52
 
-Published: 2026-11-24 (UTC).
-
 - Improved the Android renderer-loss notice and manual recovery controls.
 - Separated renderer death from notice dismissal and prevented a queued recovery banner from appearing over Android or QoL Settings.
 - Avoided querying or stopping an already-dead controller during manual recovery.
 - Preserved explicit recovery behavior rather than silently recreating healthy chats or discarding unfinished work.
 
 ## 0.1.51
-
-Published: 2026-11-23 (UTC).
 
 - Improved Android diagnostic relay handling, including passive browser Long Task observations and native failure categories.
 - Improved diagnostic Promise handling between the live WebView and Android QoL Options.
@@ -351,16 +324,12 @@ Published: 2026-11-23 (UTC).
 
 ## 0.1.50
 
-Published: 2026-11-22 (UTC).
-
 - Added a read-only Cloud Sync storage inspection action to both Android bridges, without making synchronization writes or exposing account credentials.
 - Improved startup injection recovery with a bounded, event-driven fallback for a document that becomes ready without another normal load-stop event.
 - Distinguished successful JavaScript evaluation from confirmed QoL runtime readiness.
 - Preserved trusted document and navigation checks during startup recovery.
 
 ## 0.1.49
-
-Published: 2026-11-22 (UTC).
 
 ### Improvements
 - Expanded Android optional-module loading so newly published, compatible QoL modules can be used without requiring a new APK for every module addition.
@@ -375,8 +344,6 @@ Published: 2026-11-22 (UTC).
 
 ## 0.1.48
 
-Published: 2026-11-22 (UTC).
-
 - Improved native Open Options handling for both Promise-based and callback-based shared QoL calls.
 - Added bounded native runtime metrics, privacy-conscious network failure categories and timing information for QoL bundle loading and hash verification.
 - Improved native bridge epoch and startup-readiness tracking, and corrected Android Command Palette JavaScript compatibility.
@@ -384,15 +351,11 @@ Published: 2026-11-22 (UTC).
 
 ## 0.1.47
 
-Published: 2026-11-20 (UTC).
-
 - Added compatibility for the shared QoL 0.2.89 exact-count functionality using available, verified in-page SpicyChat data instead of desktop background lookups.
 - Added Android-specific compatibility information to user-initiated App Log exports without recording private URLs or chat content.
 - Improved downloaded module compatibility reporting while preserving the existing Android capability restrictions.
 
 ## 0.1.46
-
-Published: 2026-11-20 (UTC).
 
 ### Diagnostics
 - Added a confirmation before clearing the Android App Log, enabled by default.
@@ -409,8 +372,6 @@ Published: 2026-11-20 (UTC).
 - Saved cog-menu preferences locally on Android without changing desktop QoL settings.
 
 ## 0.1.45
-
-Published: 2026-11-18 (UTC).
 
 ### Compatibility
 - Added compatibility for the new on-demand features introduced in shared QoL 0.2.86 and 0.2.87.
@@ -429,8 +390,6 @@ Published: 2026-11-18 (UTC).
 - Updated extension-to-Android build checks to use the same optional-module policy as the app updater.
 
 ## 0.1.44
-
-Published: 2026-11-17 (UTC).
 
 ### Performance
 - Reduced unnecessary WebView health and layout checks after short app switches when the page is healthy.
@@ -452,8 +411,6 @@ Published: 2026-11-17 (UTC).
 
 ## 0.1.43
 
-Published: 2026-11-17 (UTC).
-
 ### Improvements
 - Added an Android bridge for QoL features that load only when their page and settings need them.
 - Added a reviewed allowlist for optional JavaScript modules instead of allowing arbitrary files to run.
@@ -467,8 +424,6 @@ Published: 2026-11-17 (UTC).
 
 ## 0.1.42
 
-Published: 2026-11-17 (UTC).
-
 - Improved WebView and shared QoL bundle integration.
 - Improved Android-specific compatibility handling around the Options screen and page recovery.
 - Added an Android toolchain-check helper for local builds.
@@ -476,36 +431,26 @@ Published: 2026-11-17 (UTC).
 
 ## 0.1.41
 
-Published: 2026-11-09 (UTC).
-
 - Improved Android message long-press actions and their interaction with the native WebView.
 - Updated Android Settings and native controls for newer mobile layouts.
 - Continued chat interaction and recovery improvements without changing saved conversations.
 
 ## 0.1.40
 
-Published: 2026-11-07 (UTC).
-
 - Updated the in-page JavaScript bridge for newer shared QoL behavior.
 - Updated the Android Options bridge to match those runtime changes.
 
 ## 0.1.39
-
-Published: 2026-11-05 (UTC).
 
 - Improved the Android Options bridge and its communication with the active chat WebView.
 - Refined WebView integration and compatibility with shared QoL.
 
 ## 0.1.38
 
-Published: 2026-11-01 (UTC).
-
 - Expanded the Android JavaScript bundle loader for newer shared QoL functionality.
 - Continued separating Android-specific behavior from normal extension updates.
 
 ## 0.1.37
-
-Published: 2026-10-31 (UTC).
 
 - Improved native export confirmation and account detection for shared QoL synchronization.
 
@@ -517,31 +462,21 @@ Published: 2026-10-31 (UTC).
 
 ## 0.1.36
 
-Published: 2026-10-29 (UTC).
-
 - Improved verified text-file downloads on Android.
 
 ## 0.1.35
-
-Published: 2026-10-28 (UTC).
 
 - Improved Android Transfer downloads with verified file delivery instead of trusting a file-picker response.
 
 ## 0.1.34
 
-Published: 2026-10-27 (UTC).
-
 - Moved native export writing and verification off the UI thread; preserved safeguards against overlapping saves.
 
 ## 0.1.33
 
-Published: 2026-10-26 (UTC).
-
 - Improved native file exports by verifying that the selected destination actually contains the saved data; blocked simultaneous save dialogs.
 
 ## 0.1.32
-
-Published: 2026-10-24 (UTC).
 
 - Reduced storage overhead by reading key names without transferring full backups, and improved ordered storage writes between Android views.
 
@@ -553,31 +488,21 @@ Published: 2026-10-24 (UTC).
 
 ## 0.1.31
 
-Published: 2026-10-24 (UTC).
-
 - Reduced storage bridge round trips and batched routine App Log writes.
 
 ## 0.1.30
-
-Published: 2026-10-23 (UTC).
 
 - Added passive renderer-stall diagnostics without extra active WebView probes.
 
 ## 0.1.29
 
-Published: 2026-10-23 (UTC).
-
 - Fixed Android loading of the verified Archive cover image and kept unsupported desktop writer actions unavailable.
 
 ## 0.1.28
 
-Published: 2026-10-21 (UTC).
-
 - Improved the Android Settings interface and added an experimental option to follow development QoL updates instead of stable releases.
 
 ## 0.1.27
-
-Published: 2026-10-21 (UTC).
 
 - Improved Android runtime compatibility, touch handling and native WebView integration.
 
@@ -590,129 +515,87 @@ Published: 2026-10-21 (UTC).
 
 ## 0.1.26
 
-Published: 2026-10-17 (UTC).
-
 - Continued native WebView reliability improvements.
 
 ## 0.1.25
-
-Published: 2026-10-15 (UTC).
 
 - Continued native WebView reliability improvements.
 
 ## 0.1.24
 
-Published: 2026-10-14 (UTC).
-
 - Updated native WebView behavior and navigation.
 
 ## 0.1.23
-
-Published: 2026-10-14 (UTC).
 
 - Improved saved-list Cloud Sync on Android, including blocked bot names and ID-only synchronization without uploading private chat text or archived bot copies.
 
 ## 0.1.22
 
-Published: 2026-10-13 (UTC).
-
 - Improved Android compatibility for optional QoL modules and Settings startup, preventing some pages from getting stuck during initialization.
 
 ## 0.1.21
-
-Published: 2026-10-12 (UTC).
 
 - Updated independent QoL downloads to support the newer modular Settings layout.
 
 ## 0.1.20
 
-Published: 2026-10-11 (UTC).
-
 - Improved WebView recovery under renderer pressure and reduced unnecessary page scans.
 
 ## 0.1.19
-
-Published: 2026-10-07 (UTC).
 
 - Improved long message editing on small screens, keeping Save and Cancel accessible and reducing repeated layout work while typing.
 
 ## 0.1.18
 
-Published: 2026-10-06 (UTC).
-
 - Updated Android long-press actions, composer controls and WebView integration.
 
 ## 0.1.17
-
-Published: 2026-10-04 (UTC).
 
 - Updated chat composer controls.
 
 ## 0.1.16
 
-Published: 2026-10-03 (UTC).
-
 - Corrected Android microphone permission integration.
 
 ## 0.1.15
-
-Published: 2026-10-02 (UTC).
 
 - Improved the Android fallback integration with shared QoL chat, composer and runtime compatibility.
 
 ## 0.1.14
 
-Published: 2026-10-01 (UTC).
-
 - Updated native WebView behavior. A same-version hotfix was also published as build 88.
 
 ## 0.1.13
-
-Published: 2026-09-30 (UTC).
 
 - Updated Android Cloud Sync and the native storage bridge, alongside message long-press improvements.
 
 ## 0.1.12
 
-Published: 2026-09-30 (UTC).
-
 - Updated Android message long-press compatibility and the packaged QoL fallback.
 
 ## 0.1.11
-
-Published: 2026-09-29 (UTC).
 
 - Improved Android APK update and installer integration, including the system file provider.
 
 ## 0.1.10
 
-Published: 2026-09-29 (UTC).
-
 - Refined Android message long-press controls. A same-version hotfix was also published as build 83.
 
 ## 0.1.9
-
-Published: 2026-09-29 (UTC).
 
 - Updated message long-press behavior and compatibility with the packaged QoL runtime.
 
 ## 0.1.8
 
-Published: 2026-09-28 (UTC).
-
 - Updated the Android message long-press controls.
 
 ## 0.1.7
-
-Published: 2026-09-26 (UTC).
 
 - Continued cleanup of the native Android cog and mobile control placement.
 - Improved Android-specific message long-press and clipboard behavior.
 - Added automatic website update-manifest synchronization after successful Android APK releases.
 
 ## 0.1.6
-
-Published: 2026-09-25 (UTC).
 
 ### Improvements
 - Fixed Android Options becoming stuck on Version loading when an incompatible helper could not initialize.
@@ -728,8 +611,6 @@ Published: 2026-09-25 (UTC).
 
 ## 0.1.5
 
-Published: 2026-09-24 (UTC).
-
 ### Updates & Installation
 - Added the shared QoL updater so compatible extension changes can be installed without replacing the Android APK.
 - Added separate Android APK update checks and a manual Check for updates now action.
@@ -743,8 +624,6 @@ Published: 2026-09-24 (UTC).
 
 ## 0.1.4
 
-Published: 2026-09-24 (UTC).
-
 - Improved WebView reliability, navigation and page recovery.
 - Improved communication between the native Android controls and the SpicyChat page.
 - Continued work on the cog, Focus Mode, clipboard support and mobile interactions.
@@ -752,15 +631,11 @@ Published: 2026-09-24 (UTC).
 
 ## 0.1.3
 
-Published: 2026-09-23 (UTC).
-
 - Improved Android update detection and release metadata handling.
 - Improved WebView navigation and recovery.
 - Improved Android build synchronization and native bridge compatibility.
 
 ## 0.1.2
-
-Published: 2026-09-22 (UTC).
 
 ### Updates & Installation
 - Added native Android APK update checking.
@@ -773,16 +648,12 @@ Published: 2026-09-22 (UTC).
 
 ## 0.1.1
 
-Published: 2026-09-21 (UTC).
-
 - Improved the GitHub Actions Android release workflow.
 - Added the local release_next_android helper for preparing new versions.
 - Improved Android diagnostics and compatibility with the shared QoL runtime.
 - Updated the packaged QoL fallback files.
 
 ## 0.1.0
-
-Published: 2026-09-19 (UTC).
 
 ### Updates & Installation
 - Released the first public SpicyChat QoL Android APK.

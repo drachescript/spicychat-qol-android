@@ -225,6 +225,10 @@ class JsBundleService extends ChangeNotifier {
           blob == '8d5c164aeee5b99aafc32c97fa77820ed2ef7455') {
         return await rootBundle.loadString('assets/native/chat-export-rulebook-state.js');
       }
+      if (AndroidCompatibilityRegistry.exportRecovery.contains(_extensionVersion) &&
+          blob == 'd299da8f0385297d0cfda5cb806bd63b25b205d8') {
+        return await rootBundle.loadString('assets/native/chat-export-recovery.js');
+      }
       if (AndroidCompatibilityRegistry.exportCurrent.contains(_extensionVersion) &&
           blob == 'f6ad7f16d062bc20af4f28b819a9866f1cc3d164') {
         // Explicit Memory snapshots and verified short checkpoint refresh;
@@ -279,9 +283,16 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata-loader.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2', '74ffd25f8dec379dca102591ae6c223a36a23367'}.contains(blob)) {
+      if (const {'0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2', '74ffd25f8dec379dca102591ae6c223a36a23367','ef236b123f9bbe0755ae8ea23ae6308debe54fb8'}.contains(blob)) {
         if (source.split(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''').length == 2) {
           source = source.replaceFirst(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''', r'''row.accountScope&&modelFields.some(k=>!!row[k])&&!window.__spicyChatQolAndroidApp?reply.ledgerSaved===1:reply.retained===1''');
+        }
+      }
+      if (blob == 'ef236b123f9bbe0755ae8ea23ae6308debe54fb8') {
+        const oldAck = r'''result?.ok&&result.ledgerSaved===rows.length''';
+        if (source.split(oldAck).length == 2) {
+          source = source.replaceFirst(oldAck, r'''result?.ok&&(window.__spicyChatQolAndroidApp?result.retained===rows.length:result.ledgerSaved===rows.length)''');
+          source = source.replaceFirst('QoL recovered saved generation evidence.', 'QoL recovered generation evidence into the retained Android cache.');
         }
       }
       return source;
@@ -289,9 +300,9 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('settings/feature-panels/personas.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '6327395faa8891e550bc31ca1d411b6f90914692') {
+      if (const {'6327395faa8891e550bc31ca1d411b6f90914692','cbf62443298c9c80d5d9ae7a1d80dc2f86dcb0f1'}.contains(blob)) {
         if (source.split(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''').length == 2) {
-          source = source.replaceFirst(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''', r'''account.replaceChildren(new Option('Persona text only',''));if(typeof nativeAndroidOptionsStorage==='function'&&nativeAndroidOptionsStorage()){suggestionStatus.textContent+=' Android: Persona text suggestions only; desktop history unavailable.';return;}const store=await statsApi();''');
+          source = source.replaceFirst(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''', r'''account.replaceChildren(new Option('Persona text only',''));if(typeof nativeAndroidOptionsStorage==='function'&&nativeAndroidOptionsStorage()){suggestionStatus.textContent+=' Android: desktop Your Stats history unavailable; use the local native history section when present.';return;}const store=await statsApi();''');
         }
       }
       return source;
@@ -358,7 +369,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/core.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb'}.contains(blob)) {
+      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb', '4422b4a47b6d806881fb68c9805a53547a72a39b'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {
     const ownership = DS.foregroundWorkToken();''', r'''  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {
@@ -401,6 +412,23 @@ class JsBundleService extends ChangeNotifier {
         ];
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
+          if (blob == '4422b4a47b6d806881fb68c9805a53547a72a39b') {
+            source += r'''
+;(()=>{const DS=window.DragonScriptQoL;if(!DS?.state||window.__DSQ_TAB_GATE__?.paused)return;
+  DS.readObservedAccountScope=async()=>{
+    if(DS.canStartForegroundWork?.()===false||DS.isQolWorkerTab?.()||window.__DSQ_TAB_GATE__?.paused)return null;
+    const ownership=DS.foregroundWorkToken?.(),path=location.pathname;
+    if(document.documentElement?.getAttribute('data-ds-card-token-main-auth')!=='1')return null;
+    return new Promise(resolve=>{
+      const requestId=crypto.randomUUID(),type='ds-qol-observed-scope-result-v1';let timer;
+      const finish=value=>{clearTimeout(timer);window.removeEventListener(type,on);resolve(value);};
+      const on=e=>{try{const d=JSON.parse(e.detail);if(d.requestId!==requestId)return;if(path!==location.pathname||DS.foregroundWorkCurrent?.(ownership)===false||!/^[a-f0-9]{64}$/.test(d.scope||''))return finish(null);finish({scope:d.scope,importedScope:/^[a-f0-9]{64}$/.test(d.importedScope||'')?d.importedScope:null});}catch{}};
+      timer=setTimeout(()=>finish(null),750);window.addEventListener(type,on);window.dispatchEvent(new CustomEvent('ds-qol-observed-scope-read-v1',{detail:requestId}));
+    });
+  };
+})();
+''';
+          }
         }
       }
       return source;
@@ -409,7 +437,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/main.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725','4dffccfc4039cca25ebc11413cb0e8b2e117c142'}.contains(blob)) {
+      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725','4dffccfc4039cca25ebc11413cb0e8b2e117c142','f6f011ff8b61c49d5364a4ad055a36bfeeba584b'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  function queueAndroidRestore() {''', r'''  window.__dsAndroidOpenedHistoryChanged=()=>{androidDirtyKeys.add(DS.OPENED_KEY);androidDirtyKeys.add(DS.OPENED_META_KEY);queueAndroidRestore();return true;};
   function queueAndroidRestore() {'''),
@@ -417,7 +445,7 @@ class JsBundleService extends ChangeNotifier {
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
         }
-        if (blob == '4dffccfc4039cca25ebc11413cb0e8b2e117c142') {
+        if (const {'4dffccfc4039cca25ebc11413cb0e8b2e117c142','f6f011ff8b61c49d5364a4ad055a36bfeeba584b'}.contains(blob)) {
           const oldAccount = r'''    if (!previous || !previous.foreground || !previous.appVisible || previous.handoff || reason==='account-change') {''';
           if (source.split(oldAccount).length == 2) {
             source = source.replaceFirst(oldAccount, r'''    if(reason==='account-change') DS.androidRestoreRevision=null;
@@ -506,13 +534,26 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/on-demand-modules.js')) {
       // The upstream source is verified before it is bundled or activated.
       const importAnchor = '    const promise = import(chrome.runtime.getURL(path)).then(() => {';
+      // Rebuilt QoL 0.3.20 uses an asynchronous import inside its promise.
+      final loaderBytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
+      const currentImportAnchor = '      return import(chrome.runtime.getURL(path)).then(() => true);';
+      const currentResolverAnchor = '      if (!globalThis.chrome?.runtime?.getURL) { failed.set(name,"Module URL resolver unavailable"); return false; }';
+      final currentLoader = loaderBlob == '48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97' &&
+          source.split(currentImportAnchor).length == 2 && source.split(currentResolverAnchor).length == 2;
       const ensureAnchor = '  function ensure(name) {';
       const listAnchor = '    return list;';
-      if (!source.contains(importAnchor) ||
+      if ((!currentLoader && !source.contains(importAnchor)) ||
           !source.contains(ensureAnchor) ||
           !source.contains(listAnchor)) {
         // Fail closed for unknown upstream source shapes.
         return '// Android rejected an unsupported optional-module loader.';
+      }
+      // The APK never imports browser extension URLs. Retain the upstream
+      // context-invalidated check and route/setting admission, but use the
+      // existing native document-token queue for the actual optional load.
+      if (currentLoader) {
+        source = source.replaceFirst(currentResolverAnchor, '');
       }
       return source
           .replaceFirst(ensureAnchor, r''' 
@@ -557,7 +598,7 @@ class JsBundleService extends ChangeNotifier {
         "creator-tools-integration"
     ].includes(name) || (window.__spicyChatQolAndroidApp && window.__dsAndroidUnavailableOptionalPaths?.includes(MODULES[name]))) return Promise.resolve(false);
 ''')
-          .replaceFirst(importAnchor, r'''
+          .replaceFirst(currentLoader ? currentImportAnchor : importAnchor, currentLoader ? r'''      return androidLoadOptional(path).then(() => true);''' : r'''
     const operation = window.__spicyChatQolAndroidApp
       ? androidLoadOptional(path)
       : import(chrome.runtime.getURL(path));
@@ -1624,7 +1665,9 @@ $earlyMainSource
       return sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
     }
     final optionAdapters = <String,(String,String)>{
-      'settings/options-section-navigation.js':(AndroidCompatibilityRegistry.settingsNavigation.contains(_extensionVersion) ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
+      'settings/options-section-navigation.js': AndroidCompatibilityRegistry.settingsNavigationCurrent.contains(_extensionVersion)
+          ? ('6580fec52e587d3767b1c071fa6df6e31caf31a6','options-nav-current.js')
+          : (AndroidCompatibilityRegistry.settingsNavigation.contains(_extensionVersion) ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
       'settings/options-lazy-tab-cleanup.js':('3d0c674ae80256e09e15d3f2d03014db8819867a','options-lazy-tools.js'),
       'settings/options-account-sync.js':('c24e767513457408d100e304d5f214f25c4e4618','options-sync-timing.js'),
       'settings/features/options-saved-bot-managers.js':('4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced','options-managers.js'),

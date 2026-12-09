@@ -20,6 +20,7 @@ class AndroidLocalFeatureStorage {
   static final _model = RegExp(r'^[a-z0-9][a-z0-9 ._:/+()\-]{0,159}$',caseSensitive:false);
   static String? conversation(Uri uri) => AndroidOpenedLifecycle.trusted(uri) ? _chat.firstMatch(uri.path)?.group(2)?.toLowerCase() : null;
   static bool id(Object? v) => AndroidOpenedLifecycle.validId(v);
+  static bool accountScope(Object? v) => v is String && RegExp(r'^[a-f0-9]{64}$').hasMatch(v);
   static String storageKey(Map<String,dynamic> request) {
     switch (request['type']) {
       case metadataType: return 'messageGenerationMetadata';
@@ -93,6 +94,15 @@ class AndroidLocalFeatureStorage {
       final mid = (value['id'] as String).toLowerCase();
       final scope = (value['conversationId'] as String).toLowerCase();
       final old = map(records[mid]);
+      final incomingAccount = value['accountScope'];
+      if (incomingAccount != null && !accountScope(incomingAccount)) continue;
+      final oldAccount = old['accountScope'];
+      if (oldAccount != null && (!accountScope(oldAccount) || oldAccount != incomingAccount)) continue;
+      // Do not relabel legacy model evidence as belonging to a new account.
+      if (incomingAccount != null && oldAccount == null && modelBearing(old) &&
+          models.any((field) => old[field] is String && (old[field] as String).isNotEmpty && old[field] != value[field])) {
+        continue;
+      }
       if (old['conversationId'] != null && old['conversationId'].toString().toLowerCase() != scope) continue;
       final at = time(value['createdAt'])!;
       final oldAt = time(old['createdAt']);
@@ -100,6 +110,7 @@ class AndroidLocalFeatureStorage {
       final prior = oldAt == at && old['role'] == value['role'] ? old : <String,dynamic>{};
       final next = <String,dynamic>{'id':mid,'conversationId':scope,'createdAt':value['createdAt'],
         'role':value['role'],'updatedAt':now,'modelResponseObserved':prior['modelResponseObserved']==true || value['modelResponseObserved']==true};
+      if (incomingAccount != null) next['accountScope'] = incomingAccount;
       var conflict = prior['conflictingModel']==true || value['conflictingModel']==true;
       for (final field in models) {
         final raw = value[field];
@@ -171,6 +182,7 @@ class AndroidLocalFeatureStorage {
           time(row['createdAt']) != time(value['createdAt'])) {
         continue;
       }
+      if (value['accountScope'] != row['accountScope']) continue;
       if (value['modelResponseObserved'] == true && row['modelResponseObserved'] != true) continue;
       if (models.any((field) => value[field] is String &&
           (value[field] as String).isNotEmpty && row[field] != value[field])) {

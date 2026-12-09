@@ -26,6 +26,26 @@ void main() {
     expect(run(metadata([row()]),{'messageGenerationMetadata':merged['encoded']})['accepted'],0);
     expect(run(metadata([row()]),{'dsSettingV1:enabled':false})['ok'],isFalse);
   });
+  test('scoped cache retains account identity and rejects cross-account or unscoped replacement', () {
+    final account = List.filled(64, 'a').join();
+    final otherAccount = List.filled(64, 'b').join();
+    final first = run(metadata([{...row(model:'Model A'), 'accountScope':account}]),{});
+    final raw = {'messageGenerationMetadata':first['encoded']};
+    expect((jsonDecode(first['encoded'] as String) as Map)[msg]['accountScope'],account);
+    for (final invalid in [row(model:'Model B'), {...row(model:'Model B'),'accountScope':otherAccount}, {...row(model:'Model A'),'accountScope':'bad'}]) {
+      final result=run(metadata([invalid]),raw);
+      expect(result['accepted'],0);
+      expect(result['retained'],0);
+      expect(result.containsKey('encoded'),isFalse);
+    }
+    final same=run(metadata([{...row(model:'Model A'),'accountScope':account}]),raw);
+    expect(same['retained'],1);
+    expect(same['ledgerSaved'],0);
+    final legacy=run(metadata([row(model:'Model A')]),{});
+    final mismatched=run(metadata([{...row(model:'Model B'),'accountScope':account}]),{'messageGenerationMetadata':legacy['encoded']});
+    expect(mismatched['retained'],0);
+    expect(mismatched.containsKey('encoded'),isFalse);
+  });
   test('metadata below caps skips persistence on unchanged input', () {
     final first = run(metadata([row(model:'Model A')]),{});
     final unchanged = run(metadata([row(model:'Model A')]),{'messageGenerationMetadata':first['encoded']});
