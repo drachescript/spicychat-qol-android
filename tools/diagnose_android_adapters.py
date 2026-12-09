@@ -22,7 +22,15 @@ def section(dart,selector):
     return dart[start:start+len(mark)+nxt.start()] if nxt else dart[start:]
 def pairs_for(dart,feature):
     part=section(dart,feature['selector'])
-    pairs=PAIR.findall(part)+DIRECT.findall(part)
+    list_match=re.search(r'const replacements = <\(String, String\)>\[(.*?)\n        \];',part,re.S)
+    # Tuple syntax also appears inside replaceFirst; only parse actual list entries.
+    # Delimiter-bounded raw strings cannot consume a subsequent call.
+    literal=r"((?:(?!''').)*)"
+    pair=re.compile(r"\(r'''"+literal+r"''',\s*r'''"+literal+r"'''\)",re.S)
+    direct=re.compile(r"source\.replaceFirst\(r'''"+literal+r"''',\s*r'''"+literal+r"'''\)",re.S)
+    if not list_match and 'const replacements = <(String, String)>[' in part:
+        list_match=re.search(r'const replacements = <\(String, String\)>\[(.*?)\n      \];',part,re.S)
+    pairs=(pair.findall(list_match[1]) if list_match else [])+direct.findall(part)
     if feature['id']=='opened-and-account-lifecycle':
         m=re.search(r"const oldAccount = r'''(.*?)''';",part,re.S)
         n=re.search(r"source\.replaceFirst\(oldAccount, r'''(.*?)'''\)",part,re.S)

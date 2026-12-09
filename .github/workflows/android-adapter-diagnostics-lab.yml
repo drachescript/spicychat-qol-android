@@ -49,7 +49,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ matrix.tag }}
           SHA: ${{ matrix.sha }}
-        run: python tools/verify_qol_release.py "$TAG" "$SHA" candidate-qol evidence/provenance.json
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          if test "$TAG" = v0.3.19; then
+            python - <<'PY'
+          import json,sys,os
+          sys.path.insert(0,'tools')
+          from verify_qol_release import get
+          api='https://api.github.com/repos/drachescript/spicychat-qol-extension'
+          original='9db8b0eaabaea6802ce98caebe21f42101f4d5fe'
+          current=json.loads(get(api+'/commits/v0.3.19'))['sha']
+          result={'historicalSource':original,'currentTagCommit':current,'historicalReceiptCommit':'a47bb58422028c0dcc30ea4190ccd55e9ee45558','livePackageVerified':False}
+          if current!=original:
+              print('Historical baseline tag moved; original snapshot is not a current published identity.')
+          open('evidence/historical-baseline.json','w').write(json.dumps(result,indent=2))
+          PY
+            if test "$(gh api repos/drachescript/spicychat-qol-extension/commits/v0.3.19 --jq .sha)" = "$SHA"; then
+              python tools/verify_qol_release.py "$TAG" "$SHA" candidate-qol evidence/provenance.json
+            fi
+          else
+            python tools/verify_qol_release.py "$TAG" "$SHA" candidate-qol evidence/provenance.json
+          fi
       - name: Negative fixtures
         run: python -m unittest discover -s tools -p test_android_adapter_diagnostics.py -v
       - name: Analyze exact reviewed adapter fingerprints and replacement contexts
@@ -57,13 +78,20 @@ jobs:
           SHA: ${{ matrix.sha }}
         run: |
           python tools/diagnose_android_adapters.py --android reviewed-android --baseline reviewed-qol --candidate candidate-qol --candidate-sha "$SHA" --output evidence
-      - name: Exercise actual strict restore fixtures on transformed core when available
+      - name: Record baseline strict fixture and candidate registration rejection
+        env:
+          TAG: ${{ matrix.tag }}
         run: |
-          if test -f evidence/adapted/content/core.js; then
-            # The real fixture reads the unadapted source and applies exact Dart replacements itself.
-            node reviewed-android/android_app/tools/android_strict_restore_fixtures.js reviewed-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          set -euo pipefail
+          if test "$TAG" = v0.3.19; then
+            node reviewed-android/android_app/tools/android_strict_restore_fixtures.js reviewed-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js | tee evidence/strict-runtime.log
+          elif test -f evidence/adapted/content/core.js; then
+            if node reviewed-android/android_app/tools/android_strict_restore_fixtures.js reviewed-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js > evidence/strict-runtime.log 2>&1; then
+              echo 'Unexpected admission of new source by current exact fingerprint gate'; exit 1
+            fi
+            grep -E 'AssertionError|assert\(block.includes' evidence/strict-runtime.log
+            echo 'Current exact fingerprint gate rejected new source as expected'
           fi
-        continue-on-error: true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
