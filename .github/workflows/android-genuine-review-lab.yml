@@ -1,0 +1,98 @@
+name: Android Genuine QoL Compatibility Review Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/prepare_genuine_review.py','.github/workflows/android-genuine-review-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  partial-review:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5512cb5a797fdbcf72f668be4f733d2081855ad1
+          path: published-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 8a558b6f257c9429e8dbc0ce3aca51ac9e869662
+          path: reviewer
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 4b81eb7b4345a38b9a5a89a274743e412b35273d
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify refreshed baseline and exact candidate packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python reviewer/tools/review_stable_qol.py --resolve --tag v0.3.21 --sha 4b81eb7b4345a38b9a5a89a274743e412b35273d --output evidence/event.json
+          python reviewer/tools/review_stable_qol.py --event evidence/event.json --baseline reviewed-qol --candidate candidate-qol --output evidence
+          python - <<'PY'
+          import json
+          r=json.load(open('evidence/receipt.json'))
+          assert r['apkBaselineCurrent'] and r['decision']['classification']=='D' and not r['decision']['runtimeApproved']
+          print('PASS refreshed reviewed baseline and conservative new release classification')
+          PY
+      - name: Generate partial review candidate
+        run: |
+          python tools/prepare_genuine_review.py --android published-android --baseline reviewed-qol --candidate candidate-qol --output evidence/partial
+          git -C published-android apply --check ../evidence/partial/partial-runtime-review.diff
+          git -C published-android apply ../evidence/partial/partial-runtime-review.diff
+          git -C published-android apply --check ../evidence/partial/registry-review-only.diff
+          test -z "$(git -C published-android diff -- android_app/pubspec.yaml android_app/lib/services/android_compatibility_registry.dart)"
+      - name: Strict restoration and actual new loader fixtures
+        run: |
+          node published-android/android_app/tools/android_restore_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          node published-android/android_app/tools/android_strict_restore_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          node published-android/android_app/tools/android_optional_loader_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/on-demand-modules.js
+          node tools/test_generation_ack_candidate.js evidence/partial/adapted-generation.js
+          node tools/test_shared_persona_history.js candidate-qol
+          node published-android/android_app/tools/android_model_scope_fixtures.js evidence/partial/chat-export-recovery-review.js
+          node published-android/android_app/tools/android_cloud_export_fixtures.js evidence/partial/chat-export-recovery-review.js published-android/android_app/assets/native/qol-private-engine.js published-android/android_app/assets/js/bridge.js published-android/android_app/assets/options/options-bridge.js
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Scratch sync, no registry admission or APK publication
+        working-directory: published-android
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension ../candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Scratch Dart analysis and native regression
+        working-directory: published-android/android_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --concurrency=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qol-0321-genuine-review-evidence
+          path: evidence/
+          retention-days: 14
