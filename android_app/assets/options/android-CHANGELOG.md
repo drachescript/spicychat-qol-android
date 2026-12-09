@@ -4,6 +4,18 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.75+153
+
+### Compatibility
+- Updated native compatibility for the reviewed QoL 0.3.21 release. Preserved revision-aware shared storage, Opened history, protected conversations, native Chat Export and retained WebViews.
+- Adapted the new Persona Reader dependency to the native document-bound optional module loader. Native backup remains limited to available editor evidence; desktop helper-tab and image-fetch fallbacks are unavailable.
+- Preserved local Persona history, rule previews, storage safety improvements and mobile performance changes. Desktop-only cleanup continues to be isolated from Android.
+
+### Data Safety
+- Preserved strict restoration with the upstream strict-read changes, and revalidated native recovery acknowledgement against the bounded retained cache rather than a desktop ledger.
+- Retained existing export evidence rules, including separate Toolkit labels and rejection of changing account identity. No missing model is guessed.
+- Restored a single matching Android changelog copy while preserving historical release notes.
+
 ## v0.1.74+152
 
 ### Compatibility

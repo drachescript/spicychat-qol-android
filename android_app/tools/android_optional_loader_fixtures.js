@@ -4,7 +4,7 @@ const [dartPath,loaderPath]=process.argv.slice(2);
 const dart=fs.readFileSync(dartPath,'utf8');let raw=fs.readFileSync(loaderPath,'utf8').replace(/\r\n/g,'\n');
 const bytes=Buffer.from(raw),hash=crypto.createHash('sha1').update(Buffer.from('blob '+bytes.length+'\0')).update(bytes).digest('hex');
 const oldImport='    const promise = import(chrome.runtime.getURL(path)).then(() => {';
-if(hash!=='48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97'){
+if(!['48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97','9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8'].includes(hash)){
   // Historical supported fixtures may still use the previous native-loader shape.
   if(raw.includes(oldImport)){console.log('[SKIP] Historical optional loader; existing compatibility checks apply.');process.exit(0);}
   throw Error('Unknown optional loader identity');
@@ -24,4 +24,19 @@ const ctx={window,performance:{now:()=>0},location:{search:'',pathname:'/chats',
 vm.runInNewContext(raw,ctx);const loader=DS.optionalModuleLoader;assert(loader);
 (async()=>{for(const name of ['__proto__','constructor','unknown','archive-community-themes','chat-lorebook-manager','creator-tools-integration','card-workflow'])assert.equal(await loader.ensure(name),false);
 const names=['animation-control','chat-topbar','chat-tags'];for(const name of names)assert(loader.names.includes(name),name);const tasks=names.map(name=>loader.ensure(name));assert.equal(loader.ensure(names[0]),tasks[0]);
-const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();assert.equal(calls.length,2);assert.equal(peak,2);while(pending.length){pending.shift()();await tick();}assert.deepEqual(await Promise.all(tasks),[true,true,true]);assert.equal(calls.length,3);assert.equal(peak,2);assert.equal(loader.getStatus().loaded.length,3);console.log('[PASS] Rebuilt optional loader: native queue, exact document token, blocked paths, deduplication and concurrency cap.');})().catch(e=>{console.error(e);process.exitCode=1;});
+const tick=()=>new Promise(resolve=>setImmediate(resolve));await tick();assert.equal(calls.length,2);assert.equal(peak,2);while(pending.length){pending.shift()();await tick();}assert.deepEqual(await Promise.all(tasks),[true,true,true]);assert.equal(calls.length,3);assert.equal(peak,2);assert.equal(loader.getStatus().loaded.length,3);if(hash==='9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8'){
+  window.__dsAndroidUnavailableOptionalPaths.push('content/persona-reader.js');
+  assert.equal(await loader.ensure('persona-full-backup'),false);
+  assert.equal(calls.length,3);
+  window.__dsAndroidUnavailableOptionalPaths.pop();
+  assert.deepEqual(Array.from(loader.dependencies['persona-full-backup']),['persona-reader']);
+  const backup=loader.ensure('persona-full-backup'),organizer=loader.ensure('persona-organizer');
+  await tick();assert.equal(calls.length,4);assert.equal(calls[3],'content/persona-reader.js');
+  pending.shift()();await tick();assert.equal(calls.length,6);
+  assert.deepEqual(calls.slice(4).sort(),['content/persona-full-backup.js','content/persona-organizer.js']);
+  while(pending.length){pending.shift()();await tick();}
+  assert.deepEqual(await Promise.all([backup,organizer]),[true,true]);assert.equal(peak,2);
+  assert.equal(loader.getStatus().loaded.length,6);
+  console.log('[PASS] Shared Persona Reader: dependency rejection, deduplicated reader, dependent load ordering.');
+}
+console.log('[PASS] Rebuilt optional loader: native queue, exact document token, blocked paths, deduplication and concurrency cap.');})().catch(e=>{console.error(e);process.exitCode=1;});

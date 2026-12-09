@@ -1051,7 +1051,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if(!context.pendingPromise)context.pendingPromise=DS.storageGet(key,{strict:true}).then(data=>data?.[key]||{}).catch(()=>null);
     const pending=await context.pendingPromise;
     const after=await DS.readObservedAccountScope?.();
-    if(!pending||typeof pending!=='object'||Array.isArray(pending)||Object.keys(pending).length>128||after?.scope!==identity.scope||!exportSameChat(ids)||DS.canStartForegroundWork?.()===false){context.budget=0;return;}
+    if(!pending||typeof pending!=='object'||Array.isArray(pending)||Object.keys(pending).length>128||after?.scope!==identity.scope||after?.importedScope!==current.importedScope||!exportSameChat(ids)||DS.canStartForegroundWork?.()===false){context.budget=0;return;}
     for(const m of missing){
       const id=m.id.toLowerCase(),at=exportMessageTimestamp(m.createdAt),r=pending[`${id}:${at}`];
       if(!r||r.id!==id||r.conversationId!==ids.conversationId||r.createdAt!==at||r.accountScope!==identity.scope||r.role!=='bot'||r.modelResponseObserved!==true)continue;

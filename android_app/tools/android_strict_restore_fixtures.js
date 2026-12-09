@@ -7,6 +7,11 @@ const block=dart.split("if (file.endsWith('/core.js')) {")[1].split("if (file.en
 const blob=crypto.createHash('sha1').update('blob '+Buffer.byteLength(raw)+'\0').update(raw).digest('hex');
 assert(block.includes("'"+blob+"'"));
 let src=raw;const pairs=[...block.matchAll(/\(r'''([\s\S]*?)''',\s*r'''([\s\S]*?)'''\)/g)];assert.equal(pairs.length,6);
+if (blob === '8672100c0e683f6983cc3d90a4e6496660f9bcc8') {
+  const strict=block.match(/const strictRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
+  const legacy=block.match(/const legacyRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
+  assert(strict&&legacy);assert.equal(src.split(strict).length,2);src=src.replace(strict,()=>legacy);
+}
 for(const [,a,b] of pairs){assert.equal(src.split(a).length,2);src=src.replace(a,()=>b);}
 const start=src.indexOf('  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {'),end=src.indexOf('\n  function rebuildBlockedStateFromCache()',start);assert(start>=0&&end>start);
 function harness(){

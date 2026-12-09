@@ -14,6 +14,11 @@ assert.equal(pairs.length,6);
 const bytes = Buffer.from(core);
 const hash = require('node:crypto').createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 assert(block.includes(`'${hash}'`),'Core source has not been reviewed for this adapter');
+if (hash === '8672100c0e683f6983cc3d90a4e6496660f9bcc8') {
+  const strict=block.match(/const strictRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
+  const legacy=block.match(/const legacyRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
+  assert(strict&&legacy);assert.equal(core.split(strict).length,2);core=core.replace(strict,()=>legacy);
+}
 for(const [,old,next] of pairs){assert.equal(core.split(old).length,2,'Unique adapter anchor required');core=core.replace(old,()=>next);}
 const a=core.indexOf('  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {');
 const b=core.indexOf('\n  function rebuildBlockedStateFromCache()',a);

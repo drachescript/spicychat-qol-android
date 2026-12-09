@@ -452,9 +452,9 @@ if ($ContentScripts -contains 'content/on-demand-modules.js') {
     try {
         $LoaderBlob = [System.BitConverter]::ToString($LoaderSha.ComputeHash([byte[]]($LoaderHeader + $LoaderBytes))).Replace('-', '').ToLowerInvariant()
     } finally { $LoaderSha.Dispose() }
-    $ReviewedLoader = $LoaderBlob -eq '48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97' -and
+    $ReviewedLoader = $LoaderBlob -in @('48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8') -and
         $LoaderSource.Contains('      return import(chrome.runtime.getURL(path)).then(() => true);') -and
-        $BundleSource.Contains('48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97')
+        $BundleSource.Contains($LoaderBlob)
     if ((-not $LoaderSource.Contains($ImportAnchor) -and -not $ReviewedLoader) -or
         -not $BundleSource.Contains("const importAnchor = '$ImportAnchor';") -or
         -not $BundleSource.Contains("file.endsWith('/on-demand-modules.js')") -or

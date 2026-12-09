@@ -134,6 +134,11 @@ class QolUpdateService extends ChangeNotifier {
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
       if (hash == reviewed[relative]) return null;
     }
+    if (relative == 'content/persona-reader.js') {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      return hash == '8aee1d1fbb1aac91a7fbb1dca68c95efac550052' ? null : 'unreviewed Persona Reader source';
+    }
     if (relative == 'content/report-link-collector.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
@@ -328,7 +333,7 @@ class QolUpdateService extends ChangeNotifier {
         '    const promise = import(chrome.runtime.getURL(path)).then(() => {';
     final loaderBytes = utf8.encode((loaderSource ?? '').replaceAll('\r\n','\n'));
     final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
-    final reviewedLoader = loaderBlob == '48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97' &&
+    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8'}.contains(loaderBlob) &&
         loaderSource != null && loaderSource.contains('      return import(chrome.runtime.getURL(path)).then(() => true);');
     if (loaderSource == null ||
         (!reviewedLoader && !loaderSource.contains(importAnchor)) ||
