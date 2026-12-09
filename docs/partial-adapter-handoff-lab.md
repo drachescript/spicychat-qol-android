@@ -1,0 +1,9 @@
+# Partial patch and handoff research — experimental
+
+Pinned Android baseline 4d36f679; original reviewed QoL 9db8b0ea; rebuilt QoL v0.3.20 b780433. The first genuine 4681fbd result is separate evidence. No active registrations, publication or main writes.
+
+The partial patch artifact adds three proposed exact source fingerprints (core, main, generation metadata). It preserves the main.js special account-reset gate and withholds Persona guard removal, whole-file replacement fingerprints and all registry admissions. Native Chat Export and Settings navigation have clean textual three-way merges; clean syntax and narrow fixtures are not complete semantic proof. The current full candidate asset synchronization failed on the intentionally unchanged loader contract, demonstrating a genuine build blocker. The isolated loader experiment generates an exact-source review diff, reuses the native two-request queue and exercises the new promise/context-invalidated control flow without modifying build or updater gates.
+
+The handoff experiment validates exact stable release metadata and immutable receipt digest/run-attempt identity; no dispatch is performed. A scoped GitHub App actions-write credential would be needed for immediate Android-owned workflow dispatch. Existing daily/manual reconciliation remains. Six-hour reconciliation would imply four checks/day and nominal three-hour mean wait under a uniform arrival model; no schedule change is made.
+
+The next genuine APK release must emit trusted exact receipt evidence and the actual manual patch must be compared against these proposals. No current 0.1.74 oracle exists at the start of this batch. Record actual source, native edits, fingerprint proposals accepted/rejected, test failures and hands-on time; do not invent savings. Hotfix tag attestation, full physical-device compatibility and live cross-WebView behavior remain unverified.

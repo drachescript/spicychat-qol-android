@@ -1,0 +1,44 @@
+name: Android Optional Loader Contract Rehearsal
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/prepare_loader_review.py','tools/test_loader_review.js','.github/workflows/android-loader-review-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  loader:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d36f67915af1428f0c4e325b23ee3c32de7dab2
+          path: reviewed-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          path: candidate-qol
+          persist-credentials: false
+      - name: Prepare exact loader adaptation without altering production gates
+        run: python tools/prepare_loader_review.py --android reviewed-android --baseline reviewed-qol --candidate candidate-qol --output evidence
+      - name: Offline isolated actual loader fixture
+        run: node tools/test_loader_review.js evidence/review-only-loader.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loader-contract-review-evidence
+          path: evidence/
+          retention-days: 7
