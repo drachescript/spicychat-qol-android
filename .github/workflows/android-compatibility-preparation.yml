@@ -78,7 +78,7 @@ jobs:
           - tag: v0.3.18
             sha: 15159ab754c26acd1017966cab135f728eacf7f6
           - tag: v0.3.20
-            sha: 4681fbdac618f83e26e8d2f991503c0b77f74868
+            sha: b7804331855e495c1ee0ef56efc3dd583a1dbd94
     steps:
       - uses: actions/checkout@v4
         with:

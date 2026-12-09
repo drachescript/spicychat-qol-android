@@ -1,0 +1,79 @@
+name: Android Persona and Reviewed Baseline Refresh Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/diagnose_persona_retirement.py','tools/test_shared_persona_history.js','tools/review_baseline_refresh.py','tools/test_review_baseline_refresh.py','.github/workflows/android-persona-baseline-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  persona:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d36f67915af1428f0c4e325b23ee3c32de7dab2
+          path: reviewed-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify current rebuilt stable package identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/verify_qol_release.py v0.3.20 b7804331855e495c1ee0ef56efc3dd583a1dbd94 candidate-qol evidence/provenance.json
+      - name: Analyze actual upstream history implementation and old Android guard
+        run: python tools/diagnose_persona_retirement.py --android reviewed-android --baseline reviewed-qol --candidate candidate-qol --candidate-sha b7804331855e495c1ee0ef56efc3dd583a1dbd94 --output evidence/persona.json
+      - name: Run pure shared rule engine fixtures
+        run: node tools/test_shared_persona_history.js candidate-qol
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: persona-retirement-evidence
+          path: evidence/
+          retention-days: 7
+  baseline:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a47bb58422028c0dcc30ea4190ccd55e9ee45558
+          path: reviewed-evidence
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: reviewed-qol
+          persist-credentials: false
+      - name: Baseline refresh negative and duplicate fixtures
+        run: python -m unittest discover -s tools -p test_review_baseline_refresh.py -v
+      - name: Independently reconstruct current approved APK baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/review_baseline_refresh.py --evidence reviewed-evidence --qol reviewed-qol --output evidence/baseline-refresh.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reviewed-baseline-refresh-evidence
+          path: evidence/
+          retention-days: 7

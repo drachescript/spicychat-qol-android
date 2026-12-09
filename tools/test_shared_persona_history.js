@@ -1,0 +1,26 @@
+'use strict';
+// Execute only the explicitly reviewed pure rule engine with invented IDs, no live accounts.
+const assert=require('node:assert/strict'),path=require('node:path');
+const engine=require(path.resolve(process.argv[2],'shared/persona-rules.js'));
+const bot='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', other='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const a='cccccccc-cccc-4ccc-8ccc-cccccccccccc', b='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+const conv='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', conv2='ffffffff-ffff-4fff-8fff-ffffffffffff';
+const row={bot,conversation:conv,persona:a,lastAt:200,userAt:100,name:'Fixture bot'};
+const group=(...rows)=>({rows:Object.fromEntries(rows.map((r,i)=>[i,r]))});
+const choice=g=>engine.nativeHistoryChoice(g,bot);
+assert.deepEqual(choice(group(row)),{state:'observed',persona:a,at:200});
+assert.equal(choice(group()).state,'none');
+assert.equal(choice(group({...row,bot:other})).state,'none');
+assert.equal(choice(group({...row,userAt:undefined})).state,'review');
+assert.equal(choice(group({...row,userAt:201})).state,'review');
+assert.equal(choice(group({...row,conflict:true})).state,'review');
+assert.equal(choice({...group(row),limited:true}).state,'review');
+assert.equal(choice(group({...row,persona:'bad'})).state,'review');
+assert.equal(choice(group({...row,lastAt:null})).state,'review');
+assert.equal(choice(group(row,{...row,conversation:conv2,persona:b,lastAt:300})).state,'review');
+assert.equal(choice(group(row,{...row,conversation:conv2,persona:b,lastAt:200})).state,'review');
+assert.equal(choice(group(row,{...row,conversation:conv2,lastAt:300,userAt:250})).persona,a);
+assert.equal(engine.nativeHistorySuggestions(group(row),[{id:a,name:'Fixture A'}])[0].rule,a+' | fallback-id | '+bot);
+assert.equal(engine.nativeHistorySuggestions(group(row),[{id:b,name:'Fixture B'}]).length,0);
+assert.ok(engine.nativeHistorySuggestions(group(row,{...row,conversation:conv2,persona:b}),[{id:a,name:'A'},{id:b,name:'B'}]).every(x=>x.mixed));
+console.log('PASS: 15 pure shared Persona history cases; native storage and WebView not certified');

@@ -56,7 +56,7 @@ jobs:
           else:
               tag='v0.3.20'
               release=json.loads(get(api+'/releases/tags/'+tag))
-              payload={'schema':'qol-stable-release/v1','repository':'drachescript/spicychat-qol-extension','tag':tag,'commit':'4681fbdac618f83e26e8d2f991503c0b77f74868','releaseId':release['id'],'assets':{a['name']:a['digest'] for a in release['assets']}}
+              payload={'schema':'qol-stable-release/v1','repository':'drachescript/spicychat-qol-extension','tag':tag,'commit':'b7804331855e495c1ee0ef56efc3dd583a1dbd94','releaseId':release['id'],'assets':{a['name']:a['digest'] for a in release['assets']}}
           open('release-event.json','w').write(json.dumps(payload))
           PY
           python tools/verify_release_event.py release-event.json
