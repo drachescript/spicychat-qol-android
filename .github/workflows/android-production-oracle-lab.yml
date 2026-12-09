@@ -1,0 +1,97 @@
+name: Android Published Implementation Oracle Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/compare_production_oracle.py','tools/verify_published_baseline.py','tools/test_production_oracle.py','tools/github_read.py','.github/workflows/android-production-oracle-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  compare:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d36f67915af1428f0c4e325b23ee3c32de7dab2
+          path: reviewed-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5512cb5a797fdbcf72f668be4f733d2081855ad1
+          path: published-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          path: candidate-qol
+          persist-credentials: false
+      - name: Install pinned parser and compare actual implementation
+        run: |
+          npm install --prefix "$RUNNER_TEMP/compat-parser" --ignore-scripts --no-audit --no-fund --save-exact acorn@8.15.0
+          export COMPAT_ACORN_PATH="$RUNNER_TEMP/compat-parser/node_modules/acorn"
+          python -m unittest discover -s tools -p test_production_oracle.py -v
+          python -m unittest discover -s tools -p test_github_read.py -v
+          python tools/diagnose_android_adapters.py --android reviewed-android --baseline reviewed-qol --candidate candidate-qol --candidate-sha b7804331855e495c1ee0ef56efc3dd583a1dbd94 --output evidence/diagnostics
+          python tools/compare_production_oracle.py --android reviewed-android --oracle published-android --baseline reviewed-qol --candidate candidate-qol --diagnostics evidence/diagnostics --output evidence/oracle
+      - name: Actual published model, export, loader and strict core fixtures
+        run: |
+          node published-android/android_app/tools/android_model_scope_fixtures.js published-android/android_app/assets/native/chat-export-recovery.js
+          node published-android/android_app/tools/android_optional_loader_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/on-demand-modules.js
+          node published-android/android_app/tools/android_strict_restore_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          node published-android/android_app/tools/android_cloud_export_fixtures.js published-android/android_app/assets/native/chat-export-recovery.js published-android/android_app/assets/native/qol-private-engine.js published-android/android_app/assets/js/bridge.js published-android/android_app/assets/options/options-bridge.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-oracle-comparison
+          path: evidence/
+          retention-days: 7
+  baseline:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5512cb5a797fdbcf72f668be4f733d2081855ad1
+          path: published-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          path: candidate-qol
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-validation-handoff-1
+          run-id: 48204919518
+          github-token: ${{ github.token }}
+          path: sealed-handoff
+      - name: Verify packages and actual signed APK baseline proposal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/verify_qol_release.py v0.3.20 b7804331855e495c1ee0ef56efc3dd583a1dbd94 candidate-qol evidence/provenance.json
+          python tools/verify_published_baseline.py --oracle published-android --qol candidate-qol --handoff sealed-handoff/evidence.json --provenance evidence/provenance.json --output evidence/baseline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: actual-published-baseline-proposal
+          path: evidence/
+          retention-days: 7
