@@ -1,0 +1,44 @@
+name: Android Review Handoff and Baseline Receipt Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/rehearse_review_handoff.py','tools/test_review_handoff.py','.github/workflows/android-review-handoff-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise exact event handoff and receipt producer/consumer
+        run: python -m unittest discover -s tools -p test_review_handoff.py -v
+      - name: Verify real currently published stable release and route without write credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import sys,json
+          from pathlib import Path
+          sys.path.insert(0,'tools')
+          from verify_qol_release import get
+          from rehearse_review_handoff import handoff,receive,route,schedule_model
+          api='https://api.github.com/repos/drachescript/spicychat-qol-extension'
+          r=json.loads(get(api+'/releases/latest'));t=r['tag_name'];s=json.loads(get(api+'/commits/'+t))['sha']
+          e={'schema':'qol-stable-release/v1','repository':'drachescript/spicychat-qol-extension','tag':t,'commit':s,'releaseId':r['id'],'assets':{a['name']:a['digest'] for a in r['assets']}}
+          h=handoff(e,r,s)
+          result={'handoff':h,'first':receive(h,r,s,set()),'duplicate':receive(h,r,s,{h['key']}),'credentialFreeRoute':route(publication_verified=True,credential_available=False),'proposedCredentialRoute':route(publication_verified=True,credential_available=True),'nominalScheduleModel':schedule_model(),'actualDispatchPerformed':False,'packageBytesVerifiedByThisJob':False,'runtimeApproved':False}
+          assert result['first']['status']=='review-needed' and result['duplicate']['status']=='duplicate'
+          # This job verifies metadata identity only. Package bytes are verified by the separate provenance job.
+          Path('evidence').mkdir(exist_ok=True);Path('evidence/handoff.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(json.dumps(result,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: review-handoff-and-receipt-evidence
+          path: evidence/
+          retention-days: 7
