@@ -1,0 +1,79 @@
+name: Android Published Compatibility Integration Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['.github/workflows/android-published-integration-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integrated:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5512cb5a797fdbcf72f668be4f733d2081855ad1
+          path: published-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify exact stable archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/verify_qol_release.py v0.3.20 b7804331855e495c1ee0ef56efc3dd583a1dbd94 candidate-qol evidence/provenance.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Sync exact published sources on scratch checkout
+        working-directory: published-android
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension ../candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise actual 0.1.74 native fixtures
+        working-directory: published-android
+        run: |
+          node android_app/tools/android_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          node android_app/tools/android_strict_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
+          node android_app/tools/android_optional_loader_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/on-demand-modules.js
+          node android_app/tools/android_model_scope_fixtures.js android_app/assets/native/chat-export-recovery.js
+          node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export-recovery.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
+          for t in test_review_stable_qol.py test_compatibility_decision.py test_github_read.py test_release_handoff.py test_release_event.py; do python -m unittest discover -s tools -p "$t" -v; done
+      - name: Flutter analyzer and native regressions
+        working-directory: published-android/android_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --concurrency=1
+      - name: Record scratch-only validation
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          Path('evidence/integration.json').write_text(json.dumps({'android':'5512cb5a797fdbcf72f668be4f733d2081855ad1','qol':'b7804331855e495c1ee0ef56efc3dd583a1dbd94','scratchSyncPassed':True,'nativeFixturesPassed':True,'flutterRegressionPassed':True,'newRuntimeApproved':False,'apkPublished':False,'deviceCertified':False},indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-compatibility-integration
+          path: evidence/
+          retention-days: 7
