@@ -49,7 +49,7 @@ def main():
     strict_old='    const result = await DS.storageGet(["settings", ...keys], {strict:true});'
     strict_legacy='    const result = await DS.storageGet(["settings", ...keys]);'
     assert strict_legacy in pairs[1][0] and source['content/core.js'].count(strict_old)==1
-    assert source['content/core.js'].count('], {strict:true});')==1
+    assert source['content/core.js'].count('...(lifecycle?.managed ? [] : [ADAPTIVE_PROTECTED_KEY])\n    ], {strict:true});')==1
     corepairs=pairs[:];corepairs[1]=(one(pairs[1][0],strict_legacy,strict_old),pairs[1][1])
     adapted=adapt_pairset(source['content/core.js'],corepairs)
     # Scope bridge is preserved from 0.3.20 and remains exact-source-specific.
