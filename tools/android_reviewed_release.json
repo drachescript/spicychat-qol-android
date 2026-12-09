@@ -1,15 +1,15 @@
 {
   "schema": "android-reviewed-release/v1",
-  "androidCommit": "ff81e177077eda8a4d1ffb7a479a9b6e74475fe7",
-  "apkTag": "v0.1.73",
-  "apkDigest": "sha256:3bb32cfec2ea65c597e0934b35e6956f249aaa44118d83c845a368a2d953b2d8",
-  "releaseRun": 48031556145,
-  "qolTag": "v0.3.19",
-  "qolCommit": "9db8b0eaabaea6802ce98caebe21f42101f4d5fe",
+  "androidCommit": "5512cb5a797fdbcf72f668be4f733d2081855ad1",
+  "apkTag": "v0.1.74",
+  "apkDigest": "sha256:866f0012040e87f299235978ddf1b262cf9c1bbc56307dba9917266b5cba2405",
+  "releaseRun": 48205099631,
+  "qolTag": "v0.3.20",
+  "qolCommit": "b7804331855e495c1ee0ef56efc3dd583a1dbd94",
   "assets": {
-    "SHA256SUMS.txt": "sha256:d84e23d8bb2deb172cb9e84211617774340c823e57a7ddbde006fc901059cf54",
-    "spicychat-qol-v0.3.19-chrome.zip": "sha256:26ba534c4b9e6e8571b60e773f55b20c7b0eeb14e5e272766606f766ed19c361",
-    "spicychat-qol-v0.3.19-firefox.zip": "sha256:0b541b73d6e7b90f8699d7d0e110c3f3dddf4f2ed5dfbf552d4946229022cbbe"
+    "SHA256SUMS.txt": "sha256:20aeb7350087e1bb17953594cb06277f5d75d23c2d68c3fb59de7eb62b356599",
+    "spicychat-qol-v0.3.20-chrome.zip": "sha256:577d1a4bf91b8c413a56d19f6e639f7be4dea5238e93b65301ef207de193c3d5",
+    "spicychat-qol-v0.3.20-firefox.zip": "sha256:b7e8f32c6389319c396326cf0a36560cbc9b475645400d16bbd385b171b4fa61"
   },
   "bridge": 1,
   "deviceCertified": false
