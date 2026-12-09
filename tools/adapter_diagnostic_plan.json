@@ -1,0 +1,187 @@
+{
+  "schema": "android-adapter-diagnostic-plan/v1",
+  "android": "4d36f67915af1428f0c4e325b23ee3c32de7dab2",
+  "reviewedQoL": "9db8b0eaabaea6802ce98caebe21f42101f4d5fe",
+  "features": [
+    {
+      "path": "content/core.js",
+      "id": "shared-storage",
+      "kind": "anchors",
+      "selector": "/core.js",
+      "expectedPairs": 6,
+      "dependencies": [
+        "content/main.js",
+        "content/platform-capabilities.js"
+      ],
+      "risk": "strict reads, shared state, ownership, revision fencing"
+    },
+    {
+      "path": "content/main.js",
+      "id": "opened-and-account-lifecycle",
+      "kind": "anchors",
+      "selector": "/main.js",
+      "expectedPairs": 2,
+      "dependencies": [
+        "content/core.js",
+        "content/opened-chats.js"
+      ],
+      "risk": "foreground ownership, account handoff"
+    },
+    {
+      "path": "content/opened-chats.js",
+      "id": "opened-membership",
+      "kind": "anchors",
+      "selector": "/opened-chats.js",
+      "expectedPairs": 2,
+      "dependencies": [
+        "content/main.js",
+        "content/core.js"
+      ],
+      "risk": "temporary membership versus permanent history"
+    },
+    {
+      "path": "content/generation-metadata-loader.js",
+      "id": "generation-metadata",
+      "kind": "anchors",
+      "selector": "/generation-metadata-loader.js",
+      "expectedPairs": 1,
+      "dependencies": [
+        "content/core.js",
+        "content/main.js",
+        "content/card-token-main.js"
+      ],
+      "risk": "native persistence, recovery queue, Persona history"
+    },
+    {
+      "path": "settings/feature-panels/personas.js",
+      "id": "persona-history-settings",
+      "kind": "anchors",
+      "selector": "settings/feature-panels/personas.js",
+      "expectedPairs": 1,
+      "dependencies": [
+        "content/generation-metadata-loader.js",
+        "content/personas.js",
+        "settings/options-section-navigation.js"
+      ],
+      "risk": "shared history capability, no desktop storage dependency"
+    },
+    {
+      "path": "content/report-link-collector.js",
+      "id": "report-links",
+      "kind": "anchors",
+      "selector": "/report-link-collector.js",
+      "expectedPairs": 1,
+      "dependencies": [
+        "content/core.js"
+      ],
+      "risk": "native request scope"
+    },
+    {
+      "path": "settings/feature-panels/report-links-card.js",
+      "id": "report-links-settings",
+      "kind": "anchors",
+      "selector": "/report-links-card.js",
+      "expectedPairs": 1,
+      "dependencies": [
+        "content/report-link-collector.js"
+      ],
+      "risk": "native options bridge"
+    },
+    {
+      "path": "content/chat-list.js",
+      "id": "chat-list-diagnostics",
+      "kind": "anchors",
+      "selector": "/chat-list.js",
+      "expectedPairs": 5,
+      "dependencies": [
+        "content/core.js"
+      ],
+      "risk": "bounded diagnostics"
+    },
+    {
+      "path": "content/chat-export.js",
+      "id": "native-export",
+      "kind": "whole",
+      "selector": "content/chat-export.js",
+      "native": "android_app/assets/native/chat-export.js",
+      "dependencies": [
+        "content/core.js",
+        "content/main.js"
+      ],
+      "risk": "private storage, streaming, checkpoints, upstream behavior loss"
+    },
+    {
+      "path": "settings/options-section-navigation.js",
+      "id": "settings-navigation",
+      "kind": "whole",
+      "native": "android_app/assets/native/options-nav.js",
+      "dependencies": [
+        "settings/options-lazy-tab-cleanup.js",
+        "settings/options-account-sync.js"
+      ],
+      "risk": "lazy navigation, script ordering"
+    },
+    {
+      "path": "settings/options-lazy-tab-cleanup.js",
+      "id": "settings-lazy",
+      "kind": "whole",
+      "native": "android_app/assets/native/options-lazy-tools.js",
+      "dependencies": [
+        "settings/options-section-navigation.js"
+      ],
+      "risk": "lazy initialization"
+    },
+    {
+      "path": "settings/options-account-sync.js",
+      "id": "settings-sync",
+      "kind": "whole",
+      "native": "android_app/assets/native/options-sync-timing.js",
+      "dependencies": [
+        "settings/options-section-navigation.js"
+      ],
+      "risk": "account isolation"
+    },
+    {
+      "path": "settings/features/options-saved-bot-managers.js",
+      "id": "settings-managers",
+      "kind": "whole",
+      "native": "android_app/assets/native/options-managers.js",
+      "dependencies": [
+        "settings/options-section-navigation.js"
+      ],
+      "risk": "preserve data on failed reads"
+    },
+    {
+      "path": "content/on-demand-modules.js",
+      "id": "optional-loader",
+      "kind": "loader",
+      "selector": "/on-demand-modules.js",
+      "dependencies": [
+        "content/core.js",
+        "content/platform-capabilities.js"
+      ],
+      "risk": "native queue, document token, module allowlist"
+    },
+    {
+      "path": "content/story-reading-layout.js",
+      "id": "optional-story-layout",
+      "kind": "optional",
+      "dependencies": [],
+      "risk": "exact optional module allowlist"
+    },
+    {
+      "path": "content/creation-bulk-input.js",
+      "id": "optional-bulk-input",
+      "kind": "optional",
+      "dependencies": [],
+      "risk": "exact optional module allowlist"
+    },
+    {
+      "path": "content/chat-lorebook-suggestions.js",
+      "id": "optional-lorebook-suggestions",
+      "kind": "optional",
+      "dependencies": [],
+      "risk": "exact optional module allowlist"
+    }
+  ]
+}

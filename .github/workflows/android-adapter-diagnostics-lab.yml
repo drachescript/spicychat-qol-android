@@ -1,0 +1,72 @@
+name: Android Genuine Release Adapter Diagnostics Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/adapter_diagnostic_plan.json','tools/diagnose_android_adapters.py','tools/inspect_adapter_functions.js','tools/test_android_adapter_diagnostics.py','.github/workflows/android-adapter-diagnostics-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: v0.3.19
+            sha: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          - tag: v0.3.20
+            sha: 4681fbdac618f83e26e8d2f991503c0b77f74868
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 4d36f67915af1428f0c4e325b23ee3c32de7dab2
+          path: reviewed-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 9db8b0eaabaea6802ce98caebe21f42101f4d5fe
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ matrix.sha }}
+          path: candidate-qol
+          persist-credentials: false
+      - name: Install static JavaScript parser only
+        run: |
+          npm install --prefix "$RUNNER_TEMP/compat-parser" --ignore-scripts --no-audit --no-fund --save-exact acorn@8.15.0
+          echo "COMPAT_ACORN_PATH=$RUNNER_TEMP/compat-parser/node_modules/acorn" >> "$GITHUB_ENV"
+      - name: Verify actual published release evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ matrix.tag }}
+          SHA: ${{ matrix.sha }}
+        run: python tools/verify_qol_release.py "$TAG" "$SHA" candidate-qol evidence/provenance.json
+      - name: Negative fixtures
+        run: python -m unittest discover -s tools -p test_android_adapter_diagnostics.py -v
+      - name: Analyze exact reviewed adapter fingerprints and replacement contexts
+        env:
+          SHA: ${{ matrix.sha }}
+        run: |
+          python tools/diagnose_android_adapters.py --android reviewed-android --baseline reviewed-qol --candidate candidate-qol --candidate-sha "$SHA" --output evidence
+      - name: Exercise actual strict restore fixtures on transformed core when available
+        run: |
+          if test -f evidence/adapted/content/core.js; then
+            # The real fixture reads the unadapted source and applies exact Dart replacements itself.
+            node reviewed-android/android_app/tools/android_strict_restore_fixtures.js reviewed-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          fi
+        continue-on-error: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: adapter-diagnostics-${{ matrix.tag }}
+          path: evidence/
+          retention-days: 7
