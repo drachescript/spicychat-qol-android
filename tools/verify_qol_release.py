@@ -3,24 +3,7 @@
 import hashlib,json,re,subprocess,sys,urllib.request,urllib.parse,zipfile,io,os
 from pathlib import Path,PurePosixPath
 REPO='drachescript/spicychat-qol-extension'
-def get(url,limit=20_000_000):
-    req=urllib.request.Request(url,headers={'User-Agent':'Android-Compatibility-Lab','Accept':'application/vnd.github+json'})
-    # Use only the runner's existing read-only token for GitHub API metadata.
-    # Never forward Authorization on a redirect or on public archive downloads.
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self,*args,**kwargs):
-            return None
-    token=os.environ.get('GH_TOKEN')
-    parsed=urllib.parse.urlsplit(url)
-    if token and parsed.scheme=='https' and parsed.netloc=='api.github.com':
-        req.add_header('Authorization','Bearer '+token)
-        opener=urllib.request.build_opener(NoRedirect())
-    else:
-        opener=urllib.request.build_opener()
-    with opener.open(req,timeout=60) as response:
-        data=response.read(limit+1)
-    if len(data)>limit:raise ValueError('Download exceeds limit')
-    return data
+from github_read import get
 def digest(b):return hashlib.sha256(b).hexdigest()
 def check_zip(data,version,source):
     with zipfile.ZipFile(io.BytesIO(data)) as z:
