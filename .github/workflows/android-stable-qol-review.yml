@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: drachescript/spicychat-qol-android
-          ref: 8a558b6f257c9429e8dbc0ce3aca51ac9e869662
+          ref: 35e3e13a4ff07555c83429272df0b049b2bec084
           path: reviewer
           persist-credentials: false
       - name: Resolve exact published stable release
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: drachescript/spicychat-qol-extension
-          ref: b7804331855e495c1ee0ef56efc3dd583a1dbd94
+          ref: 4b81eb7b4345a38b9a5a89a274743e412b35273d
           path: reviewed-qol
           persist-credentials: false
       - uses: actions/checkout@v4
