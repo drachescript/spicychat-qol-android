@@ -1007,6 +1007,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       add("Top K", settings.topK ?? settings.top_k, 0);
       add("Repeat", settings.repetitionPenalty ?? settings.repetition_penalty);
       if (parts.length) lines.push(parts.join(" · "));
+      if(record.settingsEvidence==='retained-record-settings')lines.push('Settings source: retained exact-message evidence (not current chat settings).');
+      if(record.conflictingSettings)lines.push('Conflicting historical settings evidence — retained prior values.');
     }
     return lines;
   }
@@ -1050,18 +1052,38 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     // One explicit-export read of the scoped, failure-only pending evidence, not a scan.
     if(!context.pendingPromise)context.pendingPromise=DS.storageGet(key,{strict:true}).then(data=>data?.[key]||{}).catch(()=>null);
     const pending=await context.pendingPromise;
+    let ledgerRows=new Map();
+    if(typeof globalThis.chrome?.runtime?.sendMessage==='function'){
+      const refs=missing.map(m=>({id:m.id.toLowerCase(),createdAt:exportMessageTimestamp(m.createdAt)}));
+      const reply=await new Promise(resolve=>{let done=false;const timer=setTimeout(()=>finish(null),8000);function finish(v){if(done)return;done=true;clearTimeout(timer);resolve(v);}try{globalThis.chrome.runtime.sendMessage({type:'DSQ_MESSAGE_METADATA_LOOKUP',accountScope:identity.scope,conversationId:ids.conversationId,refs},v=>finish(globalThis.chrome.runtime.lastError?null:v));}catch{finish(null);}});
+      if(reply?.ok&&Array.isArray(reply.rows))ledgerRows=new Map(reply.rows.map(r=>[`${r.id}:${r.createdAt}`,r]));
+    }
     const after=await DS.readObservedAccountScope?.();
     if(!pending||typeof pending!=='object'||Array.isArray(pending)||Object.keys(pending).length>128||after?.scope!==identity.scope||after?.importedScope!==current.importedScope||!exportSameChat(ids)||DS.canStartForegroundWork?.()===false){context.budget=0;return;}
     for(const m of missing){
-      const id=m.id.toLowerCase(),at=exportMessageTimestamp(m.createdAt),r=pending[`${id}:${at}`];
-      if(!r||r.id!==id||r.conversationId!==ids.conversationId||r.createdAt!==at||r.accountScope!==identity.scope||r.role!=='bot'||r.modelResponseObserved!==true)continue;
-      const clean={id,conversationId:ids.conversationId,createdAt:at,role:'bot',source:'retained-local-recovery-evidence',accountScope:identity.scope};
-      for(const field of exportModelFields.filter(f=>f!=='toolkitModel'))if(typeof r[field]==='string'&&/^[a-z0-9][a-z0-9 ._:/+()\-]{0,159}$/i.test(r[field]))clean[field]=r[field];
+      const id=m.id.toLowerCase(),at=exportMessageTimestamp(m.createdAt),queued=pending[`${id}:${at}`],durable=ledgerRows.get(`${id}:${at}`);
+      const exactEvidence=r=>r&&r.id===id&&r.conversationId===ids.conversationId&&r.createdAt===at&&r.accountScope===identity.scope&&r.role==='bot'&&r.modelResponseObserved===true;
+      const r=exactEvidence(queued)?queued:null,d=exactEvidence(durable)?durable:null;
+      if(!r&&!d)continue;
+      const clean={id,conversationId:ids.conversationId,createdAt:at,role:'bot',source:d?'retained-native-model-ledger':'retained-local-recovery-evidence',accountScope:identity.scope};
+      for(const field of exportModelFields.filter(f=>f!=='toolkitModel')){
+        const labels=[d?.[field],r?.[field]].filter(v=>typeof v==='string'&&/^[a-z0-9][a-z0-9 ._:/+()\-]{0,159}$/i.test(v));
+        if(labels.length)clean[field]=labels[0];if(new Set(labels).size>1)clean.conflictingModel=true;
+      }
       if(!exportModelFields.some(f=>clean[f]))continue;
       const prior=metadata[id];const exact=prior&&prior.conversationId===ids.conversationId&&exportMessageTimestamp(prior.createdAt)===at&&prior.accountScope===identity.scope?prior:{};
       const merged={...exact,...clean,modelResponseObserved:true};
       for(const field of exportModelFields)if(exact[field])merged[field]=exact[field];
-      if(exact.conflictingModel||r.conflictingModel||exportModelFields.some(f=>exact[f]&&clean[f]&&exact[f]!==clean[f]))merged.conflictingModel=true;
+      if(exact.conflictingModel||r?.conflictingModel||d?.conflictingModel||clean.conflictingModel||exportModelFields.some(f=>exact[f]&&clean[f]&&exact[f]!==clean[f]))merged.conflictingModel=true;
+      const settingsFields=['maxTokens','temperature','topP','topK','repetitionPenalty','presencePenalty','frequencyPenalty'];
+      const settings={},settingsSources={};
+      for(const field of settingsFields){
+        const candidates=[[exact.settings?.[field],'existing-exact-record'],[d?.settings?.[field],'native-model-ledger'],[r?.settings?.[field],'pending-response-record']].filter(([v])=>typeof v==='number'&&Number.isFinite(v)&&Math.abs(v)<=1000000);
+        if(candidates.length){settings[field]=candidates[0][0];settingsSources[field]=candidates[0][1];}
+        if(new Set(candidates.map(([v])=>v)).size>1)merged.conflictingSettings=true;
+      }
+      if(Object.keys(settings).length){merged.settings={...(exact.settings||{}),...settings};merged.settingsEvidence='retained-record-settings';merged.settingsSources=settingsSources;}
+      if(exact.conflictingSettings||d?.conflictingSettings||r?.conflictingSettings)merged.conflictingSettings=true;
       metadata[id]=merged;
     }
   }

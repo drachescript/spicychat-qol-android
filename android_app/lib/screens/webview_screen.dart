@@ -26,6 +26,8 @@ import '../services/android_live_tab_policy.dart';
 import '../services/android_opened_lifecycle.dart';
 import '../services/android_report_links.dart';
 import '../services/android_local_feature_storage.dart';
+import '../services/android_native_evidence.dart';
+import '../services/android_native_readers.dart';
 import '../services/android_ui_service.dart';
 import '../models/android_chat_tab.dart';
 import 'options_screen.dart';
@@ -4124,6 +4126,61 @@ $source
                 Map<String,dynamic>.from(message), current: current);
             return jsonEncode(current() ? reply : {'ok':false,'error':'Document changed; verify saved links'});
           }
+          // DS_ANDROID_NATIVE_BACKLOG: only exact reviewed QoL and foreground
+          // top-level document token. No general network or collection-write API.
+          if (message is Map && const {AndroidNativeEvidence.lookupType,AndroidNativeEvidence.journalType,
+              AndroidNativeReaders.memoryType,AndroidNativeReaders.favoritesType,AndroidNativeReaders.personaImageType}.contains(type)) {
+            final key=_webViewKey,nav=_navigationSequence,spa=_spaRouteSequence,epoch=_liveLifecycleEpoch;
+            final token=args.length>1?args[1].toString():'';
+            bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
+                key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&_documentQolVersion=='0.3.22'&&
+                token.isNotEmpty&&token==_lastInjectedDocumentToken;
+            if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
+            final live=await controller.getUrl().timeout(const Duration(seconds:3));
+            final uri=Uri.tryParse(live?.toString()??'');
+            if(!current()||uri==null||!AndroidOpenedLifecycle.trusted(uri))return jsonEncode(AndroidNativeEvidence.failure('invalid-route'));
+            final request=Map<String,dynamic>.from(message);
+            final conversation=AndroidLocalFeatureStorage.conversation(uri);
+            if(type==AndroidNativeEvidence.lookupType||type==AndroidNativeReaders.memoryType) {
+              if(conversation==null||request['conversationId']!=conversation||!AndroidNativeEvidence.scope(request['accountScope']))return jsonEncode(AndroidNativeEvidence.failure('invalid-scope'));
+            }else if(type==AndroidNativeReaders.personaImageType){
+              if(!AndroidNativeReaders.personaRoute(uri))return jsonEncode(AndroidNativeEvidence.failure('invalid-route'));
+            }else if(!AndroidNativeEvidence.favoritesRoute(uri)){
+              return jsonEncode(AndroidNativeEvidence.failure('invalid-route'));
+            }
+            final observed=await controller.callAsyncJavaScript(functionBody:
+                'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?{scope:v.scope,importedScope:v.importedScope||null}:null;')
+                .timeout(const Duration(seconds:3));
+            final identity=observed?.value;
+            if(!current()||identity is! Map||!AndroidNativeEvidence.scope(identity['scope']))return jsonEncode(AndroidNativeEvidence.failure('account-unverified'));
+            if(type==AndroidNativeEvidence.journalType&&request['scope']!=(identity['importedScope']??identity['scope']))return jsonEncode(AndroidNativeEvidence.failure('account-changed'));
+            if((type==AndroidNativeEvidence.lookupType||type==AndroidNativeReaders.memoryType)&&request['accountScope']!=identity['scope'])return jsonEncode(AndroidNativeEvidence.failure('account-changed'));
+            final permitted=await settingsService.androidNativeBacklogAllowed(memoryCount:type==AndroidNativeReaders.memoryType,
+                memoryQuality:request['qualityRequested']==true,manual:request['manual']==true);
+            if(!current()||!permitted)return jsonEncode(AndroidNativeEvidence.failure('disabled-or-stale'));
+            final Map<String,dynamic> reply;
+            if(type==AndroidNativeReaders.memoryType) {
+              reply=await AndroidNativeReaders.instance.memory(request,current,(scope,conv,fingerprints) async {
+                final observed=await controller.callAsyncJavaScript(functionBody:
+                    'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));
+                if(!current()||observed?.value!=scope)return AndroidNativeEvidence.failure('account-changed');
+                return await settingsService.androidNativeMemoryCompare(scope,conv,fingerprints,current:current);
+              });
+            }else if(type==AndroidNativeReaders.favoritesType) {
+              reply=await AndroidNativeReaders.instance.favorites(request,current);
+            }else if(type==AndroidNativeReaders.personaImageType){
+              reply=await AndroidNativeReaders.instance.personaAvatar(request,current);
+            }else{
+              reply=await settingsService.androidNativeEvidenceRequest(request,current:current);
+            }
+            if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-changed'));
+            final latest=await controller.callAsyncJavaScript(functionBody:
+                'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?{scope:v.scope,importedScope:v.importedScope||null}:null;')
+                .timeout(const Duration(seconds:3));
+            final after=latest?.value;
+            return jsonEncode(current()&&after is Map&&after['scope']==identity['scope']&&after['importedScope']==identity['importedScope']?reply:AndroidNativeEvidence.failure('account-changed'));
+          }
           // DS_ANDROID_0314_LOCAL_FEATURES: only reviewed document-bound requests.
           if (message is Map && AndroidLocalFeatureStorage.types.contains(type)) {
             final key = _webViewKey, nav = _navigationSequence, spa = _spaRouteSequence;
@@ -4151,7 +4208,17 @@ $source
             bool authorized() => current() && AndroidLocalFeatureStorage.permits(request, uri,
                 foreground: _foregroundBridge);
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
-            final reply = await settingsService.androidLocalFeature(request, current: authorized);
+            final ledgerScope=request['androidLedgerScope'];
+            String? ledgerAccount;
+            if(_documentQolVersion=='0.3.22'&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
+              try {
+                final observed=await controller.callAsyncJavaScript(functionBody:
+                    'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));
+                if(authorized()&&observed?.value==ledgerScope)ledgerAccount=ledgerScope as String;
+              }catch(_){/* Retain the old bounded cache and pending recovery path. */}
+            }
+            final reply = await settingsService.androidLocalFeature(request, current: authorized,
+                ledgerAccount:ledgerAccount,ledgerConversation:ledgerAccount==null?null:AndroidLocalFeatureStorage.conversation(uri));
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Document changed; verify saved data'});
             return jsonEncode(reply);
           }

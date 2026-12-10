@@ -11,6 +11,7 @@ import 'android_read_diagnostics.dart';
 import 'android_live_tab_policy.dart';
 import 'android_opened_lifecycle.dart';
 import 'android_local_feature_storage.dart';
+import 'android_native_evidence.dart';
 import 'android_cloud_transaction.dart';
 import 'android_report_links.dart';
 import 'android_storage_coordination.dart';
@@ -1308,9 +1309,74 @@ class SettingsService extends ChangeNotifier {
     }
   });
 
+  // DS_ANDROID_NATIVE_BACKLOG: evidence is private and excluded from generic
+  // storage enumeration, cloud sync, backup imports and web-visible storage.
+  AndroidNativeEvidence? _nativeEvidence;
+  AndroidNativeEvidence _backlogEvidence() {
+    if (_largeStorageDir == null) throw StateError('Native evidence storage unavailable');
+    return _nativeEvidence ??= AndroidNativeEvidence(Directory('${_largeStorageDir!.parent.path}/qol_android_native_evidence_v1'));
+  }
+  Future<bool> _backlogAllowed({bool memoryCount=false,bool memoryQuality=false,bool manual=false}) async {
+    for(final key in ['settings','dsSettingV1:enabled',if(memoryCount)...['dsSettingV1:showSavedMemoryIndicator','dsSettingV1:nativeMemoryQualityProbe']]) {
+      if(_memoryFallback.containsKey(key)) throw StateError('Native preference unavailable');
+    }
+    final settings=AndroidLocalFeatureStorage.map(AndroidLocalFeatureStorage.decode(await _checkedNativeLargeRaw('settings')));
+    final enabled=AndroidLocalFeatureStorage.decode(await _checkedNativeLargeRaw('dsSettingV1:enabled'))??settings['enabled'];
+    if(enabled==false)return false;
+    if(!memoryCount)return true;
+    final count=AndroidLocalFeatureStorage.decode(await _checkedNativeLargeRaw('dsSettingV1:showSavedMemoryIndicator'))??settings['showSavedMemoryIndicator'];
+    final quality=AndroidLocalFeatureStorage.decode(await _checkedNativeLargeRaw('dsSettingV1:nativeMemoryQualityProbe'))??settings['nativeMemoryQualityProbe'];
+    return memoryQuality?quality==true:manual&&count==true;
+  }
+  Future<bool> androidNativeBacklogAllowed({bool memoryCount=false,bool memoryQuality=false,bool manual=false}) => _mutateInOrder(() async {
+    try{return await _backlogAllowed(memoryCount:memoryCount,memoryQuality:memoryQuality,manual:manual);}catch(_){return false;}
+  });
+  Future<Map<String,dynamic>> androidNativeMemoryCompare(String scope,String conversation,
+      Map<String,String> fingerprints,{required bool Function() current}) => _mutateInOrder(() async {
+    try {
+      if(!current()||!(await _backlogAllowed(memoryCount:true,memoryQuality:true))||!current())return AndroidNativeEvidence.failure('disabled-or-stale');
+      return await _backlogEvidence().compareMemory(scope,conversation,fingerprints,current);
+    }catch(_){return AndroidNativeEvidence.failure('baseline-storage-error');}
+  });
+  Future<Map<String,dynamic>> androidNativeEvidenceRequest(Map<String,dynamic> request,
+      {required bool Function() current}) => _mutateInOrder(() async {
+    try {
+      if(!current()||!(await _backlogAllowed())||!current())return AndroidNativeEvidence.failure('disabled-or-stale');
+      final store=_backlogEvidence();
+      if(request['type']==AndroidNativeEvidence.lookupType) {
+        final initial=await store.lookup(request,current);
+        if(initial['ok']!=true||!current())return initial;
+        final refs=request['refs'] as List;
+        final known=(initial['rows'] as List).whereType<Map>().map((r)=>'${r['id']}:${r['createdAt']}').toSet();
+        final missing=refs.where((r)=>r is Map&&!known.contains('${r['id']}:${AndroidNativeEvidence.timestamp(r['createdAt'])}')).toList();
+        if(missing.isEmpty)return initial;
+        try {
+          const key='messageGenerationMetadata';
+          if(_memoryFallback.containsKey(key))return initial;
+          final raw=await _checkedNativeLargeRaw(key);
+          final cache=AndroidLocalFeatureStorage.map(await _projectInOrder(()=>compute(AndroidLocalFeatureStorage.decode,raw)));
+          if(!current())return AndroidNativeEvidence.failure('document-changed');
+          final rows=AndroidNativeEvidence.cacheCandidates(cache,{...request,'refs':missing});
+          if(rows.isEmpty)return initial;
+          await store.retainModels(rows,current);
+          return await store.lookup(request,current);
+        }catch(_){return current()?initial:AndroidNativeEvidence.failure('document-changed');}
+      }
+      if(request['type']!=AndroidNativeEvidence.journalType)return AndroidNativeEvidence.failure('invalid-operation');
+      Map<String,dynamic>? history;
+      if(request['action']=='clear') {
+        const key='favoriteBots';
+        if(_memoryFallback.containsKey(key))return AndroidNativeEvidence.failure('history-unverified');
+        final raw=await _checkedNativeLargeRaw(key);
+        history=AndroidLocalFeatureStorage.map(await _projectInOrder(()=>compute(AndroidLocalFeatureStorage.decode,raw)));
+      }
+      return await store.journal(request,current,history:history);
+    }catch(_){return AndroidNativeEvidence.failure('storage-unavailable');}
+  });
+
   // One authoritative mutation lane for metadata, folders and Context Keeper.
   Future<Map<String,dynamic>> androidLocalFeature(Map<String,dynamic> request,
-      {required bool Function() current}) => _mutateInOrder(() async {
+      {required bool Function() current,String? ledgerAccount,String? ledgerConversation}) => _mutateInOrder(() async {
     if (!current()) return {'ok':false,'code':'conversation-changed'};
     final key = AndroidLocalFeatureStorage.storageKey(request);
     final raw = <String,Object?>{};
@@ -1328,6 +1394,13 @@ class SettingsService extends ChangeNotifier {
       if (encoded is String) {
         await _commitNativeLargeReplacement(key, encoded);
         notifyListeners();
+      }
+      if(result['ok']==true&&request['type']==AndroidLocalFeatureStorage.metadataType&&
+          AndroidNativeEvidence.scope(ledgerAccount)&&AndroidNativeEvidence.id(ledgerConversation)&&current()) {
+        final rows=(request['rows'] as List).where((row)=>row is Map&&row['accountScope']==ledgerAccount&&
+            row['conversationId']==ledgerConversation).toList();
+        try {result['ledgerSaved']=await _backlogEvidence().retainModels(rows,current);}
+        catch(_){result['ledgerSaved']=0;result['ledgerStatus']='unavailable';}
       }
       return result;
     } catch (_) {

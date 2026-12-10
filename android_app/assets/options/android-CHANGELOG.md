@@ -4,6 +4,19 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.77+155
+
+### Native evidence and read-only recovery
+- Added a private, account/conversation/message/timestamp-scoped historical generation model ledger. Preserve first observed labels, distinct model fields and contradictory evidence; acknowledge scoped recovery only after durable local storage. Historical lookup and native Chat Export consult the ledger without guessing missing models.
+- Added account-scoped interrupted Favorites scan checkpoints, bounded paginated recovery and committed-history verification before clearing staged observations. This is historical metadata, not proof of current membership.
+- Added read-only public-index lookup for Favorites recovery in bounded exact-ID batches; incomplete or malformed results cannot establish deletion or current membership.
+- Added manual saved-Memories count refresh with bounded scoped pagination and approximate saved-text token size. Opted-in quality checks after normal foreground replies use private hashed comparison baselines; incomplete reads never imply removals. No raw Memory text storage, inferred capacity or generation-specific context claims.
+- Added on-demand migration of already retained, exactly account-scoped model records and field-level settings provenance in native export recovery. Existing values take precedence; conflicts remain visible.
+- Added an anonymous fixed-host Persona avatar image fallback with strict file-type, route, size and redirect restrictions. Rendered editor fallback remains unavailable.
+
+### Known limitations
+- Experimental native bulk collection mutations remain disabled; use the site's collection picker. Desktop Persona rendered helper fallback, imported historical model evidence and complete settings provenance for older/unscoped records still require separate implementation. New local evidence is not included in generic QoL cloud sync or backup exports. Live device verification is required.
+
 ## v0.1.76+154
 
 ### Compatibility

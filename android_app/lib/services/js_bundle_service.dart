@@ -295,6 +295,13 @@ class JsBundleService extends ChangeNotifier {
       }) : {ok:true,rows:[]};''', r'''      const reply = await (async()=>{
         if(!refs.length)return {ok:true,rows:[]};
         if(!/^[a-f0-9]{64}$/.test(identity.scope||'')||!valid())return {ok:false};
+        const ledgerReply=await new Promise(resolve=>{
+          let done=false;const timer=setTimeout(()=>finish(null),8000);
+          function finish(v){if(done)return;done=true;clearTimeout(timer);resolve(v);}
+          try{chrome.runtime.sendMessage({type:'DSQ_MESSAGE_METADATA_LOOKUP',accountScope:identity.scope,conversationId:state.conversationId,refs},v=>finish(chrome.runtime.lastError?null:v));}catch{finish(null);}
+        });
+        if(!valid())return {ok:false};
+        const ledgerRows=Array.isArray(ledgerReply?.rows)&&ledgerReply.ok===true?new Map(ledgerReply.rows.map(r=>[r.id+':'+r.createdAt,r])):new Map();
         const key=`dsqModelRecovery:${identity.scope}:${state.conversationId}`;
         const data=await DS.storageGet([key],{strict:true});
         const pending=data?.[key]??{};
@@ -304,15 +311,18 @@ class JsBundleService extends ChangeNotifier {
           const exact=r=>r&&r.id===ref.id&&r.conversationId===state.conversationId&&r.role==='bot'&&r.accountScope===identity.scope&&historicalTime(r.createdAt)===ref.createdAt;
           const local=records[ref.id], queued=pending[ref.id+':'+ref.createdAt];
           const prior=exact(local)?local:null, saved=exact(queued)&&queued.modelResponseObserved===true?queued:null;
-          if(!prior&&!saved)continue;
+          const retained=ledgerRows.get(ref.id+':'+ref.createdAt);
+          const durable=exact(retained)&&retained.modelResponseObserved===true?retained:null;
+          if(!prior&&!saved&&!durable)continue;
           const row={id:ref.id,conversationId:state.conversationId,createdAt:ref.createdAt,role:'bot',accountScope:identity.scope};
           for(const field of historicalFields){
-            const a=prior?.[field], b=field==='toolkitModel'?null:saved?.[field];
+            const a=prior?.[field], b=field==='toolkitModel'?null:saved?.[field], c=field==='toolkitModel'?null:durable?.[field];
             const safe=v=>typeof v==='string'&&/^[a-z0-9][a-z0-9 ._:/+()\-]{0,159}$/i.test(v);
-            if(safe(a)||safe(b))row[field]=safe(a)?a:b;
-            if(safe(a)&&safe(b)&&a!==b)row.conflictingModel=true;
+            const labels=[a,c,b].filter(safe);
+            if(labels.length)row[field]=labels[0];
+            if(new Set(labels).size>1)row.conflictingModel=true;
           }
-          if(prior?.conflictingModel||saved?.conflictingModel)row.conflictingModel=true;
+          if(prior?.conflictingModel||saved?.conflictingModel||durable?.conflictingModel)row.conflictingModel=true;
           if(historicalFields.some(field=>row[field])||row.conflictingModel)rows.push(row);
         }
         return {ok:true,rows};
@@ -334,19 +344,69 @@ class JsBundleService extends ChangeNotifier {
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
       if (blob == '1d850545d53a9b68b5195dd63c5215c6ea15c354') {
         const replacements = <(String, String)>[
-          (r'''const nextQuality=global&&(r[settingKey]??r.settings?.nativeMemoryQualityProbe)===true;''', r'''const nextQuality=false;'''),
-          (r"""!enabled?'Count-only mode: manual refresh; no automatic Memory requests.':'Uses the existing opted-in Memory check cadence.'""", r"""'Android: saved Memory count is unavailable; the native reader is not implemented.'"""),
-          (r'''const button=panel.querySelector('button');if(button.disabled!==busy)button.disabled=busy;''', r'''const button=panel.querySelector('button');button.disabled=true;button.title='Saved Memory reader unavailable on Android';'''),
-          (r'''  function startManualCheck(){
-    const id=activeConversation();''', r'''  function startManualCheck(){
-    if(window.__spicyChatQolAndroidApp)return {ok:false,status:'unsupported-on-android'};
-    const id=activeConversation();'''),
+          (r'''let lastObservation=null,lastAttempt=null;''', r'''let lastObservation=null,lastAttempt=null,observedAccountScope='';
+  function clearNativeMemoryObservation(){++sequence;lastObservation=null;lastAttempt=null;observedAccountScope='';lastSuccessfulCheck=0;paintMemoryIndicator();}'''),
+          (r'''count=0;void check(id).catch(()=>{});paintMemoryIndicator();return {ok:true,status:'started'};''', r'''count=0;void check(id,true).catch(()=>{});paintMemoryIndicator();return {ok:true,status:'started'};'''),
           (r'''  async function check(id){
-    if(!canStart())return;''', r'''  async function check(id){
-    if(window.__spicyChatQolAndroidApp||!canStart())return;'''),
+    if(!canStart())return;''', r'''  async function check(id,manual=false){
+    if(!canStart()||(!manual&&!enabled))return;'''),
+          (r'''      const captured=await getCapturedAuth(id);
+      const token=captured||await getAuth();''', r'''      const DS=window.DragonScriptQoL;
+      const identity=await DS?.readObservedAccountScope?.();
+      if(!current()||signal!==sequence||route!==id||activeConversation()!==id)return;
+      if(!/^[a-f0-9]{64}$/.test(identity?.scope||'')){lastObservation=null;lastAttempt=null;publish({ok:false,status:'auth-not-ready'});return;}
+      if(observedAccountScope!==identity.scope){lastObservation=null;lastAttempt=null;lastSuccessfulCheck=0;observedAccountScope=identity.scope;}
+      const captured=await getCapturedAuth(id);
+      // Do not use a possibly stale browser-storage token for a native read.
+      const token=captured;'''),
+          (r'''type:'DS_NATIVE_MEMORY_PROBE',conversationId:id,authToken:token,qualityRequested:enabled,''', r'''type:'DS_NATIVE_MEMORY_PROBE',conversationId:id,authToken:token,qualityRequested:enabled,manual,accountScope:identity.scope,'''),
+          (r'''      const retryAfterMs=Math.max(0,Math.min(1800000,Number(response?.retryAfterMs)||0));''', r'''      const after=await DS?.readObservedAccountScope?.();
+      if(!current()||signal!==sequence||route!==id||activeConversation()!==id)return;
+      if(after?.scope!==identity.scope){clearNativeMemoryObservation();return;}
+      const retryAfterMs=Math.max(0,Math.min(1800000,Number(response?.retryAfterMs)||0));'''),
+          (r'''        baseline:!!response?.baseline,changed:!!response?.changed,''', r'''        baseline:!!response?.baseline,changed:!!response?.changed,comparisonAvailable:response?.comparisonAvailable===true,'''),
+          (r'''      observed&&!observed.baseline?''', r'''      observed&&observed.comparisonAvailable&&!observed.baseline?'''),
+          (r'''    chrome.storage.local.set({'dsNativeMemoryProbeLastResultV1':metadata},()=>{void chrome.runtime.lastError;});''', r'''    // Keep count-only observations in the current native document, not a shared cross-account last-result slot.'''),
+          (r'''  document.addEventListener('visibilitychange',()=>{if(!document.hidden)paintMemoryIndicator();});''', r'''  document.addEventListener('visibilitychange',()=>{if(document.hidden)clearNativeMemoryObservation();else paintMemoryIndicator();});
+  window.addEventListener('storage',e=>{if(e.key==null||/auth|token|user/i.test(e.key||''))clearNativeMemoryObservation();});
+  window.addEventListener('ds-android-tab-lifecycle-v1',e=>{if(e.detail?.foreground===false||e.detail?.appVisible===false)clearNativeMemoryObservation();});
+  window.addEventListener('ds-qol-card-token-auth-captured-v1',()=>{if(!observedAccountScope)return;const scope=observedAccountScope;void Promise.resolve(window.DragonScriptQoL?.readObservedAccountScope?.()).then(v=>{if(observedAccountScope===scope&&v?.scope!==scope)clearNativeMemoryObservation();}).catch(()=>{if(observedAccountScope===scope)clearNativeMemoryObservation();});});'''),
         ];
         if (!replacements.every((pair) => source.split(pair.$1).length == 2)) {
-          throw StateError('Reviewed Android adapter anchors changed: content/native-memory-probe.js');
+          throw StateError('Reviewed Android adapter anchors changed: native-memory-probe.js');
+        }
+        for (final pair in replacements) {
+          source = source.replaceFirst(pair.$1, pair.$2);
+        }
+      }
+      if (blob == '0134663631dfbb2ee5405486a3feaa18d7cdb97c') {
+        const replacements = <(String, String)>[
+          (r'''  host.replaceWith(memoryCard);''', r'''  // Android uses the foreground chat indicator, not desktop tab dispatch.
+  manual.disabled=true;memoryStatus.hidden=true;
+  memoryHelp.textContent='Android: enable the saved Memory count and refresh in the open chat. Automatic checks run only with the quality preference enabled, after normal replies in the foreground. Quality flags are estimates; saved Memory count is not model context usage.';
+  host.replaceWith(memoryCard);'''),
+        ];
+        if (!replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          throw StateError('Reviewed Android adapter anchors changed: native-memory-probe.js');
+        }
+        for (final pair in replacements) {
+          source = source.replaceFirst(pair.$1, pair.$2);
+        }
+      }
+      return source;
+    }
+
+    if (file.endsWith('/favorite-bots.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == 'c1f5059f6365df144af637047e4d3119be6cf5bd') {
+        const replacements = <(String, String)>[
+          (r'''if(DS.isNativeAndroidStorage?.()||!navigator.locks?.request||!DS.readObservedAccountScope)return null;''', r'''if(!navigator.locks?.request||!DS.readObservedAccountScope)return null;'''),
+          (r"""if(navigator.locks?.request&&!DS.isNativeAndroidStorage?.())return navigator.locks.request('dsq-favorite-scan-journal-v1'""", r"""if(navigator.locks?.request)return navigator.locks.request('dsq-favorite-scan-journal-v1'"""),
+          (r'''if(scanEnabled()&&!DS.isNativeAndroidStorage?.()&&navigator.locks?.request)''', r'''if(scanEnabled()&&navigator.locks?.request)'''),
+        ];
+        if (!replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          throw StateError('Reviewed Android adapter anchors changed: favorite-bots.js');
         }
         for (final pair in replacements) {
           source = source.replaceFirst(pair.$1, pair.$2);
@@ -378,12 +438,12 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata-loader.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2', '74ffd25f8dec379dca102591ae6c223a36a23367','ef236b123f9bbe0755ae8ea23ae6308debe54fb8', '06e14922a62cfb59cdd61693798131f267ed0cd3', 'ea9736b4494e9beac14b9ff15b68432c428e83c9'}.contains(blob)) {
+      if (const {'0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2', '74ffd25f8dec379dca102591ae6c223a36a23367','ef236b123f9bbe0755ae8ea23ae6308debe54fb8', '06e14922a62cfb59cdd61693798131f267ed0cd3'}.contains(blob)) {
         if (source.split(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''').length == 2) {
           source = source.replaceFirst(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''', r'''row.accountScope&&modelFields.some(k=>!!row[k])&&!window.__spicyChatQolAndroidApp?reply.ledgerSaved===1:reply.retained===1''');
         }
       }
-      if (const {'ef236b123f9bbe0755ae8ea23ae6308debe54fb8', '06e14922a62cfb59cdd61693798131f267ed0cd3', 'ea9736b4494e9beac14b9ff15b68432c428e83c9'}.contains(blob)) {
+      if (const {'ef236b123f9bbe0755ae8ea23ae6308debe54fb8', '06e14922a62cfb59cdd61693798131f267ed0cd3'}.contains(blob)) {
         const oldAck = r'''result?.ok&&result.ledgerSaved===rows.length''';
         if (source.split(oldAck).length == 2) {
           source = source.replaceFirst(oldAck, r'''result?.ok&&(window.__spicyChatQolAndroidApp?result.retained===rows.length:result.ledgerSaved===rows.length)''');
