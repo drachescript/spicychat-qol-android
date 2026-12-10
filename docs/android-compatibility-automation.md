@@ -23,3 +23,7 @@ Android Validate now resolves the published stable `qol-stable-release/v1` event
 ## Reviewed baseline refresh (Android v0.1.74)
 
 The exact published APK at `5512cb5a797fdbcf72f668be4f733d2081855ad1` bundles QoL `b7804331855e495c1ee0ef56efc3dd583a1dbd94` (v0.3.20). The sealed validation handoff, package archive comparisons, APK bytes and nine embedded source/native adapter comparisons passed in [verification run 48219359543](https://github.com/drachescript/spicychat-qol-android/actions/runs/48219359543). The new reviewed identity is metadata only; no new native admission, version change, device certification or APK publication. Previous review evidence remains immutable. QoL 0.3.21 requires a separate review.
+
+## Android v0.1.75 reviewed baseline
+
+Actual published APK and sealed validation handoff verified in [48614400941](https://github.com/drachescript/spicychat-qol-android/actions/runs/48614400941). Exact bundled QoL v0.3.21, 10 embedded comparisons, no runtime admission or APK publication.

@@ -1,0 +1,83 @@
+{
+  "candidate": {
+    "schema": "android-reviewed-release/v1",
+    "androidCommit": "5287ae2b02b4f45be5636e2ebb7cafb972d6edc7",
+    "apkTag": "v0.1.75",
+    "apkDigest": "sha256:ee4627456ed397b724efd2b0371d7bf9399c76379ae45ad0344ce69f828c20ef",
+    "releaseRun": 48432378757,
+    "qolTag": "v0.3.21",
+    "qolCommit": "4b81eb7b4345a38b9a5a89a274743e412b35273d",
+    "assets": {
+      "SHA256SUMS.txt": "sha256:d2a3f597d0233ff649dd936215c814bef64a2fd1a5cd74e29663ab17a9f2b6a2",
+      "spicychat-qol-v0.3.21-chrome.zip": "sha256:c3cff2b98a6fb0f378cc4cec2ed30a021867512500e231fb7fd1f5b343c57010",
+      "spicychat-qol-v0.3.21-firefox.zip": "sha256:e1959d9f0b9787694780dede268762843428c34f6337023f54bdc282a04961a7"
+    },
+    "bridge": 1,
+    "deviceCertified": false
+  },
+  "validationRun": 48432124645,
+  "validationArtifact": 16346708659,
+  "artifactDigest": "sha256:58d186adf7b25150fe4da180d2aeb83f2281f3378a47c4b1e79a7525c7dce617",
+  "apkBytesVerified": 60789930,
+  "embeddedComparisons": [
+    "content/core.js",
+    "content/main.js",
+    "content/generation-metadata-loader.js",
+    "content/personas.js",
+    "content/persona-reader.js",
+    "content/chat-export.js",
+    "content/on-demand-modules.js",
+    "settings/options-section-navigation.js",
+    "native/chat-export-recovery.js",
+    "native/options-nav-current.js"
+  ],
+  "duplicateDecision": {
+    "classification": "unchanged",
+    "runtimeApproved": false,
+    "deviceCertified": false,
+    "productionWriteAllowed": false
+  },
+  "envelope": {
+    "schema": "android-reviewed-refresh-envelope/v1",
+    "receipt": {
+      "schema": "android-reviewed-baseline-receipt/v1",
+      "android": {
+        "tag": "v0.1.75",
+        "commit": "5287ae2b02b4f45be5636e2ebb7cafb972d6edc7",
+        "apkDigest": "sha256:ee4627456ed397b724efd2b0371d7bf9399c76379ae45ad0344ce69f828c20ef",
+        "runId": 48432378757,
+        "releaseId": 475970269,
+        "versionCode": 153
+      },
+      "qol": {
+        "tag": "v0.3.21",
+        "commit": "4b81eb7b4345a38b9a5a89a274743e412b35273d",
+        "releaseId": 475841406,
+        "assets": {
+          "SHA256SUMS.txt": "sha256:d2a3f597d0233ff649dd936215c814bef64a2fd1a5cd74e29663ab17a9f2b6a2",
+          "spicychat-qol-v0.3.21-chrome.zip": "sha256:c3cff2b98a6fb0f378cc4cec2ed30a021867512500e231fb7fd1f5b343c57010",
+          "spicychat-qol-v0.3.21-firefox.zip": "sha256:e1959d9f0b9787694780dede268762843428c34f6337023f54bdc282a04961a7"
+        }
+      },
+      "runtimeApproved": false,
+      "deviceCertified": false
+    },
+    "provenanceSha256": "07e34e58427bd4db8776ebcc84704b739d272b6217a06c1566e4f21b5f96ae49",
+    "identitySha256": "aa5314a2a9b997e9bccd5b46cf7b51c926705b9387f858541309e2d389155cb8",
+    "releaseRunId": 48432378757,
+    "releaseRunAttempt": 1,
+    "decision": {
+      "classification": "reviewed-refresh-candidate",
+      "runtimeApproved": false,
+      "deviceCertified": false,
+      "productionWriteAllowed": false
+    },
+    "productionWriteAllowed": false
+  },
+  "runtimeApproved": false,
+  "productionWriteAllowed": false,
+  "verifiedInWorkflow": 48614400941,
+  "verifiedJob": 149395156349,
+  "approvedBaselineOnly": true,
+  "deviceCertified": false
+}
