@@ -333,7 +333,7 @@ class QolUpdateService extends ChangeNotifier {
         '    const promise = import(chrome.runtime.getURL(path)).then(() => {';
     final loaderBytes = utf8.encode((loaderSource ?? '').replaceAll('\r\n','\n'));
     final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
-    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8'}.contains(loaderBlob) &&
+    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3'}.contains(loaderBlob) &&
         loaderSource != null && loaderSource.contains('      return import(chrome.runtime.getURL(path)).then(() => true);');
     if (loaderSource == null ||
         (!reviewedLoader && !loaderSource.contains(importAnchor)) ||

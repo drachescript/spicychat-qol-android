@@ -10,7 +10,7 @@ class AndroidLocalFeatureStorage {
   static const types = {metadataType, foldersType, keeperType};
   static const metadataPreferences = ['dailyMessageLimitTrackerEnabled', 'showGenerationMetadata',
     'showMessageTimestamps', 'showGenerationModel', 'showGenerationElapsed', 'showGenerationSettings',
-    'enableContextWindowWarning', 'nativeMemoryQualityProbe'];
+    'enableContextWindowWarning', 'contextWarningShowMeter', 'nativeMemoryQualityProbe'];
   static const models = ['requestedModel','actualModel','responseEngine','serverModel'];
   static const numeric = ['elapsedMs','estimatedTokens','promptTokens','contextLimit'];
   static const settingFields = ['maxTokens','temperature','topP','topK','repetitionPenalty','presencePenalty','frequencyPenalty'];

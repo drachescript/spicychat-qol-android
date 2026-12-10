@@ -4,6 +4,15 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.76+154
+
+### Compatibility
+- Updated reviewed native compatibility for QoL 0.3.22, retaining strict storage restoration, document ownership, Opened history and optional module dependencies.
+- Updated native Settings navigation and blocked-list status adapters while retaining older exact source adapters.
+- Preserved native Chat Export and account-scoped model evidence; existing verified fields take precedence over recovered values.
+- Enabled the context meter preference in the native metadata contract. Saved Memories count and desktop Persona helper fallbacks remain unavailable; no fabricated observations.
+- Preserved shared Favorites and Later changes. Experimental bulk native collection assignment remains disabled on Android pending native lifecycle and device validation; use the site's collection picker. Desktop scan checkpoint recovery remains unavailable.
+
 ## v0.1.75+153
 
 ### Compatibility

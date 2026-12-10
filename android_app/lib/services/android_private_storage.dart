@@ -34,7 +34,7 @@ class AndroidPrivateStorage {
 
   static Future<String> request(Map<dynamic, dynamic> message, {required String url, required String version, bool settings = false, int senderId = 1}) async {
     if (!supportsVersion(version)) {
-      return jsonEncode({'ok': false, 'error': 'Private storage contract requires reviewed QoL 0.3.3 through 0.3.21'});
+      return jsonEncode({'ok': false, 'error': 'Private storage contract requires reviewed QoL 0.3.3 through 0.3.22'});
     }
     final type = message['type'];
     if (settings) {

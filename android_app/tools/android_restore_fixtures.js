@@ -14,7 +14,7 @@ assert.equal(pairs.length,6);
 const bytes = Buffer.from(core);
 const hash = require('node:crypto').createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 assert(block.includes(`'${hash}'`),'Core source has not been reviewed for this adapter');
-if (hash === '8672100c0e683f6983cc3d90a4e6496660f9bcc8') {
+if (['8672100c0e683f6983cc3d90a4e6496660f9bcc8','b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace'].includes(hash)) {
   const strict=block.match(/const strictRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
   const legacy=block.match(/const legacyRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
   assert(strict&&legacy);assert.equal(core.split(strict).length,2);core=core.replace(strict,()=>legacy);

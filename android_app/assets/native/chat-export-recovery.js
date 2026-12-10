@@ -1044,7 +1044,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if(!context.scopePromise)context.scopePromise=Promise.resolve(DS.readObservedAccountScope?.()).catch(()=>null);
     const identity=await context.scopePromise;
     const current=await DS.readObservedAccountScope?.();
-    if(!identity||current?.scope!==identity.scope||!exportSameChat(ids)){context.budget=0;return;}
+    if(!identity||current?.scope!==identity.scope||current?.importedScope!==identity.importedScope||!exportSameChat(ids)){context.budget=0;return;}
     context.budget-=missing.length;
     const key=`dsqModelRecovery:${identity.scope}:${ids.conversationId}`;
     // One explicit-export read of the scoped, failure-only pending evidence, not a scan.
@@ -1059,7 +1059,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       for(const field of exportModelFields.filter(f=>f!=='toolkitModel'))if(typeof r[field]==='string'&&/^[a-z0-9][a-z0-9 ._:/+()\-]{0,159}$/i.test(r[field]))clean[field]=r[field];
       if(!exportModelFields.some(f=>clean[f]))continue;
       const prior=metadata[id];const exact=prior&&prior.conversationId===ids.conversationId&&exportMessageTimestamp(prior.createdAt)===at&&prior.accountScope===identity.scope?prior:{};
-      const merged={...exact,...clean};
+      const merged={...exact,...clean,modelResponseObserved:true};
+      for(const field of exportModelFields)if(exact[field])merged[field]=exact[field];
       if(exact.conflictingModel||r.conflictingModel||exportModelFields.some(f=>exact[f]&&clean[f]&&exact[f]!==clean[f]))merged.conflictingModel=true;
       metadata[id]=merged;
     }
