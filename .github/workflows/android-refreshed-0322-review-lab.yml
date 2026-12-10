@@ -1,0 +1,50 @@
+name: Android Refreshed QoL 0.3.22 Review Receipt Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['.github/workflows/android-refreshed-0322-review-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receipt:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 35e3e13a4ff07555c83429272df0b049b2bec084
+          path: reviewer
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 4b81eb7b4345a38b9a5a89a274743e412b35273d
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 841e57386933f65c92fec5aeac0ae425118a181f
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify refreshed baseline and exact stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python reviewer/tools/review_stable_qol.py --resolve --tag v0.3.22 --sha 841e57386933f65c92fec5aeac0ae425118a181f --output evidence/event.json
+          python reviewer/tools/review_stable_qol.py --event evidence/event.json --baseline reviewed-qol --candidate candidate-qol --output evidence
+          python - <<'PY'
+          import json
+          r=json.load(open('evidence/receipt.json'))
+          assert r['apkBaselineCurrent'] is True and r['reviewedApk']=='v0.1.75' and r['reviewedQoL']=='v0.3.21'
+          assert r['decision']['classification']=='D' and r['decision']['runtimeApproved'] is False and r['decision']['publicationAllowed'] is False
+          print('PASS exact refreshed baseline; genuine new source review required')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refreshed-qol-0322-receipt
+          path: evidence/
+          retention-days: 14
