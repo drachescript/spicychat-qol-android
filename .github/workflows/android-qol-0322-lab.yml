@@ -1,0 +1,122 @@
+name: Android QoL 0.3.22 Compatibility Review Lab
+on:
+  push:
+    branches: [compatibility-automation-lab]
+    paths: ['tools/prepare_qol_0322.py','tools/verify_published_baseline_0175.py','.github/workflows/android-qol-0322-lab.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  baseline:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5287ae2b02b4f45be5636e2ebb7cafb972d6edc7
+          path: published-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 4b81eb7b4345a38b9a5a89a274743e412b35273d
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-validation-handoff-1
+          run-id: 48432124645
+          github-token: ${{ github.token }}
+          path: sealed-handoff
+      - name: Verify actual published APK baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python tools/verify_qol_release.py v0.3.21 4b81eb7b4345a38b9a5a89a274743e412b35273d reviewed-qol evidence/provenance.json
+          python tools/verify_published_baseline_0175.py --oracle published-android --qol reviewed-qol --handoff sealed-handoff/evidence.json --provenance evidence/provenance.json --output evidence/baseline
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: reviewed-baseline-0175
+          path: evidence/
+          retention-days: 14
+  partial:
+    if: github.ref == 'refs/heads/compatibility-automation-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 5287ae2b02b4f45be5636e2ebb7cafb972d6edc7
+          path: published-android
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 4b81eb7b4345a38b9a5a89a274743e412b35273d
+          path: reviewed-qol
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: 841e57386933f65c92fec5aeac0ae425118a181f
+          path: candidate-qol
+          persist-credentials: false
+      - name: Verify actual new published packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python tools/verify_qol_release.py v0.3.22 841e57386933f65c92fec5aeac0ae425118a181f candidate-qol evidence/provenance.json
+      - name: Generate and apply partial patch to scratch only
+        run: |
+          python tools/prepare_qol_0322.py --android published-android --baseline reviewed-qol --candidate candidate-qol --output evidence/partial
+          git -C published-android apply --check ../evidence/partial/partial-runtime-review.diff
+          git -C published-android apply ../evidence/partial/partial-runtime-review.diff
+          git -C published-android apply --check ../evidence/partial/registry-review-only.diff
+          test -z "$(git -C published-android diff -- android_app/pubspec.yaml android_app/lib/services/android_compatibility_registry.dart)"
+      - name: Strict storage and native adapter fixtures
+        run: |
+          node published-android/android_app/tools/android_restore_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          node published-android/android_app/tools/android_strict_restore_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/core.js
+          node published-android/android_app/tools/android_optional_loader_fixtures.js published-android/android_app/lib/services/js_bundle_service.dart candidate-qol/content/on-demand-modules.js
+          node tools/test_generation_ack_candidate.js evidence/partial/adapted-generation.js
+          node tools/test_shared_persona_history.js candidate-qol
+          node published-android/android_app/tools/android_model_scope_fixtures.js evidence/partial/chat-export-recovery-review.js
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+      - name: Scratch asset synchronization
+        working-directory: published-android
+        shell: pwsh
+        run: |
+          ./update_android.ps1 -SourceRoot "$env:GITHUB_WORKSPACE/candidate-qol"
+          python tools/validate_qol_bundle.py --extension ../candidate-qol --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/check_android_javascript.py --android android_app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Scratch native regression
+        working-directory: published-android/android_app
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+          flutter test --no-pub --concurrency=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qol-0322-partial-review
+          path: evidence/
+          retention-days: 14
