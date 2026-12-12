@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -45,11 +46,80 @@
     return null;
   }
 
+  // Native helper tabs are usually hidden, so timer-only polling can wait a
+  // full throttled second for controls that are already mounted. Observe
+  // actual DOM changes while waiting, with the original poll as fallback.
+  // Each wait releases its observer and timer on success, failure or timeout.
+  function waitForNativeRatingElement(getter, timeoutMs, intervalMs = 120) {
+    return new Promise(resolve => {
+      const started = Date.now();
+      let timer, observer, finished = false, lastCheck = -Infinity;
+      const finish = value => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        observer?.disconnect();
+        resolve(value);
+      };
+      const check = () => {
+        if (finished) return;
+        lastCheck = Date.now();
+        if (lastCheck - started >= timeoutMs) return finish(null);
+        try { const value = getter(); if (value) finish(value); } catch { finish(null); }
+      };
+      const poll = () => { check(); if (!finished) timer = setTimeout(poll, intervalMs); };
+      check();
+      if (finished) return;
+      if (typeof MutationObserver === "function" && document.documentElement) {
+        observer = new MutationObserver(() => { if (Date.now() - lastCheck >= 60) check(); });
+        observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true,
+          attributeFilter: ["aria-pressed", "aria-disabled", "data-state", "disabled", "class", "hidden", "style"] });
+      }
+      timer = setTimeout(poll, intervalMs);
+    });
+  }
+
+  // Native rating UI can vary between SpicyChat releases. Only choose
+  // controls inside the chat header or a real rating dialog; never click a
+  // message's thumbs-up / thumbs-down feedback button by mistake.
+  function nativeRatingOpenButton() {
+    const exact = [...document.querySelectorAll(
+      "button[aria-label='ThumbsUp-button'], button[aria-label*='rate chatbot' i], button[title*='rate chatbot' i], button[data-testid='ChatRatingButton'], button[data-testid*='RateChatbot']"
+    )].find(button => visibleElement(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true");
+    if (exact) return exact;
+    const header = document.querySelector("[data-testid='ChatHeader'], [data-testid='ChatTopBar'], header");
+    return [...(header?.querySelectorAll("button") || [])].find(button =>
+      visibleElement(button) && !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+      !!button.querySelector("svg.lucide-thumbs-up, svg[class*='lucide-thumbs-up']")
+    ) || null;
+  }
+
+  function nativeDislikeButton(modal) {
+    return [...(modal?.querySelectorAll("button") || [])].find(button =>
+      !!button.querySelector("svg.lucide-thumbs-down, svg[class*='lucide-thumbs-down']") ||
+      /^(?:bad|thumbs down|dislike)$/i.test(String(button.getAttribute("aria-label") || button.getAttribute("title") || "").trim())
+    ) || null;
+  }
+
   function ratingModal() {
-    return [...document.querySelectorAll("div.fixed, [role='dialog']")].find(el => {
-      if (!visibleElement(el)) return false;
-      return /rate chatbot/i.test(String(el.textContent || ""));
-    }) || null;
+    // React may mount the dialog title before its rating choices. Match the
+    // actual rating panel, not an unrelated fixed overlay or message reaction.
+    const candidates = [...document.querySelectorAll("[role='dialog'], div.fixed")]
+      .filter(el => visibleElement(el) &&
+        /rate chatbot|rating chatbots helps personalize recommendations/i.test(String(el.textContent || "")) &&
+        !!el.querySelector("button[aria-label='Done'], button[aria-label='Cancel']"));
+    // A panel with its real thumbs-down choice is preferable to an outer
+    // dialog container that has rendered only the heading.
+    return candidates.find(el => nativeDislikeButton(el)) ||
+      candidates.find(el => el.getAttribute("role") === "dialog") || candidates[0] || null;
+  }
+
+  function nativeRatingDoneButton(modal) {
+    return [...(modal?.querySelectorAll("button") || [])].find(button =>
+      !button.disabled && button.getAttribute("aria-disabled") !== "true" &&
+      (/^(?:done|submit|save)$/i.test(String(button.getAttribute("aria-label") || "").trim()) ||
+       /^(?:done|submit|save)$/i.test(String(button.textContent || "").replace(/\s+/g, " ").trim()))
+    ) || null;
   }
 
   function unavailableChatStatus() {
@@ -58,6 +128,18 @@
     if (/you have blocked the creator of this character/i.test(text)) return "unavailable-creator-blocked";
     if ((/not allowed to chat with this character/i.test(text) && /private|deleted/i.test(text)) || prerender === "404") {
       return "unavailable-private-or-deleted";
+    }
+    // A genuine 404 / not-found page cannot be rated. Require a page-level
+    // heading or alert AND absence of the actual chatbot profile control;
+    // generic words inside a roleplay message must never count as deletion.
+    const chatProfile = document.querySelector("a[aria-label='chatbot-profile']");
+    if (!chatProfile) {
+      const pageErrors = [...document.querySelectorAll("main h1, main h2, [role='alert'], h1")]
+        .map(el => String(el?.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      if (pageErrors.some(value => /^(?:404(?:\s*[-–:]\s*(?:not found|page not found))?|(?:chatbot|character) not found|(?:this )?(?:chatbot|character) (?:has been deleted|does not exist))$/i.test(value))) {
+        return "unavailable-private-or-deleted";
+      }
     }
     return "";
   }
@@ -90,28 +172,65 @@
     }
 
     const ready = await waitForElement(() => {
-      const profile = document.querySelector(`a[aria-label='chatbot-profile'][href*='/chatbot/${CSS.escape(botId)}']`);
-      if (profile) return true;
-      const unavailable = unavailableChatStatus();
-      return unavailable ? true : null;
-    }, 12000, 140);
+      // An unavailable screen may belong to the previous SPA route. Only
+      // an identified target is proof of SPA navigation; otherwise reload.
+      if (document.querySelector(`[data-testid="Chatbot-${CSS.escape(botId)}"]`)) return true;
+      return [...document.querySelectorAll('a[aria-label="chatbot-profile"]')].some(link=>{try{return new URL(link.href,location.origin).pathname.replace(/\/$/,'').toLowerCase().endsWith('/chatbot/'+botId);}catch{return false;}}) || null;
+    }, 2600, 140);
 
     return ready
       ? { ok: true, status: "navigated", botId }
       : { ok: false, status: "navigation-timeout", botId };
   }
 
-  async function runQuickDislikeWorker() {
-    if (!DS.state.quickDislikeWorker) return { ok: false, status: "not-worker" };
+  const dislikeDocumentId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  let dislikeJob = null;
+
+  function dislikeWorkerIdentity(message) {
     const params = new URLSearchParams(location.search || "");
-    const botId = String(params.get("dsQuickBotId") || DS.chatIdFromHref?.(location.href) || "").trim().toLowerCase();
+    const botId = String(params.get("dsQuickBotId") || "").trim().toLowerCase();
     const jobId = String(params.get("dsQuickJobId") || "").trim();
+    const routeId = String(location.pathname.match(/^\/chat\/([^/]+)(?:\/|$)/i)?.[1] || "").toLowerCase();
+    if (!DS.state.quickDislikeWorker || params.get("dsQuickDislike") !== "1" ||
+        !botId || !jobId || routeId !== botId || String(message?.botId || "").toLowerCase() !== botId ||
+        String(message?.jobId || "") !== jobId ||
+        (message?.documentId && message.documentId !== dislikeDocumentId)) return null;
+    return { botId, jobId, documentId: dislikeDocumentId };
+  }
+
+  function dislikeTargetMounted(botId) {
+    const links = [...document.querySelectorAll('a[aria-label="chatbot-profile"]')].filter(visibleElement);
+    const matches = link => { try {
+      return new URL(link.href, location.origin).pathname.replace(/\/$/, "").toLowerCase().endsWith("/chatbot/" + botId);
+    } catch { return false; } };
+    if (links.length) return links.every(matches);
+    return [...document.querySelectorAll(`[data-testid="Chatbot-${CSS.escape(botId)}"]`)].some(visibleElement);
+  }
+
+  function quickDislikeReadiness(message) {
+    const identity = dislikeWorkerIdentity(message);
+    if (!identity) return { ok: false, status: "worker-identity-mismatch" };
+    const mounted = dislikeTargetMounted(identity.botId);
+    const unavailable = !mounted && unavailableChatStatus();
+    return { ok: true, ...identity, ready: document.readyState === "complete" &&
+      !ratingModal() && (!!unavailable || mounted) };
+  }
+
+  async function runQuickDislikeWorker(message = {}) {
+    const identity = dislikeWorkerIdentity(message);
+    if (!identity || message.documentId !== dislikeDocumentId) return {ok:false,status:"worker-identity-mismatch",requestSent:false};
+    const { botId, jobId } = identity;
+    const hasTarget = () => !!dislikeWorkerIdentity(message) && dislikeTargetMounted(botId);
+    let submissionPossible = false;
     const token = DS.diagOperationStart?.("quick-dislike", "helper", { botId, jobId });
+    const stages = { controlsMs: 0, submitMs: 0, verifyMs: 0 };
+    const controlsStartedAt = Date.now();
     const finish = result => {
+      result = { ...result, ...identity, nativeStages: { ...stages } };
       DS.diagOperationEnd?.(token, {
         scanned: 1,
         changed: result?.status === "disliked" ? 1 : 0,
-        skipped: result?.ok && result?.status !== "disliked" ? 1 : 0,
+        skipped: result?.skipped === true || (result?.ok && result?.status !== "disliked") ? 1 : 0,
         status: result?.status || "unknown",
         botId,
         jobId
@@ -119,48 +238,108 @@
       return result;
     };
 
-    const opening = await waitForElement(() => {
-      const unavailable = unavailableChatStatus();
-      if (unavailable) return { unavailable };
-      const button = document.querySelector("button[aria-label='ThumbsUp-button']");
-      return visibleElement(button) && !button.disabled ? { button } : null;
-    }, 10000);
-    if (opening?.unavailable) return finish({ ok: true, status: opening.unavailable });
-    const openButton = opening?.button || null;
-    if (!openButton) {
-      const unavailable = unavailableChatStatus();
-      if (unavailable) return finish({ ok: true, status: unavailable });
-      return finish({ ok: false, status: "rating-button-not-found" });
+    try {
+      if (ratingModal()) return finish({ok:false,status:"stale-rating-dialog",requestSent:false});
+      const opening = await waitForNativeRatingElement(() => {
+        const unavailable = dislikeWorkerIdentity(message) && !hasTarget() && unavailableChatStatus();
+        if (unavailable) return { unavailable };
+        const button = hasTarget() ? nativeRatingOpenButton() : null;
+        return button ? { button } : null;
+      }, 10000);
+      if (opening?.unavailable) return finish({ ok: true, status: opening.unavailable });
+      const openButton = opening?.button || null;
+      if (!openButton) {
+        const unavailable = dislikeWorkerIdentity(message) && !hasTarget() && unavailableChatStatus();
+        if (unavailable) return finish({ ok: true, status: unavailable });
+        const mounted=document.querySelector("button[aria-label='ThumbsUp-button'], button[aria-label*='rate chatbot' i], button[title*='rate chatbot' i], button[data-testid='ChatRatingButton'], button[data-testid*='RateChatbot']");
+        const profile=document.querySelector("a[aria-label='chatbot-profile']");
+        const evidence=mounted?(mounted.disabled||mounted.getAttribute('aria-disabled')==='true'?'disabled':'not-visible'):profile?'chat-profile-present':'chat-profile-not-observed';
+        if (!mounted && profile) return finish({ ok: false, skipped: true, retryable: false,
+          status: "rating-unavailable", requestSent: false,
+          reason: "Native chat profile is present, but no rating control is available. No rating sent; try again later if the control returns." });
+        return finish({ ok: false, status: "rating-button-not-found", requestSent: false,
+          reason: `Native rating control not actionable (${evidence}). No rating sent; missing UI does not establish why the control is unavailable.` });
+      }
+
+      if (!hasTarget() || !openButton.isConnected || nativeRatingOpenButton() !== openButton) return finish({ok:false,status:"worker-identity-mismatch",requestSent:false});
+      openButton.click();
+
+      // A visible dialog title does not mean React has finished mounting its
+      // choices. Wait for the thumb-down button before reporting it missing.
+      const readyChoice = await waitForNativeRatingElement(() => {
+        if (!hasTarget()) return null;
+        const panel = ratingModal();
+        const choice = nativeDislikeButton(panel);
+        return panel && visibleElement(choice) && choice.isConnected ? { panel, choice } : null;
+      }, 8500);
+      if (!readyChoice) {
+        const panel = ratingModal();
+        return finish({ ok: false,
+          status: panel ? "dislike-option-not-found" : "rating-modal-not-found",
+          requestSent: false,
+          reason: panel
+            ? "The native rating dialog opened but its thumbs-down choice did not become available. No rating was sent."
+            : "The native rating dialog did not appear. No rating was sent."
+        });
+      }
+      stages.controlsMs = Date.now() - controlsStartedAt;
+      const { panel: modal, choice: dislike } = readyChoice;
+      if (!hasTarget() || !modal.isConnected || ratingModal() !== modal) return finish({ok:false,status:"worker-identity-mismatch",requestSent:false});
+      if (dislike.disabled || dislike.getAttribute("aria-disabled") === "true") {
+        return finish({ ok: false, status: "dislike-option-disabled", requestSent: false,
+          reason: "SpicyChat currently disables its native Dislike choice for this chat." });
+      }
+      if (dislikeAlreadySelected(dislike)) {
+        try { modal.querySelector("button[aria-label='Close'], button[aria-label='close'], button[aria-label='X-button'], button[aria-label='Cancel']")?.click(); } catch {}
+        return finish({ ok: true, status: "already-disliked", nativeUiConfirmed: true, requestSent: false });
+      }
+
+      // A previous potentially submitted job is observation-only. Never
+      // click either rating choice or Done while resolving an uncertain vote.
+      if (message.verifyOnly === true) {
+        try { modal.querySelector("button[aria-label='Close'], button[aria-label='close'], button[aria-label='X-button'], button[aria-label='Cancel']")?.click(); } catch {}
+        return finish({ok:false,status:"native-rating-unconfirmed",requestSent:false,verificationOnly:true,retryable:false});
+      }
+      if (!hasTarget()) return finish({ok:false,status:"worker-identity-mismatch",requestSent:false});
+      submissionPossible = true;
+      dislike.click();
+
+      const done = await waitForNativeRatingElement(() => {
+        if (!hasTarget() || !modal.isConnected || ratingModal() !== modal) return null;
+        const currentChoice = nativeDislikeButton(modal);
+        return dislikeAlreadySelected(currentChoice) ? nativeRatingDoneButton(modal) : null;
+      }, 3500);
+
+      if (!done) return finish({ ok: false, status: "done-button-not-ready", requestSent: true });
+
+      if (!hasTarget() || !done.isConnected || ratingModal() !== modal) return finish({ok:false,status:"worker-identity-mismatch",requestSent:true});
+      const submitStartedAt = Date.now();
+      done.click();
+      const closed = await waitForNativeRatingElement(() => !ratingModal(), 4000).catch?.(() => null);
+      stages.submitMs = Date.now() - submitStartedAt;
+      if (!closed) return finish({ ok: false, status: "submit-not-confirmed", requestSent: true });
+      const verifyStartedAt = Date.now();
+      // Reopen the actual native control to confirm the persisted selection.
+      // A closed dialog or an HTTP 200 on /event is not proof of a Dislike.
+      const freshOpenButton = await waitForNativeRatingElement(() => hasTarget() ? nativeRatingOpenButton() : null, 3500);
+      if (!hasTarget() || !visibleElement(freshOpenButton)) {
+        return finish({ ok: false, status: "native-rating-unverified", requestSent: true });
+      }
+      freshOpenButton.click();
+      const selected = await waitForNativeRatingElement(() => {
+        if (!hasTarget()) return null;
+        const checkModal = ratingModal();
+        const selectedButton = nativeDislikeButton(checkModal);
+        return visibleElement(selectedButton) && selectedButton.isConnected && dislikeAlreadySelected(selectedButton) ? checkModal : null;
+      }, 4000);
+      stages.verifyMs = Date.now() - verifyStartedAt;
+      if (!selected || !hasTarget()) return finish({ ok: false, status: "native-rating-unverified", requestSent: true });
+      const closeButton = selected.querySelector("button[aria-label='Close'], button[aria-label='close'], button[aria-label='X-button'], button[aria-label='Cancel']");
+      try { closeButton?.click(); } catch {}
+      return finish({ ok: true, status: "disliked", nativeUiConfirmed: true, requestSent: true });
+    } catch {
+      return finish({ok:false,status:"native-rating-helper-exception",requestSent:submissionPossible,retryable:false});
     }
-
-    try { openButton.click(); } catch { DS.realClick?.(openButton); }
-
-    const modal = await waitForElement(() => ratingModal(), 6000);
-    if (!modal) return finish({ ok: false, status: "rating-modal-not-found" });
-
-    const dislike = [...modal.querySelectorAll("button")].find(button =>
-      !!button.querySelector("svg.lucide-thumbs-down, svg[class*='lucide-thumbs-down']")
-    );
-    if (!dislike || dislike.disabled || dislike.getAttribute("aria-disabled") === "true") {
-      return finish({ ok: true, status: "already-rated-or-unavailable" });
-    }
-    if (dislikeAlreadySelected(dislike)) {
-      return finish({ ok: true, status: "already-disliked" });
-    }
-
-    try { dislike.click(); } catch { DS.realClick?.(dislike); }
-
-    const done = await waitForElement(() => {
-      const button = modal.querySelector("button[aria-label='Done']");
-      return button && !button.disabled && button.getAttribute("aria-disabled") !== "true" ? button : null;
-    }, 3500);
-
-    if (!done) return finish({ ok: false, status: "done-button-not-ready" });
-
-    try { done.click(); } catch { DS.realClick?.(done); }
-    const closed = await waitForElement(() => !ratingModal(), 4000).catch?.(() => null);
-    if (!closed) return finish({ ok: false, status: "submit-not-confirmed" });
-    return finish({ ok: true, status: "disliked" });
   }
 
   function workerCardForBotId(botId) {
@@ -178,7 +357,9 @@
     const wanted = String(text || "").replace(/\s+/g, " ").trim().toLowerCase();
     return [...document.querySelectorAll("button, [role='menuitem'], [role='option'], li, div")].find(el => {
       if (!el?.isConnected || !visibleElement(el)) return false;
-      return String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase() === wanted;
+      const actual = String(el.textContent || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (actual === wanted) return true;
+      return /^(?:less like(?: this)?|show less like this|stop recommending(?: this)?|show me less like this)$/.test(actual);
     }) || null;
   }
 
@@ -303,6 +484,12 @@
   };
 
   DS.getCardTitle = function getCardTitle(card) {
+    if (card?.matches?.('[data-testid^="DiscoverChatbotCardView-"][role="button"]')) {
+      return String(card.querySelector('[data-testid$="-Art"] p[data-testid^="Chatbot-"]')?.textContent || '').trim();
+    }
+    if (card?.matches?.('a[data-testid^="DiscoverChatCardView-"]')) {
+      return String(card.querySelector('span.font-medium > span.truncate')?.textContent || '').trim();
+    }
     const isUsableTitle = textValue => {
       const text = String(textValue || "").replace(/\s+/g, " ").trim();
       if (!text || text.length > 120 || text.includes("@") || /^\d+$/.test(text)) return false;
@@ -314,6 +501,23 @@
 
       return true;
     };
+
+    // Native SpicyChat listing cards put the chatbot name in a chat-with
+    // aria-label and image alt. Their first <p> is sometimes the description,
+    // which caused the display hide-rule to find a blocked name while the
+    // verified-name auto-block check received the description instead.
+    const nativeCardLink = card?.querySelector?.(
+      "a[aria-label^='chat-with-'][href*='/chat/'], a[aria-label^='chat-with-'][href*='/chatbot/']"
+    );
+    if (nativeCardLink) {
+      const names = [
+        String(nativeCardLink.getAttribute('aria-label') || '').replace(/^chat-with-/i, ''),
+        nativeCardLink.querySelector('img[alt]')?.getAttribute('alt') || ''
+      ];
+      for (const candidate of names) {
+        if (isUsableTitle(candidate)) return candidate.replace(/\s+/g, ' ').trim();
+      }
+    }
 
     // Prefer heading/title-ish text first, then fall back to the old broad scan.
     const prioritySelectors = [
@@ -387,7 +591,26 @@
       };
     }
 
-    await DS.saveBlockedBots();
+    const pendingBlock = id ? DS.notePendingBotBlock?.(id, blockedBots.meta?.[id]) : null;
+    try {
+      await DS.saveBlockedBots();
+      if (id && !(await DS.confirmBotBlockStored(id))) throw new Error("Blocked bot was not found in saved storage");
+      if (id) DS.finishPendingBotBlock?.(id, pendingBlock, true);
+    } catch (error) {
+      if (id) DS.finishPendingBotBlock?.(id, pendingBlock, false);
+      // Only roll back this attempted block; never restore a stale copy of
+      // the entire list while another bot's block may be in progress.
+      if (id && !(beforeBlocked.ids || []).includes(id)) {
+        DS.state.blockedBots.ids = (DS.state.blockedBots.ids || []).filter(value => value !== id);
+        if (DS.state.blockedBots.meta) delete DS.state.blockedBots.meta[id];
+        DS.refreshFastLookupCaches?.();
+      }
+      if (name && !(beforeBlocked.names || []).includes(name)) {
+        DS.state.blockedBots.names = (DS.state.blockedBots.names || []).filter(value => value !== name);
+      }
+      DS.setQuickStatus?.("Could not save that block. Please retry.");
+      return { ok: false, error: "storage-failed", id };
+    }
     await DS.recordLocalChange?.(`Blocked bot: ${name || id || "bot"}`, { [DS.BLOCKED_BOTS_KEY]: beforeBlocked }, { [DS.BLOCKED_BOTS_KEY]: JSON.parse(JSON.stringify(DS.state.blockedBots || blockedBots)) });
 
     DS.setQuickStatus?.(
@@ -433,19 +656,22 @@
     return null;
   };
 
-  DS.blockBotFromCard = async function blockBotFromCard(card, anchor) {
+  DS.blockBotFromCard = async function blockBotFromCard(card, anchor, options = {}) {
     if (DS.isFavoriteBotsPage?.() && DS.state.settings.protectFavoritesFromBlocking !== false) {
       DS.setQuickStatus?.("Favorites are protected from blocking.");
-      return;
+      return { ok: false, error: "favorite-protected" };
     }
 
     const id =
       DS.botIdFromHref?.(anchor?.href || "") || DS.chatIdFromHref(anchor?.href || "");
 
     const { blockedBots } = DS.state;
-    const beforeBlocked = JSON.parse(JSON.stringify(blockedBots));
-
-    if (!id) return;
+    if (!id) return { ok: false, error: "missing-id" };
+    // Most block clicks do not need a multi-megabyte clone of the blocked list.
+    // Retain the exact before/after snapshots when local undo history is on.
+    const keepHistory = DS.state.settings?.enableLocalChangeHistory === true;
+    const beforeBlocked = keepHistory ? JSON.parse(JSON.stringify(blockedBots)) : null;
+    const wasBlockedBefore = !!DS.state.blockedBotIdSet?.has(id) || (blockedBots.ids || []).includes(id);
 
     if (!DS.state.blockedBotIdSet?.has(id)) {
       blockedBots.ids.push(id);
@@ -455,34 +681,56 @@
     blockedBots.meta = blockedBots.meta || {};
     blockedBots.meta[id] = {
       ...(blockedBots.meta[id] || {}),
-      ...DS.makeBotMeta({ id, card, anchor })
+      ...DS.makeBotMeta({ id, card, anchor }),
+      ...(["blocked-word", "blocked-tag"].includes(options?.source) ? {
+        autoBlockedByWord: options.autoBlockedByWord === true || options.source === "blocked-word",
+        autoBlockedByTag: options.autoBlockedByTag === true,
+        autoBlockedWord: String(options.blockedWord || "").slice(0, 240),
+        autoBlockedTag: String(options.blockedTag || "").slice(0, 240),
+        autoBlockedWordRulesKey: String(options.blockedWordRulesKey || "").slice(0, 80),
+        autoBlockedTagRulesKey: String(options.blockedTagRulesKey || "").slice(0, 80),
+        autoBlockedAt: Date.now()
+      } : {})
     };
 
     const blockedMeta = blockedBots.meta[id];
+    const pendingBlock = DS.notePendingBotBlock?.(id, blockedMeta);
     const hideTarget = DS.getBestHideTarget?.(card) || card;
 
-    // Blocking should feel instant. The old order waited for the full blocked
-    // list to serialize/write before hiding the card, which became several
-    // seconds once that list grew large.
-    DS.hideCard?.(card, "card:blocked bot");
-    DS.updateQuickPanel?.();
-
+    // Leave the card visible while the save is pending. A 100-300ms pause is
+    // preferable to making a failed block look successful.
     try {
       await DS.saveBlockedBots();
+      if (!(await DS.confirmBotBlockStored(id))) throw new Error("Blocked bot was not found in saved storage");
+      DS.finishPendingBotBlock?.(id, pendingBlock, true);
     } catch (error) {
-      DS.state.blockedBots = beforeBlocked;
-      DS.refreshFastLookupCaches?.();
-      if (hideTarget?.dataset?.dsReason === "card:blocked bot") DS.unhideElement?.(hideTarget);
+      DS.finishPendingBotBlock?.(id, pendingBlock, false);
+      // Never restore the entire old list: another rapid block may have
+      // completed while this save was pending. Undo only this ID if it was new.
+      if (!wasBlockedBefore) {
+        DS.state.blockedBots.ids = (DS.state.blockedBots.ids || []).filter(value => value !== id);
+        if (DS.state.blockedBots.meta) delete DS.state.blockedBots.meta[id];
+        DS.refreshFastLookupCaches?.();
+        if (hideTarget?.dataset?.dsHidden === "1" && String(hideTarget.dataset.dsReason || "").includes("blocked bot")) DS.unhideElement?.(hideTarget);
+      }
       DS.updateQuickPanel?.();
-      DS.setQuickStatus?.("Could not save that block. The card was restored.");
+      DS.setQuickStatus?.("Could not save that block. Please retry.");
       throw error;
     }
 
-    try {
-      await DS.recordLocalChange?.(`Blocked bot: ${blockedBots.meta?.[id]?.name || id}`, { [DS.BLOCKED_BOTS_KEY]: beforeBlocked }, { [DS.BLOCKED_BOTS_KEY]: JSON.parse(JSON.stringify(DS.state.blockedBots || blockedBots)) });
-    } catch {}
+    // A recycled React card must never be hidden for the previously clicked bot.
+    const liveAnchor = card?.querySelector?.("a[aria-label^='chat-with-'][href*='/chat/'], a[href*='/chat/'], a[href*='/chatbot/']");
+    const liveId = DS.botIdFromHref?.(liveAnchor?.href || "") || DS.chatIdFromHref?.(liveAnchor?.href || "");
+    if (liveId === id && card?.isConnected) DS.hideCard?.(card, `card:blocked bot id: ${id}`);
+    DS.updateQuickPanel?.();
+    if (keepHistory) {
+      try {
+        await DS.recordLocalChange?.(`Blocked bot: ${blockedBots.meta?.[id]?.name || id}`, { [DS.BLOCKED_BOTS_KEY]: beforeBlocked }, { [DS.BLOCKED_BOTS_KEY]: JSON.parse(JSON.stringify(DS.state.blockedBots || blockedBots)) });
+      } catch {}
+    }
 
     queueQuickDislike(blockedMeta);
+    return { ok: true, id, meta: blockedMeta };
   };
 
   DS.markBotNotInterestedFromCard = async function markBotNotInterestedFromCard(card, anchor) {
@@ -548,7 +796,26 @@
         continue;
       }
 
-      if (card.querySelector(".ds-card-block-button")) {
+      const existingButton = card.querySelector(".ds-card-block-button");
+      if (existingButton) {
+        // Native React may reuse a card and keep our disabled X from the bot
+        // previously occupying that slot. Do not make a different bot's X inert.
+        const liveAnchor = card.querySelector("a[aria-label^='chat-with-'][href*='/chat/'], a[href*='/chat/'], a[href*='/chatbot/']");
+        const liveId = DS.botIdFromHref?.(liveAnchor?.href || "") || DS.chatIdFromHref?.(liveAnchor?.href || "");
+        if (liveId && existingButton.dataset.dsBlockBotId !== liveId) {
+          existingButton.dataset.dsBlockBotId = liveId;
+          existingButton.disabled = false;
+        } else if (liveId && !DS.state.blockedBotIdSet?.has(liveId) &&
+                   existingButton.disabled && existingButton.dataset.dsBlockInFlight !== "1") {
+          existingButton.disabled = false;
+        }
+        if (liveId && DS.state.blockedBotIdSet?.has(liveId) && DS.pendingBlockedBotAdds?.get(liveId)?.state !== "pending") {
+          const target = DS.getBestHideTarget?.(card);
+          const visualClass = settings.hiddenCardMode === "dim" ? "ds-dimmed" : "ds-hidden";
+          if (!(target?.dataset?.dsHidden === "1" && target.dataset.dsReason === `card:blocked bot id: ${liveId}` && target.classList.contains(visualClass))) {
+            DS.hideCard?.(card, `card:blocked bot id: ${liveId}`);
+          }
+        }
         skipped++;
         continue;
       }
@@ -576,6 +843,7 @@
       blockButton.setAttribute("aria-label", "Block this bot");
       blockButton.title = "Block this bot";
       blockButton.textContent = "×";
+      blockButton.dataset.dsBlockBotId = DS.botIdFromHref?.(anchor?.href || "") || DS.chatIdFromHref?.(anchor?.href || "") || "";
 
       blockButton.addEventListener(
         "click",
@@ -585,11 +853,38 @@
           event.stopImmediatePropagation();
 
           blockButton.disabled = true;
-
-          await DS.blockBotFromCard(
-            card,
-            anchor
-          );
+          blockButton.dataset.dsBlockInFlight = "1";
+          blockButton.title = "Saving block…";
+          blockButton.setAttribute("aria-label", "Saving block");
+          // React can recycle an existing bot card without removing QoL's X.
+          // Resolve the *current* anchor at click time, not the link captured
+          // when the button was first created.
+          const currentAnchor = card.querySelector?.("a[aria-label^='chat-with-'][href*='/chat/'], a[href*='/chat/'], a[href*='/chatbot/']");
+          const clickedId = DS.botIdFromHref?.(currentAnchor?.href || "") || DS.chatIdFromHref?.(currentAnchor?.href || "");
+          if (!clickedId) {
+            blockButton.disabled = false;
+            delete blockButton.dataset.dsBlockInFlight;
+            DS.setQuickStatus?.("Could not detect that bot. Try again.");
+            return;
+          }
+          try {
+            const result = await DS.blockBotFromCard(card, currentAnchor);
+            const newestAnchor = card.querySelector?.("a[aria-label^='chat-with-'][href*='/chat/'], a[href*='/chat/'], a[href*='/chatbot/']");
+            const newestId = DS.botIdFromHref?.(newestAnchor?.href || "") || DS.chatIdFromHref?.(newestAnchor?.href || "");
+            if (result?.ok && clickedId && newestId === clickedId) {
+              // Persisted blocks remain authoritative after React remounts.
+              DS.hideCard?.(card, `card:blocked bot id: ${clickedId}`);
+            } else {
+              blockButton.disabled = false;
+            }
+          } catch (error) {
+            blockButton.disabled = false;
+            DS.runtimeLog?.("warn", "card-block", String(error?.message || error));
+          } finally {
+            delete blockButton.dataset.dsBlockInFlight;
+            blockButton.title = "Block this bot";
+            blockButton.setAttribute("aria-label", "Block this bot");
+          }
         },
         true
       );
@@ -720,16 +1015,20 @@
   async function runDirectCharacterFeedback(message) {
     const botId = String(message?.botId || "").trim().toLowerCase();
     const mode = String(message?.mode || "").trim().toLowerCase();
-    if (!/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(botId) || mode !== "less-like") {
+    if (!/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(botId) || !["less-like", "dislike", "more-like"].includes(mode)) {
       return { ok: false, status: "invalid-feedback-request" };
     }
 
-    const existing = directFeedbackInFlight.get(botId);
+    const flightKey = `${mode}:${botId}`;
+    const existing = directFeedbackInFlight.get(flightKey);
     if (existing) return existing;
 
-    const operation = DS.diagOperationStart?.("quick-less-like", "direct-api", { botId, mode });
-    const availabilityNetwork = DS.diagNetworkStart?.("quick-less-like", "GET", `https://prod.nd-api.com/v2/characters/${botId}`, { phase: "availability-preflight", botId });
-    const ratingNetwork = DS.diagNetworkStart?.("quick-less-like", "POST", "https://client-rapi-ca-east.recombee.com/spicychat-prod/ratings/", { phase: "rating", botId });
+    const diagKind = mode === "dislike" ? "quick-dislike" : "quick-less-like";
+    const successStatus = mode === "dislike" ? "disliked" : mode === "more-like" ? "more-liked" : "less-liked";
+    const operation = DS.diagOperationStart?.(diagKind, "direct-api", { botId, mode });
+    const availabilityNetwork = DS.diagNetworkStart?.(diagKind, "GET", `https://prod.nd-api.com/v2/characters/${botId}`, { phase: "availability-preflight", botId });
+    const ratingNetwork = message?.eventOnly === true ? null : DS.diagNetworkStart?.(diagKind, "POST", "https://client-rapi-ca-east.recombee.com/spicychat-prod/ratings/", { phase: "rating", botId });
+    const eventNetwork = mode === "dislike" ? DS.diagNetworkStart?.(diagKind, "POST", "https://prod.nd-api.com/event", { phase: "character-rating-event", botId }) : null;
     const work = (async () => {
       try { window.DSCardTokenBridgeLoader?.ensure?.(); } catch {}
       const preferredRecombeeToken = await cachedRecombeePublicToken();
@@ -765,7 +1064,7 @@
         }), 45000);
         try {
           window.dispatchEvent(new CustomEvent(DIRECT_FEEDBACK_REQUEST_EVENT, {
-            detail: { requestId, botId, mode, preferredRecombeeToken }
+            detail: { requestId, botId, mode, eventOnly: message?.eventOnly === true, preferredRecombeeToken }
           }));
         } catch (error) {
           finish({ ok: false, status: "direct-feedback-unavailable", error: String(error?.message || error || ""), requestSent: false, networkAttempts: 0 });
@@ -779,8 +1078,8 @@
 
       DS.diagOperationEnd?.(operation, {
         scanned: 1,
-        changed: result?.ok && result?.status === "less-liked" ? 1 : 0,
-        skipped: result?.ok && result?.status !== "less-liked" ? 1 : 0,
+        changed: result?.ok && result?.status === successStatus ? 1 : 0,
+        skipped: result?.ok && result?.status !== successStatus ? 1 : 0,
         status: result?.status || "unknown",
         botId,
         executor: result?.executor || "direct-recombee-api",
@@ -792,6 +1091,8 @@
         availabilityConfirmed: !!result?.availabilityConfirmed,
         tokenSource: String(result?.tokenSource || ""),
         requestSent: !!result?.requestSent,
+        nativeEventConfirmed: result?.nativeEventConfirmed === true,
+        eventHttpStatus: Number(result?.eventHttpStatus || 0),
         retryable: !!result?.retryable,
         retryAfterMs: Number(result?.retryAfterMs || 0),
         throttleSignal: String(result?.throttleSignal || ""),
@@ -806,19 +1107,24 @@
         ok: !!result?.availabilityConfirmed,
         outcome: result?.availabilityConfirmed ? "confirmed" : String(result?.stage || result?.status || "unknown")
       });
-      DS.diagNetworkEnd?.(ratingNetwork, {
+      if (ratingNetwork) DS.diagNetworkEnd?.(ratingNetwork, {
         status: Number(result?.ratingHttpStatus || (result?.requestSent ? result?.httpStatus : 0) || 0),
-        ok: !!(result?.ok && result?.status === "less-liked"),
-        outcome: result?.requestSent ? String(result?.status || "unknown") : "not-sent"
+        ok: Number(result?.ratingHttpStatus || 0) >= 200 && Number(result?.ratingHttpStatus || 0) < 300,
+        outcome: result?.requestSent ? "rating-submitted" : "not-sent"
+      });
+      if (eventNetwork) DS.diagNetworkEnd?.(eventNetwork, {
+        status: Number(result?.eventHttpStatus || 0),
+        ok: result?.nativeEventConfirmed === true,
+        outcome: result?.nativeEventConfirmed === true ? "native-dislike-confirmed" : "event-unconfirmed"
       });
       return result;
     })();
 
-    directFeedbackInFlight.set(botId, work);
+    directFeedbackInFlight.set(flightKey, work);
     try {
       return await work;
     } finally {
-      if (directFeedbackInFlight.get(botId) === work) directFeedbackInFlight.delete(botId);
+      if (directFeedbackInFlight.get(flightKey) === work) directFeedbackInFlight.delete(flightKey);
     }
   }
 
@@ -925,8 +1231,31 @@
       return true;
     }
 
+    if (message?.type === "DS_QUICK_DISLIKE_READY") {
+      sendResponse(quickDislikeReadiness(message));
+      return false;
+    }
+    if (message?.type === "DS_QUICK_DISLIKE_RESULT") {
+      const identity = dislikeWorkerIdentity(message);
+      sendResponse(identity && dislikeJob?.jobId === identity.jobId ? dislikeJob.result || null : null);
+      return false;
+    }
     if (message?.type === "DS_QUICK_DISLIKE_RUN") {
-      runQuickDislikeWorker().then(sendResponse);
+      const identity = dislikeWorkerIdentity(message);
+      if (!identity || message.documentId !== dislikeDocumentId) {
+        sendResponse({ok:false,status:"worker-identity-mismatch",requestSent:false});
+        return false;
+      }
+      if (!dislikeJob) {
+        const job = dislikeJob = {jobId:identity.jobId,result:null};
+        job.promise = runQuickDislikeWorker(message).then(result => (job.result = result)).catch(() =>
+          (job.result = {...identity,ok:false,status:"native-rating-helper-exception",requestSent:true}));
+      }
+      if (dislikeJob.jobId !== identity.jobId) {
+        sendResponse({ok:false,status:"worker-identity-mismatch",requestSent:false});
+        return false;
+      }
+      dislikeJob.promise.then(sendResponse);
       return true;
     }
 
@@ -943,3 +1272,4 @@
     return false;
   });
 })();
+}

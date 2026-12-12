@@ -4,6 +4,19 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.78+156
+
+### Compatibility and stability
+- Added reviewed QoL 0.3.23 capability declarations and retained foreground/account checks. Native collection writes, rendered Persona helper and portable evidence import remain unavailable. The new Options layout uses upstream navigation instead of older native lazy-navigation overrides.
+- Bound startup fallback attempts per navigation, separate responsive documents from QoL readiness, and defer layout probes on listing routes. Probe timeouts do not trigger reloads.
+- Added a small, revision-fenced serialized projection cache, cleared on mutations, backgrounding and memory pressure. No change to durable storage format or committed data.
+- Reject changed saved export branches rather than treating an overlapping ID as a valid current history; require explicit fresh capture when native atomic branch replacement is unavailable. Label partial downloads and request confirmation.
+
+### Diagnostics
+- Added schema 2 compact existing QoL runtime/model/export counters, bounded retained Resource Timing summary, and timing of already observed generation activity. No additional polling, API requests or network interception. Developer compile-time opt-out DS_ANDROID_INSPECTOR_LITE=false.
+- Stage the existing chronological, redacted log on a worker; automatically GZIP at 1 MiB, use existing native SAF SHA-256 readback delivery and retain previous text copy workflow. Renderer PSS remains unavailable independently of app-process PSS.
+- Full Inspector network/operation attribution and physical-device overhead measurements remain pending; no advanced recorder or separate process.
+
 ## v0.1.77+155
 
 ### Native evidence and read-only recovery

@@ -1,0 +1,126 @@
+// sidebar: feature-owned Settings markup and persistence.
+(() => {
+  "use strict";
+  const profile = window.__DSQ_BUILD_PROFILE__;
+  if (profile?.generated && Array.isArray(profile.features) && !profile.features.includes("sidebar")) return;
+  const make = entry => {
+    if (typeof entry === "string") return document.createTextNode(entry);
+    const [tag, attrs, ...children] = entry;
+    const el = document.createElement(tag);
+    for (const [key, val] of Object.entries(attrs)) el.setAttribute(key, val);
+    for (const child of children) el.appendChild(make(child));
+    return el;
+  };
+  if (!document.getElementById("ds-feature-panel-sidebar")) return;
+  { const host = document.getElementById("ds-feature-panel-sidebar"); host.replaceWith(make(["section",{"class":"card"},"\n",["h2",{},"Sidebar cleanup"],"\n",["p",{"class":"hint"},"Sign In is always kept visible. Sign Out only hides if you turn on that exact option."],"\n",["div",{"class":"sub-card"},"\n",["strong",{},"QoL sidebar button"],"\n",["label",{"class":"row"},["input",{"id":"showQolSidebarButton","type":"checkbox"}],["span",{},"Show SpicyChat QoL in the sidebar"]],"\n",["label",{},"Placement\n",["select",{"id":"qolSidebarButtonPlacement"},"\n",["option",{"value":"after-sai"},"Below S.AI Toolkit (default)"],"\n",["option",{"value":"after-recommendations"},"Under Recommendations"],"\n",["option",{"value":"after-favorites"},"Under Favorites"],"\n",["option",{"value":"before-help"},"Above Help"],"\n"],"\n"],"\n",["p",{"class":"hint"},"Clicking it opens the QoL settings. If S.AI Toolkit is not installed, the default placement falls back near Help."],"\n"],"\n",["h3",{},"Top"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarLogo","type":"checkbox"}],["span",{},"Hide logo"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarHome","type":"checkbox"}],["span",{},"Hide Home"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarChats","type":"checkbox"}],["span",{},"Hide Chats"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarPersonas","type":"checkbox"}],["span",{},"Hide My Personas"]],"\n",["label",{"class":"row"},["input",{"id":"restorePersonasSidebarPosition","type":"checkbox"}],["span",{},"Move My Personas back under Chats in the sidebar"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarNewBadges","type":"checkbox"}],["span",{},"Hide sidebar “New” badges (e.g. Lorebooks), but keep the links visible"]],"\n",["h3",{},"Create"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarCreateMenu","type":"checkbox"}],["span",{},"Hide Create dropdown button"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarCreateChatbot","type":"checkbox"}],["span",{},"Hide Create - Chatbot"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarCreateLorebook","type":"checkbox"}],["span",{},"Hide Create - Lorebook"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarCreateGroup","type":"checkbox"}],["span",{},"Hide Create - Group"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarCreateVoice","type":"checkbox"}],["span",{},"Hide Create - Voice"]],"\n",["h3",{},"My Creations"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarMyCreationsMenu","type":"checkbox"}],["span",{},"Hide My Creations dropdown button"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarMyChatbots","type":"checkbox"}],["span",{},"Hide My Creations - Chatbots"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarMyLorebooks","type":"checkbox"}],["span",{},"Hide My Creations - Lorebooks"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarMyGroups","type":"checkbox"}],["span",{},"Hide My Creations - Groups"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarMyVoices","type":"checkbox"}],["span",{},"Hide My Creations - Voices"]],"\n",["h3",{},"Other sidebar buttons"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFavorites","type":"checkbox"}],["span",{},"Hide Favorites"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarRecommendations","type":"checkbox"}],["span",{},"Hide Recommendations"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarLeaderboard","type":"checkbox"}],["span",{},"Hide Leaderboard"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarBlockedCreators","type":"checkbox"}],["span",{},"Hide Blocked Creators"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarSubscribe","type":"checkbox"}],["span",{},"Hide Subscribe"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarHelp","type":"checkbox"}],["span",{},"Hide Help"]],"\n",["h3",{},"Footer"],"\n",["div",{"class":"sub-card"},"\n",["strong",{},"Social links/icons"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarSocialDiscord","type":"checkbox"}],["span",{},"Hide Discord"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarSocialX","type":"checkbox"}],["span",{},"Hide X / Twitter"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarSocialReddit","type":"checkbox"}],["span",{},"Hide Reddit"]],"\n"],"\n",["div",{"class":"sub-card"},"\n",["strong",{},"Footer links"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterTerms","type":"checkbox"}],["span",{},"Hide Terms"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterPrivacy","type":"checkbox"}],["span",{},"Hide Privacy"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterRefunds","type":"checkbox"}],["span",{},"Hide Refunds"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterReporting","type":"checkbox"}],["span",{},"Hide Reporting"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterGuidelines","type":"checkbox"}],["span",{},"Hide Guidelines"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterSupport","type":"checkbox"}],["span",{},"Hide Support"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarFooterAffiliates","type":"checkbox"}],["span",{},"Hide Affiliates"]],"\n"],"\n",["div",{"class":"sub-card"},"\n",["strong",{},"App downloads"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarAppDownloadGooglePlay","type":"checkbox"}],["span",{},"Hide Google Play / Android download"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarAppDownloadAppStore","type":"checkbox"}],["span",{},"Hide App Store / iOS download"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarAppDownloadGeneric","type":"checkbox"}],["span",{},"Hide generic app download link/button"]],"\n"],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarWebVersion","type":"checkbox"}],["span",{},"Hide web version text"]],"\n",["label",{"class":"row"},["input",{"id":"hideSidebarSignOut","type":"checkbox"}],["span",{},"Hide Sign Out button"]],["label",{"class":"row"},["input",{"id":"confirmSidebarSignOut","type":"checkbox"}],["span",{},"Confirm before signing out"]],"\n"])); }
+  const card=document.createElement('section');card.className='card';card.id='ds-redesigned-sidebar-settings';card.append(make(['h2',{},'Redesigned navigation']),make(['p',{'class':'hint'},'Enable the redesigned sidebar, then configure its individual behaviors below. Existing hide options remain in Sidebar cleanup. Turn the redesign off to restore native navigation. The old Personas placement applies when the redesign is off.']));
+  const navOptions={"redesignedSidebarEnabled": false, "sidebarRememberMenus": false, "sidebarRememberCreationCategory":false, "sidebarCompactNavigation": false, "sidebarDedicatedCreate": false, "sidebarRenameChats": false, "sidebarCreationTabs": false, "sidebarGroupDiscover": false, "sidebarGroupPersonas": false, "sidebarAnalyticsShortcut": false, "sidebarCreationButtons": false, "hideSidebarDiscover": false, "hideSidebarDiscoverLorebooks": false, "hideSidebarDiscoverRulebooks": false, "hideSidebarMyRulebooks": false, "hideSidebarCreateRulebook": false, "hideSidebarCreatePersona": false, "hideSidebarCreatorAnalytics": false};
+  const labels={"redesignedSidebarEnabled": "Enable redesigned sidebar", "sidebarDefaultLanding": "Default landing page", "sidebarRememberMenus": "Remember expanded menus", "sidebarRememberCreationCategory":"Remember last creation category", "sidebarCompactNavigation": "Compact navigation", "sidebarDedicatedCreate": "Dedicated Create chooser", "sidebarRenameChats":"Rename Chats to My Chats", "sidebarCreationTabs":"Show Chatbots and Groups navigation tabs (separate native lists)", "sidebarGroupDiscover":"Group browsing and Recommendations under Discover", "sidebarGroupPersonas":"Move Personas into My Creations", "sidebarAnalyticsShortcut":"Show Creator Analytics in the main menu", "sidebarCreationButtons":"Add Create buttons on My Creations pages", "hideSidebarDiscover": "Hide Discover feed", "hideSidebarDiscoverLorebooks": "Hide Discover Lorebooks", "hideSidebarDiscoverRulebooks": "Hide Discover Rulebooks", "hideSidebarMyRulebooks": "Hide My Rulebooks", "hideSidebarCreateRulebook": "Hide Create Rulebook", "hideSidebarCreatePersona": "Hide Create Persona", "hideSidebarCreatorAnalytics": "Hide Creator Analytics shortcut"};
+  for(const k of Object.keys(navOptions))card.append(make(['label',{'class':'row'},['input',{id:k,type:'checkbox'}],['span',{},labels[k]]]));
+  card.append(make(['label',{},'Default landing page',['select',{id:'sidebarDefaultLanding'},['option',{value:'native'},'Native home'],['option',{value:'discover'},'Discover feed'],['option',{value:'chats'},'My Chats']]]));
+  const orderKeys = {chats:'My Chats',discover:'Discover',browse:'Browse Chats / Home',feed:'Discover feed',recommendations:'Recommendations',lorebooks:'Discover Lorebooks',rulebooks:'Discover Rulebooks',create:'Create',creations:'My Creations',chatbots:'My Chatbots',myLorebooks:'My Lorebooks',myRulebooks:'My Rulebooks',groups:'My Groups',voices:'My Voices',personas:'My Personas',favorites:'Favorites',later:'Later',analytics:'Creator Analytics',leaderboard:'Leaderboard',blocked:'Blocked Creators',gallery:'Gallery',subscribe:'Subscribe'};
+  const normalizeOrder = raw => [...new Set(String(raw||'').split(',').map(x=>x.trim()).filter(x=>Object.hasOwn(orderKeys,x)).concat(Object.keys(orderKeys)))];
+  const orderBox=make(['div',{'class':'sub-card'},['h3',{},'Customize menu order'],['p',{'class':'hint'},'Move entries up or down. Top-level entries and entries inside each group follow this order. Hidden or unavailable items stay hidden. Native sign-in, footer and third-party controls are preserved.'],['select',{id:'ds-sidebar-order-picker',size:'8','aria-label':'Sidebar item order'}],['input',{id:'sidebarOrder',type:'hidden'}],['div',{'class':'button-row'},['button',{type:'button',id:'ds-sidebar-up'},'Move up'],['button',{type:'button',id:'ds-sidebar-down'},'Move down'],['button',{type:'button',id:'ds-sidebar-reset'},'Restore default order']]]);
+  card.append(orderBox);
+  const picker=orderBox.querySelector('select'),orderField=orderBox.querySelector('input');
+  function drawOrder(raw,selected){picker.replaceChildren(...normalizeOrder(raw).map(k=>make(['option',{value:k},orderKeys[k]])));picker.value=selected||picker.options[0].value;}
+  function changeOrder(direction){const list=normalizeOrder(orderField.value),k=picker.value,i=list.indexOf(k),j=i+direction;if(i<0||j<0||j>=list.length)return;[list[i],list[j]]=[list[j],list[i]];orderField.value=list.join(',');drawOrder(orderField.value,k);orderField.dispatchEvent(new Event('change',{bubbles:true}));}
+  orderBox.querySelector('#ds-sidebar-up').onclick=()=>changeOrder(-1);orderBox.querySelector('#ds-sidebar-down').onclick=()=>changeOrder(1);orderBox.querySelector('#ds-sidebar-reset').onclick=()=>{orderField.value='';drawOrder('');orderField.dispatchEvent(new Event('change',{bubbles:true}));};drawOrder('');
+  document.getElementById('showQolSidebarButton')?.closest('section')?.before(card);
+  const readers = window.__DSQ_FEATURE_SETTINGS_READERS__ ||= Object.create(null);
+  const loaders = window.__DSQ_FEATURE_SETTINGS_LOADERS__ ||= Object.create(null);
+  const master=card.querySelector('#redesignedSidebarEnabled');
+  function updateDependents(){for(const control of card.querySelectorAll('input,select,button')){if(control!==master)control.disabled=!master.checked;} }
+  master.addEventListener('change',updateDependents);
+  orderField.addEventListener('change',()=>{if(!orderField.value)drawOrder('');});
+  for(const [key,def] of Object.entries(navOptions)){readers[key]=()=>checked(key);loaders[key]=s=>{setChecked(key,s[key]??def);updateDependents();};}
+  updateDependents();
+  readers.sidebarOrder=()=>orderField.value;loaders.sidebarOrder=s=>{orderField.value=typeof s.sidebarOrder==='string'?s.sidebarOrder:'';drawOrder(orderField.value);};
+  readers.sidebarDefaultLanding=()=>value('sidebarDefaultLanding','native');loaders.sidebarDefaultLanding=s=>setValue('sidebarDefaultLanding',s.sidebarDefaultLanding||'native');
+  readers["showQolSidebarButton"] = () => checked("showQolSidebarButton");
+  loaders["showQolSidebarButton"] = settings => { setChecked("showQolSidebarButton", !!settings.showQolSidebarButton); };
+  readers["qolSidebarButtonPlacement"] = () => value("qolSidebarButtonPlacement", "after-sai");
+  loaders["qolSidebarButtonPlacement"] = settings => { setValue("qolSidebarButtonPlacement", settings.qolSidebarButtonPlacement || "after-sai"); };
+  readers["hideSidebarLogo"] = () => checked("hideSidebarLogo");
+  loaders["hideSidebarLogo"] = settings => { setChecked("hideSidebarLogo", settings.hideSidebarLogo); };
+  readers["hideSidebarHome"] = () => checked("hideSidebarHome");
+  loaders["hideSidebarHome"] = settings => { setChecked("hideSidebarHome", settings.hideSidebarHome); };
+  readers["hideSidebarChats"] = () => checked("hideSidebarChats");
+  loaders["hideSidebarChats"] = settings => { setChecked("hideSidebarChats", settings.hideSidebarChats); };
+  readers["hideSidebarPersonas"] = () => checked("hideSidebarPersonas");
+  loaders["hideSidebarPersonas"] = settings => { setChecked("hideSidebarPersonas", settings.hideSidebarPersonas); };
+  readers["restorePersonasSidebarPosition"] = () => checked("restorePersonasSidebarPosition");
+  loaders["restorePersonasSidebarPosition"] = settings => { setChecked("restorePersonasSidebarPosition", !!settings.restorePersonasSidebarPosition); };
+  readers["hideSidebarNewBadges"] = () => checked("hideSidebarNewBadges");
+  loaders["hideSidebarNewBadges"] = settings => { setChecked("hideSidebarNewBadges", settings.hideSidebarNewBadges); };
+  readers["hideSidebarCreateMenu"] = () => checked("hideSidebarCreateMenu");
+  loaders["hideSidebarCreateMenu"] = settings => { setChecked("hideSidebarCreateMenu", settings.hideSidebarCreateMenu); };
+  readers["hideSidebarCreateChatbot"] = () => checked("hideSidebarCreateChatbot");
+  loaders["hideSidebarCreateChatbot"] = settings => { setChecked("hideSidebarCreateChatbot", settings.hideSidebarCreateChatbot); };
+  readers["hideSidebarCreateLorebook"] = () => checked("hideSidebarCreateLorebook");
+  loaders["hideSidebarCreateLorebook"] = settings => { setChecked("hideSidebarCreateLorebook", settings.hideSidebarCreateLorebook); };
+  readers["hideSidebarCreateGroup"] = () => checked("hideSidebarCreateGroup");
+  loaders["hideSidebarCreateGroup"] = settings => { setChecked("hideSidebarCreateGroup", settings.hideSidebarCreateGroup); };
+  readers["hideSidebarCreateVoice"] = () => checked("hideSidebarCreateVoice");
+  loaders["hideSidebarCreateVoice"] = settings => { setChecked("hideSidebarCreateVoice", settings.hideSidebarCreateVoice); };
+  readers["hideSidebarMyCreationsMenu"] = () => checked("hideSidebarMyCreationsMenu");
+  loaders["hideSidebarMyCreationsMenu"] = settings => { setChecked("hideSidebarMyCreationsMenu", settings.hideSidebarMyCreationsMenu); };
+  readers["hideSidebarMyChatbots"] = () => checked("hideSidebarMyChatbots");
+  loaders["hideSidebarMyChatbots"] = settings => { setChecked("hideSidebarMyChatbots", settings.hideSidebarMyChatbots); };
+  readers["hideSidebarMyLorebooks"] = () => checked("hideSidebarMyLorebooks");
+  loaders["hideSidebarMyLorebooks"] = settings => { setChecked("hideSidebarMyLorebooks", settings.hideSidebarMyLorebooks); };
+  readers["hideSidebarMyGroups"] = () => checked("hideSidebarMyGroups");
+  loaders["hideSidebarMyGroups"] = settings => { setChecked("hideSidebarMyGroups", settings.hideSidebarMyGroups); };
+  readers["hideSidebarMyVoices"] = () => checked("hideSidebarMyVoices");
+  loaders["hideSidebarMyVoices"] = settings => { setChecked("hideSidebarMyVoices", settings.hideSidebarMyVoices); };
+  readers["hideSidebarFavorites"] = () => checked("hideSidebarFavorites");
+  loaders["hideSidebarFavorites"] = settings => { setChecked("hideSidebarFavorites", settings.hideSidebarFavorites); };
+  readers["hideSidebarRecommendations"] = () => checked("hideSidebarRecommendations");
+  loaders["hideSidebarRecommendations"] = settings => { setChecked("hideSidebarRecommendations", settings.hideSidebarRecommendations); };
+  readers["hideSidebarLeaderboard"] = () => checked("hideSidebarLeaderboard");
+  loaders["hideSidebarLeaderboard"] = settings => { setChecked("hideSidebarLeaderboard", settings.hideSidebarLeaderboard); };
+  readers["hideSidebarBlockedCreators"] = () => checked("hideSidebarBlockedCreators");
+  loaders["hideSidebarBlockedCreators"] = settings => { setChecked("hideSidebarBlockedCreators", settings.hideSidebarBlockedCreators); };
+  readers["hideSidebarSubscribe"] = () => checked("hideSidebarSubscribe");
+  loaders["hideSidebarSubscribe"] = settings => { setChecked("hideSidebarSubscribe", settings.hideSidebarSubscribe); };
+  readers["hideSidebarHelp"] = () => checked("hideSidebarHelp");
+  loaders["hideSidebarHelp"] = settings => { setChecked("hideSidebarHelp", settings.hideSidebarHelp); };
+  readers["hideSidebarSocialDiscord"] = () => checked("hideSidebarSocialDiscord");
+  loaders["hideSidebarSocialDiscord"] = settings => { setChecked("hideSidebarSocialDiscord", !!(settings.hideSidebarSocialDiscord || settings.hideSidebarSocialLinks)); };
+  readers["hideSidebarSocialX"] = () => checked("hideSidebarSocialX");
+  loaders["hideSidebarSocialX"] = settings => { setChecked("hideSidebarSocialX", !!(settings.hideSidebarSocialX || settings.hideSidebarSocialLinks)); };
+  readers["hideSidebarSocialReddit"] = () => checked("hideSidebarSocialReddit");
+  loaders["hideSidebarSocialReddit"] = settings => { setChecked("hideSidebarSocialReddit", !!(settings.hideSidebarSocialReddit || settings.hideSidebarSocialLinks)); };
+  readers["hideSidebarFooterTerms"] = () => checked("hideSidebarFooterTerms");
+  loaders["hideSidebarFooterTerms"] = settings => { setChecked("hideSidebarFooterTerms", !!(settings.hideSidebarFooterTerms || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarFooterPrivacy"] = () => checked("hideSidebarFooterPrivacy");
+  loaders["hideSidebarFooterPrivacy"] = settings => { setChecked("hideSidebarFooterPrivacy", !!(settings.hideSidebarFooterPrivacy || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarFooterRefunds"] = () => checked("hideSidebarFooterRefunds");
+  loaders["hideSidebarFooterRefunds"] = settings => { setChecked("hideSidebarFooterRefunds", !!(settings.hideSidebarFooterRefunds || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarFooterReporting"] = () => checked("hideSidebarFooterReporting");
+  loaders["hideSidebarFooterReporting"] = settings => { setChecked("hideSidebarFooterReporting", !!(settings.hideSidebarFooterReporting || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarFooterGuidelines"] = () => checked("hideSidebarFooterGuidelines");
+  loaders["hideSidebarFooterGuidelines"] = settings => { setChecked("hideSidebarFooterGuidelines", !!(settings.hideSidebarFooterGuidelines || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarFooterSupport"] = () => checked("hideSidebarFooterSupport");
+  loaders["hideSidebarFooterSupport"] = settings => { setChecked("hideSidebarFooterSupport", !!(settings.hideSidebarFooterSupport || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarFooterAffiliates"] = () => checked("hideSidebarFooterAffiliates");
+  loaders["hideSidebarFooterAffiliates"] = settings => { setChecked("hideSidebarFooterAffiliates", !!(settings.hideSidebarFooterAffiliates || settings.hideSidebarFooterLinks)); };
+  readers["hideSidebarAppDownloadGooglePlay"] = () => checked("hideSidebarAppDownloadGooglePlay");
+  loaders["hideSidebarAppDownloadGooglePlay"] = settings => { setChecked("hideSidebarAppDownloadGooglePlay", !!(settings.hideSidebarAppDownloadGooglePlay || settings.hideSidebarAppDownload)); };
+  readers["hideSidebarAppDownloadAppStore"] = () => checked("hideSidebarAppDownloadAppStore");
+  loaders["hideSidebarAppDownloadAppStore"] = settings => { setChecked("hideSidebarAppDownloadAppStore", !!(settings.hideSidebarAppDownloadAppStore || settings.hideSidebarAppDownload)); };
+  readers["hideSidebarAppDownloadGeneric"] = () => checked("hideSidebarAppDownloadGeneric");
+  loaders["hideSidebarAppDownloadGeneric"] = settings => { setChecked("hideSidebarAppDownloadGeneric", !!(settings.hideSidebarAppDownloadGeneric || settings.hideSidebarAppDownload)); };
+  readers["hideSidebarWebVersion"] = () => checked("hideSidebarWebVersion");
+  loaders["hideSidebarWebVersion"] = settings => { setChecked("hideSidebarWebVersion", settings.hideSidebarWebVersion); };
+  readers["confirmSidebarSignOut"] = () => checked("confirmSidebarSignOut");
+  loaders["confirmSidebarSignOut"] = settings => { setChecked("confirmSidebarSignOut", settings.confirmSidebarSignOut); };
+  readers["hideSidebarSignOut"] = () => checked("hideSidebarSignOut");
+  loaders["hideSidebarSignOut"] = settings => { setChecked("hideSidebarSignOut", settings.hideSidebarSignOut); };
+  readers["hideSidebarSocialLinks"] = () => false;
+  loaders["hideSidebarSocialLinks"] = () => {}; // Legacy flags migrate to individual controls below.
+  readers["hideSidebarFooterLinks"] = () => false;
+  loaders["hideSidebarFooterLinks"] = () => {}; // Legacy flags migrate to individual controls below.
+  readers["hideSidebarAppDownload"] = () => false;
+  loaders["hideSidebarAppDownload"] = () => {}; // Legacy flags migrate to individual controls below.
+})();

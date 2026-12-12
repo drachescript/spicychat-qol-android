@@ -1,3 +1,8 @@
+// Avoid installing early API/network hooks on per-tab-disabled page loads.
+if (!(() => { try {
+    if (sessionStorage.getItem("ds-qol-tab-paused-v1") !== "1") return false;
+    return !(/dsQol(?:BotStatusWorker|RecommendationWorker|LorebookBackupWorker|ListingRefillWorker|QuickDislikeWorker|QuickLessLikeWorker)=1/i.test(location.search) || /^(?:bot-status|lorebook-backup|recommendation|listing-refill|quick-dislike|less-like)$/.test(String(sessionStorage.getItem("dsQolBackgroundWorkerKind") || "")));
+  } catch { return false; } })()) {
 (() => {
   "use strict";
 
@@ -18,6 +23,15 @@
   // site's first authenticated history request or inject a redundant copy.
   try { setRootAttribute("data-ds-card-token-main-bridge", "2"); } catch {}
 
+  // Firefox page/content compartments cannot reliably share object-valued CustomEvent detail.
+  // Only clients that request the JSON transport get JSON responses; legacy callers keep objects.
+  function bridgeDetail(event) {
+    try { const value=event?.detail; return (typeof value==='string'?JSON.parse(value):value)||{}; }
+    catch { return {}; }
+  }
+  function readResponseDetail(detail) {
+    return String(detail?.requestId||'').endsWith('-json') ? JSON.stringify(detail) : detail;
+  }
   const REQUEST_EVENT = "ds-qol-card-token-request-v2";
   const RESPONSE_EVENT = "ds-qol-card-token-response-v2";
   const HISTORY_REQUEST_EVENT = "ds-qol-chat-history-request-v1";
@@ -26,26 +40,57 @@
   const HISTORY_NATIVE_RESPONSE_EVENT = "ds-qol-chat-history-native-response-v1";
   const CONVERSATION_LIST_REQUEST_EVENT = "ds-qol-conversation-list-request-v1";
   const CONVERSATION_LIST_RESPONSE_EVENT = "ds-qol-conversation-list-response-v1";
+  const LOREBOOK_REQUEST_EVENT = "ds-qol-lorebook-request-v1";
+  const LOREBOOK_RESPONSE_EVENT = "ds-qol-lorebook-response-v1";
+  const PRIVATE_READ_REQUEST = "ds-qol-private-lorebook-read-request-v1";
+  const PRIVATE_READ_RESPONSE = "ds-qol-private-lorebook-read-response-v1";
+  const PRIVATE_ARCHIVE_WRITE_REQUEST = "ds-qol-private-archive-write-request-v1";
+  const PRIVATE_ARCHIVE_WRITE_RESPONSE = "ds-qol-private-archive-write-response-v1";
+  // One-time handoff of the already captured native session for the user-approved
+  // private Archive setup. Never place the token in DOM attributes or storage.
+  // Only active on the dedicated Lorebook create route, with a setup UUID.
+  const PRIVATE_ARCHIVE_AUTH_REQUEST = "ds-qol-private-archive-auth-request-v1";
+  const PRIVATE_ARCHIVE_AUTH_RESPONSE = "ds-qol-private-archive-auth-response-v1";
+  const PRIVATE_ENTRY_AUTH_REQUEST = "ds-qol-private-entry-auth-request-v1";
+  const PRIVATE_ENTRY_AUTH_RESPONSE = "ds-qol-private-entry-auth-response-v1";
+  const NATIVE_MEMORY_AUTH_REQUEST = "ds-qol-native-memory-auth-request-v1";
+  const NATIVE_MEMORY_AUTH_RESPONSE = "ds-qol-native-memory-auth-response-v1";
+  // Explicit user-started, read-only bulk research export. This is independent
+  // of the existing active-chat Memory Probe and never exports auth tokens.
+  const RESEARCH_MEMORY_REQUEST = "ds-qol-research-memory-request-v1";
+  const RESEARCH_MEMORY_RESPONSE = "ds-qol-research-memory-response-v1";
+  const OWNED_LIST_REQUEST_EVENT = "ds-qol-owned-chatbots-list-request-v1";
+  const OWNED_LIST_RESPONSE_EVENT = "ds-qol-owned-chatbots-list-response-v1";
   const CONTROL_EVENT = "ds-qol-card-token-bridge-control-v1";
   const FEEDBACK_REQUEST_EVENT = "ds-qol-character-feedback-request-v1";
   const FEEDBACK_RESPONSE_EVENT = "ds-qol-character-feedback-response-v1";
+  const FAVORITES_ACCOUNT_REQUEST = "ds-qol-favorites-account-request-v1";
+  const FAVORITES_ACCOUNT_RESPONSE = "ds-qol-favorites-account-response-v1";
+  const FAVORITES_NATIVE_OBSERVED = "ds-qol-favorites-native-observed-v1";
   const RECOMMENDATION_WORKER_PROBE_REQUEST_EVENT = "ds-qol-recommendation-worker-probe-request-v1";
   const RECOMMENDATION_WORKER_PROBE_RESPONSE_EVENT = "ds-qol-recommendation-worker-probe-response-v1";
   const API_BASE = "https://prod.nd-api.com/v2/characters/";
   const MESSAGE_API_BASE = "https://prod.nd-api.com/characters/";
+  const LOREBOOK_API_BASE = "https://prod.nd-api.com/lorebooks/";
   const API_HOST = "prod.nd-api.com";
   const MAX_TOKEN = 12000;
   const TIMEOUT_MS = 7000;
 
   let capturedToken = "";
   let capturedGuest = "";
+  let capturedCountry = "";
+  let capturedAppVersion = "";
   let capturedAt = 0;
   let recombeePublicToken = "";
+  let recombeePublicTokenValidated = false;
   let recombeeTokenCandidatesPromise = null;
   let recombeeTokenCandidatesCache = [];
   let recombeeTokenCandidatesCachedAt = 0;
+  let recombeeTokenCandidatesExhaustive = false;
   const RECOMBEE_TOKEN_CACHE_MS = 10 * 60 * 1000;
   const RECOMBEE_TOKEN_EMPTY_CACHE_MS = 5 * 1000;
+  const RECOMBEE_BROAD_CANDIDATE_LIMIT = 20000;
+  const RECOMBEE_HMAC_BATCH_SIZE = 64;
   const recombeeFeedbackInFlight = new Map();
   const recombeeSignedRequestSamples = [];
   const RECOMBEE_SIGNED_SAMPLE_LIMIT = 24;
@@ -326,13 +371,19 @@
     if (key === "authorization") {
       const token = raw.replace(/^bearer\s+/i, "").trim();
       if (token && token.length < MAX_TOKEN && isJwt(token)) {
+        if(quotaProfile&&token!==capturedToken&&quotaBearerIdentity(token)!==quotaProfile.bearer)invalidateQuotaProfile();
         capturedToken = token;
         capturedAt = Date.now();
+        if(quotaProfileWanted!==false&&quotaProfileRoute())rememberQuotaScope(token);
         announceCapturedAuth();
       }
     } else if (key === "x-guest-userid" && isGuest(raw)) {
       capturedGuest = raw;
       announceCapturedAuth();
+    } else if (key === "x-country" && /^[A-Z]{2}$/i.test(raw)) {
+      capturedCountry = raw.toUpperCase();
+    } else if (key === "x-app-version" && raw && raw.length < 80) {
+      capturedAppVersion = raw;
     }
   }
 
@@ -364,6 +415,392 @@
   let active = true;
   let hooksInstalled = false;
 
+  // Cache only the pseudonymous identity from an already occurring successful
+  // native account response. This early hook runs before the optional metadata
+  // bridge loads; hidden tabs need not perform another account lookup.
+  let quotaProfileWanted=null, quotaProfile=null, quotaProfileInvalidatedAt=0;
+  const quotaProfileRoute=()=>/^\/(?:[a-z]{2}\/)?(?:chat|story)\//i.test(location.pathname);
+  function quotaBearerIdentity(token){
+    if(!isJwt(token))return null;
+    try{const raw=token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/');const v=JSON.parse(atob(raw.padEnd(Math.ceil(raw.length/4)*4,'=')));
+      if(typeof v.sub==='string'&&v.sub&&typeof v.iss==='string'&&v.iss)return JSON.stringify([v.iss,v.sub]);}catch{}
+    // An unrecognized identity cannot safely be matched across requests.
+    return null;
+  }
+  let quotaScopeIdentity=null,quotaScopeKey=null;
+  function rememberQuotaScope(token){
+    const identity=quotaBearerIdentity(token);if(identity===quotaScopeIdentity)return;
+    quotaScopeIdentity=identity;quotaScopeKey=null;if(!identity)return;
+    void crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-quota-bearer-v1:'+identity)).then(bytes=>{if(quotaScopeIdentity===identity)quotaScopeKey=Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join('');}).catch(()=>{});
+  }
+  function quotaProfileRequest(input,method){
+    if(!active||quotaProfileWanted===false||!quotaProfileRoute()||String(method||'GET').toUpperCase()!=='GET')return false;
+    const u=parseApiUrl(input);return u?.origin==='https://prod.nd-api.com'&&u.pathname==='/v2/users';
+  }
+  async function captureQuotaProfile(data,bearer,at){
+    if(!active||quotaProfileWanted===false||!bearer||bearer!==quotaBearerIdentity(capturedToken))return;
+    const u=data?.user||data?.data?.user||data?.data||data;
+    if(typeof u?.id!=='string'||!u.id||u.id.length>160)return;
+    const roles=[u.subscription?.role,u.subscription?.subscription_role,u.role,u.subscription_role,u.subscriptionRole];
+    const tier=roles.map(v=>String(v||'').toLowerCase()).find(v=>['free','paid_minimal','paid_basic','paid_premium'].includes(v))||null;
+    try{const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-quota-account-v1:'+u.id));
+      if(!active||quotaProfileWanted===false||bearer!==quotaBearerIdentity(capturedToken)||quotaProfile?.verifiedAt>at)return;
+      const scopeBytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-quota-bearer-v1:'+bearer));
+      if(!active||quotaProfileWanted===false||bearer!==quotaBearerIdentity(capturedToken)||quotaProfile?.verifiedAt>at)return;
+      quotaProfile={accountKey:Array.from(new Uint8Array(bytes),x=>x.toString(16).padStart(2,'0')).join(''),scopeKey:Array.from(new Uint8Array(scopeBytes),x=>x.toString(16).padStart(2,'0')).join(''),tier,verifiedAt:at,bearer};quotaProfileInvalidatedAt=0;
+      if(quotaProfileWanted===true)window.dispatchEvent(new CustomEvent('ds-qol-quota-scoped-v1',{detail:JSON.stringify({type:'bind',key:quotaProfile.scopeKey,accountKey:quotaProfile.accountKey,tier})}));
+    }catch{}
+  }
+  function invalidateQuotaProfile(){if(quotaProfile)quotaProfileInvalidatedAt=Date.now();quotaProfile=null;}
+  window.addEventListener('message',event=>{
+    if(event.source!==window||event.data?.source!=='spicychat-qol-generation-metadata-control'||event.data?.type!=='DSQ_GENERATION_METADATA_ENABLED')return;
+    quotaProfileWanted=event.data.quotaEnabled===true;if(!quotaProfileWanted)invalidateQuotaProfile();
+  });
+  window.addEventListener('ds-qol-quota-profile-read-v1',event=>{
+    const requestId=event.detail?.requestId;if(typeof requestId!=='string'||requestId.length>80||!active||quotaProfileWanted===false||!quotaProfileRoute())return;
+    if(quotaProfile&&quotaProfile.bearer!==quotaBearerIdentity(capturedToken))invalidateQuotaProfile();
+    rememberQuotaScope(capturedToken);
+    const q=quotaProfile;
+    window.dispatchEvent(new CustomEvent('ds-qol-quota-profile-response-v1',{detail:q?{requestId,accountKey:q.accountKey,scopeKey:q.scopeKey,scopeAt:capturedAt,tier:q.tier,verifiedAt:q.verifiedAt}:{requestId,scopeKey:quotaScopeIdentity===quotaBearerIdentity(capturedToken)?quotaScopeKey:null,scopeAt:capturedAt,invalidatedAt:quotaProfileInvalidatedAt}}));
+  });
+
+  // Read-only local identity for Persona history and exact model recovery.
+  // Never expose a bearer token or make a native account request here.
+  window.addEventListener('ds-qol-observed-scope-read-v1', async event=>{
+    const requestId=event.detail;
+    if(typeof requestId!=='string'||! /^[a-f0-9-]{36}$/i.test(requestId)||!active)return;
+    const token=capturedToken, identity=quotaBearerIdentity(token);
+    if(!identity)return;
+    const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),x=>x.toString(16).padStart(2,'0')).join('');
+    try{
+      const scope=await hash('dsq-quota-bearer-v1:'+identity);
+      const verified=statsIdentity?.token===token&&Date.now()-statsIdentity.at<=60000?statsIdentity.id:null;
+      const importedScope=verified?await hash('dsq-quota-account-v1:'+verified):quotaProfile?.bearer===identity?quotaProfile.accountKey:null;
+      if(!active||token!==capturedToken||identity!==quotaBearerIdentity(capturedToken))return;
+      window.dispatchEvent(new CustomEvent('ds-qol-observed-scope-result-v1',{detail:JSON.stringify({requestId,scope,importedScope})}));
+    }catch{}
+  });
+
+  // Favorited IDs are taken ONLY from a successful native authenticated
+  // settings response. This does not guess endpoints, scrape profile pages or
+  // issue any extra account requests. Never expose the settings response itself.
+  let nativeFavoriteIds = null;
+  let nativeFavoriteObservedAt = 0;
+  let nativeFavoriteIdentity = null;
+  const favoriteIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+  function isNativeFavoritesSettingsRead(input, method) {
+    if (String(method || 'GET').toUpperCase() !== 'GET') return false;
+    try {
+      const url = new URL(input instanceof Request ? input.url : String(input || ''), location.href);
+      return url.origin === 'https://prod.nd-api.com' && /^\/(?:v2\/)?users\/settings\/?$/i.test(url.pathname);
+    } catch { return false; }
+  }
+  function captureNativeFavoritesSettings(data, token) {
+    const identity=quotaBearerIdentity(token);
+    if(!identity||token!==capturedToken)return;
+    const root = data && typeof data === 'object' ? data : null;
+    if (!root) return;
+    const containers = [root, root.data, root.settings, root.data?.settings, root.user?.settings];
+    const keys = ['favorite_characters', 'favorite_character_ids', 'favorite_characters_ids',
+      'favoriteCharacters', 'favoriteCharacterIds', 'favoriteCharactersIds'];
+    let candidate = null;
+    for (const obj of containers) {
+      if (!obj || typeof obj !== 'object') continue;
+      for (const key of keys) {
+        if (Array.isArray(obj[key])) { candidate = obj[key]; break; }
+      }
+      if (candidate) break;
+    }
+    if (!candidate) return; // Unknown response schema is not zero favorites.
+    const ids = [];
+    for (const item of candidate) {
+      const raw = typeof item === 'string' ? item : item && typeof item === 'object'
+        ? (item.character_id || item.characterId || item.id) : '';
+      const id = String(raw || '').toLowerCase();
+      if (!favoriteIdPattern.test(id)) return; // Partial/unknown = unavailable.
+      ids.push(id);
+    }
+    nativeFavoriteIds = [...new Set(ids)];
+    nativeFavoriteIdentity=identity;
+    nativeFavoriteObservedAt = Date.now();
+    try { window.dispatchEvent(new CustomEvent(FAVORITES_NATIVE_OBSERVED)); } catch {}
+  }
+  // Native Favorites collections (4.14.1). Keep cursor evidence in this page
+  // only; never expose authorization or raw account profile responses.
+  let favoritesCursorEvidence = null, favoritesCursorMode = '', favoritesReadBusy = false, favoritesWriteBusy = false, favoritesWriteStop = false, favoritesReadStop = false;
+  const collectionReadRoute = () => /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?favorite-bots\/?$/i.test(location.pathname);
+  function favoriteListUrl(input, method) {
+    if (String(method||'GET').toUpperCase() !== 'GET') return null;
+    const url = parseApiUrl(input);
+    return url?.origin === 'https://prod.nd-api.com' && url.pathname === '/users/favorites/characters' ? url : null;
+  }
+  function cursorJSON(value) {
+    if (!value || typeof value !== 'object') return JSON.stringify(value);
+    if (Array.isArray(value)) return '['+value.map(cursorJSON).join(',')+']';
+    return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+cursorJSON(value[k])).join(',')+'}';
+  }
+  function cursorEncoding(value, sent) {
+    if (typeof value === 'string' && value === sent) return 'string';
+    if (value && typeof value === 'object') {
+      try { if (cursorJSON(JSON.parse(sent)) === cursorJSON(value)) return 'json'; } catch {}
+    }
+    return '';
+  }
+  function observeFavoritesPage(url, data, token) {
+    if (!url || !token || token !== capturedToken || !Array.isArray(data?.data)) return;
+    const identity = quotaBearerIdentity(token), sent = url.searchParams.get('lastKey');
+    if (!identity) return;
+    if(favoritesCursorEvidence?.identity!==identity){favoritesCursorEvidence={identity,pages:[],sent:[]};favoritesCursorMode='';}
+    const evidence=favoritesCursorEvidence;
+    if(sent&&!evidence.sent.includes(sent))evidence.sent.push(sent);
+    if(data.lastKey!=null)evidence.pages.push(data.lastKey);
+    if(evidence.sent.length>24)evidence.sent.shift();
+    if(evidence.pages.length>24)evidence.pages.shift();
+    // A later page can finish before the earlier response's clone is parsed.
+    if(!favoritesCursorMode)for(const cursor of evidence.pages){for(const next of evidence.sent){const mode=cursorEncoding(cursor,next);if(mode){favoritesCursorMode=mode;break;}}if(favoritesCursorMode)break;}
+  }
+  function strictFavoriteIds(rows) {
+    if (!Array.isArray(rows) || rows.length > 150000) throw Error('Invalid native favorite IDs');
+    const ids=rows.map(row=>typeof row==='string'?row:row?.characterId||row?.character_id||row?.id).map(id=>String(id||'').toLowerCase());
+    if (ids.some(id=>!favoriteIdPattern.test(id)) || new Set(ids).size!==ids.length) throw Error('Invalid or duplicate native favorite IDs');
+    return ids;
+  }
+  async function readCollectionSnapshot(requestId) {
+    const send = result => window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE,{detail:readResponseDetail({requestId,...result})}));
+    if (!active || !collectionReadRoute() || favoritesReadBusy || favoritesWriteBusy || !isJwt(capturedToken)) {send({ok:false,status:'collection-read-unavailable'});return;}
+    const token=capturedToken, identity=quotaBearerIdentity(token);
+    if (!identity) {send({ok:false,status:'account-unverified'});return;}
+    favoritesReadBusy=true;favoritesReadStop=false;
+    const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),90000);
+    let ids=[], collections=[], collectionIds=[], listComplete=false, membershipComplete=false, status='success';
+    const check=()=>{if(favoritesReadStop)throw Error('scan stopped');if(!active||!collectionReadRoute()||token!==capturedToken||document.hidden||ctl.signal.aborted)throw Error('session or page changed');};
+    const read=async path=>{
+      check();
+      const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
+      const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');
+      if(version&&version.length<80)headers['x-app-version']=version;
+      if(capturedCountry)headers['x-country']=capturedCountry;
+      if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
+      const r=await nativeFetch('https://prod.nd-api.com'+path,{method:'GET',credentials:'include',cache:'no-store',redirect:'error',headers,signal:ctl.signal});
+      check();if(!r.ok)throw Error('HTTP '+r.status);
+      const raw=await r.text();if(raw.length>16*1024*1024)throw Error('response too large');
+      const value=JSON.parse(raw);check();return value;
+    };
+    try {
+      const rows=await read('/users/favorite-collections');
+      if(!Array.isArray(rows)||rows.length>10000)throw Error('invalid collection list');
+      collections=rows.map(c=>({id:String(c?.id||'').toLowerCase(),name:String(c?.name||'').slice(0,200),itemCount:Number(c?.itemCount)}));
+      if(collections.some(c=>!favoriteIdPattern.test(c.id)||!Number.isSafeInteger(c.itemCount)||c.itemCount<0)||new Set(collections.map(c=>c.id)).size!==collections.length)throw Error('invalid collection list');
+      const members=new Map(), known=new Set(collections.map(c=>c.id)), ambiguous=new Set();
+      let memberRows;
+      try{memberRows=await read('/users/favorite-collections/characters');}catch(e){if(!/^HTTP (404|405)$/.test(String(e.message)))throw e;memberRows=[];}
+      if(Array.isArray(memberRows))for(const row of memberRows){const id=String(row?.collectionId||'').toLowerCase();if(!known.has(id))continue;if(members.has(id)||ambiguous.has(id)){members.delete(id);ambiguous.add(id);continue;}try{members.set(id,strictFavoriteIds(row.characterIds));}catch{ambiguous.add(id);}}
+      let fallbackReads=0;
+      for(const c of collections){
+        check();let group=members.get(c.id);
+        if(!group||group.length!==c.itemCount){
+          if(fallbackReads>=30){c.membershipStatus='not-verified';continue;}
+          fallbackReads++;
+          try{group=strictFavoriteIds((await read('/users/favorite-collections/'+c.id+'/characters'))?.characterIds);}catch(e){if(/^HTTP (401|403|429|5\d\d)$/.test(String(e.message))||ctl.signal.aborted||favoritesReadStop)throw e;group=null;}
+          await new Promise(resolve=>setTimeout(resolve,150));
+        }
+        if(!group||group.length!==c.itemCount){c.membershipStatus='count-mismatch';continue;}
+        c.ids=group;c.membershipStatus='verified';collectionIds.push(...group);
+      }
+      membershipComplete=collections.every(c=>c.membershipStatus==='verified');
+      const seen=new Set(), cursors=new Set();let cursor=null;
+      for(let page=0;page<300;page++){
+        const params=new URLSearchParams({limit:'500'});
+        if(cursor!==null){
+          const serialized=typeof cursor==='string'?cursor:(favoritesCursorEvidence?.identity===identity&&favoritesCursorMode==='json'?JSON.stringify(cursor):null);
+          if(!serialized)throw Error('native lastKey encoding not observed; reload Favorites and retry');
+          if(cursors.has(serialized))throw Error('repeated native cursor');cursors.add(serialized);params.set('lastKey',serialized);
+        }
+        const data=await read('/users/favorites/characters?'+params);
+        const pageIds=strictFavoriteIds(data?.data);
+        if(pageIds.length>500||pageIds.some(id=>seen.has(id)))throw Error('repeated or invalid native page');
+        for(const id of pageIds){seen.add(id);ids.push(id);}
+        cursor=data.lastKey??null;
+        if(cursor===null||cursor===''){listComplete=true;break;}
+        if(!pageIds.length)throw Error('empty page with cursor');
+        await new Promise(resolve=>setTimeout(resolve,150));
+      }
+      if(!listComplete)throw Error('native page limit reached');
+      check();
+    } catch(e){status=String(e?.message||e).slice(0,160);}
+    finally{clearTimeout(timer);favoritesReadBusy=false;favoritesReadStop=false;}
+    if(token!==capturedToken||!collectionReadRoute()){send({ok:false,status:'session-changed'});return;}
+    const accountKey=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-favorites-native-v1:'+identity))),x=>x.toString(16).padStart(2,'0')).join('');
+    if(token!==capturedToken||!collectionReadRoute()){send({ok:false,status:'session-changed'});return;}
+    send({schemaVersion:1,ok:status==='success'&&membershipComplete&&listComplete, status, accountKey, ids:[...new Set([...ids,...collectionIds])], listIds:ids, collections, listComplete,membershipComplete,observedAt:Date.now()});
+  }
+  // The user must confirm each bounded native migration pass. The native
+  // favorite check is repeated before writes; saved/history IDs are not enough.
+  async function runNativeCollectionBatch(requestId, plan) {
+    const transactionId=plan?.transactionId;
+    const send=result=>window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE,{detail:readResponseDetail({requestId,...(transactionId?{transactionVersion:1,transactionId}:{}),...result})}));
+    if((transactionId!==undefined||plan?.transactionVersion!==undefined)&&(plan?.transactionVersion!==1||!favoriteIdPattern.test(transactionId||''))){send({ok:false,status:'invalid collection transaction'});return;}
+    if(!active||!collectionReadRoute()||favoritesReadBusy||favoritesWriteBusy||!isJwt(capturedToken)){send({ok:false,status:'native collection writer unavailable'});return;}
+    const token=capturedToken, identity=quotaBearerIdentity(token);
+    const name=typeof plan?.name==='string'?plan.name.trim():'';
+    const target=String(plan?.collectionId||'').toLowerCase();let ids;
+    const maxItems=plan?.maxItems===undefined?null:plan.maxItems;
+    if(maxItems!==null&&(!Number.isSafeInteger(maxItems)||maxItems<1)){send({ok:false,status:'invalid collection planning size'});return;}
+    try{ids=strictFavoriteIds(plan?.ids);}catch{send({ok:false,status:'invalid selection'});return;}
+    if(!identity||!/^[a-f0-9]{64}$/.test(plan?.accountKey||'')||!name||name.length>100||/[\x00-\x1f\x7f]/.test(name)||target&&!favoriteIdPattern.test(target)||!ids.length||ids.length>500){send({ok:false,status:'invalid migration plan'});return;}
+    // No unattended native writes from CustomEvent or persisted state alone.
+    if(!window.confirm(`Add up to ${ids.length} checked favorite bots to native collection “${name}”?${target?'':' A new collection may be created.'} SpicyChat may move them out of the main Favorites list. QoL will not unfavorite bots. Continue?`)){send({ok:false,status:'cancelled'});return;}
+    favoritesWriteBusy=true;favoritesWriteStop=false;
+    const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),90000);
+    const verified=[],notCurrent=[];let collectionId=target,status='success',verifiedAccountKey=null;
+    const check=()=>{if(!active||!collectionReadRoute()||token!==capturedToken||document.hidden||ctl.signal.aborted)throw Error('account or page changed');};
+    const request=async(path,body)=>{
+      check();const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
+      const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');
+      if(version&&version.length<80)headers['x-app-version']=version;
+      if(capturedCountry)headers['x-country']=capturedCountry;if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
+      const method=body===undefined?'GET':'POST';if(body!==undefined)headers['Content-Type']='application/json';
+      const r=await nativeFetch('https://prod.nd-api.com'+path,{method,headers,credentials:'include',cache:'no-store',redirect:'error',signal:ctl.signal,...(body===undefined?{}:{body:JSON.stringify(body)})});
+      check();if(!r.ok){
+        // Preserve a bounded machine-readable rejection code when the native
+        // service supplies one. A generic 4xx is not proof of a capacity limit.
+        let code='';if([400,409,422].includes(r.status)){try{const raw=await r.text();if(raw.length<=16384){const data=JSON.parse(raw),candidate=data?.code??data?.errorCode??data?.error?.code;if(typeof candidate==='string'&&/^[A-Za-z0-9_.-]{1,80}$/.test(candidate))code=candidate;}}catch{}}
+        throw Error('HTTP '+r.status+(code?' · '+code:''));
+      }const raw=await r.text();if(raw.length>16*1024*1024)throw Error('response too large');const value=JSON.parse(raw);check();return value;
+    };
+    try{
+      const accountKey=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-favorites-native-v1:'+identity))),x=>x.toString(16).padStart(2,'0')).join('');
+      check();if(accountKey!==plan.accountKey)throw Error('different account; saved queue not run');verifiedAccountKey=accountKey;
+      const readCollections=async()=>{const rows=await request('/users/favorite-collections');if(!Array.isArray(rows)||rows.some(c=>!favoriteIdPattern.test(String(c?.id||''))||typeof c.name!=='string'))throw Error('invalid native collection list');return rows;};
+      let rows=await readCollections();
+      if(collectionId){if(!rows.some(c=>c.id.toLowerCase()===collectionId&&c.name===name))throw Error('target collection changed or missing');}
+      else {
+        // A prior creation may have succeeded without a reply. Do not create a
+        // duplicate when resuming. An exact, unique name can be reused only
+        // after the current explicit confirmation.
+        const existing=rows.filter(c=>c.name===name);
+        if(existing.length>1)throw Error('multiple collections have this name; select an existing target');
+        if(existing.length===1)collectionId=existing[0].id.toLowerCase();
+        else{
+          if(favoritesWriteStop)throw Error('stopped');
+          const created=await request('/users/favorite-collections',{name});
+          collectionId=String(created?.collection?.id||'').toLowerCase();
+          if(!favoriteIdPattern.test(collectionId))throw Error('collection creation not verified; check native list before retry');
+          rows=await readCollections();if(!rows.some(c=>c.id.toLowerCase()===collectionId&&c.name===name))throw Error('created collection not verified');
+        }
+      }
+      const path='/users/favorite-collections/'+collectionId+'/characters';
+      const existing=new Set(strictFavoriteIds((await request(path))?.characterIds));
+      {const row=rows.find(c=>String(c.id).toLowerCase()===collectionId);if(row?.itemCount==null||!Number.isSafeInteger(Number(row.itemCount))||Number(row.itemCount)!==existing.size)throw Error('collection count unavailable or changed; rescan');}
+      let currentCount=existing.size;
+      // A previous interrupted batch may already have succeeded.
+      for(const id of ids)if(existing.has(id))verified.push(id);
+      const pending=ids.filter(id=>!existing.has(id));
+      for(let i=0;i<pending.length;i+=20){
+        check();if(favoritesWriteStop){status='stopped';break;}
+        const group=pending.slice(i,i+20);
+        const liked=new Set(strictFavoriteIds((await request('/users/favorites/characters/check',{ids:group}))?.likedIds));
+        if([...liked].some(id=>!group.includes(id)))throw Error('favorite check returned unexpected IDs');
+        const current=group.filter(id=>liked.has(id));notCurrent.push(...group.filter(id=>!liked.has(id)));
+        if(favoritesWriteStop){status='stopped';break;}
+        if(current.length){
+          if(maxItems!==null&&currentCount+current.length>maxItems)throw Error('planned collection size reached; review target before resuming');
+          const result=await request(path,{characterIds:current});
+          if(!result||typeof result!=='object'||!Object.hasOwn(result,'added'))throw Error('native add result ambiguous; resume to verify');
+          const membership=await request('/users/favorite-collections/membership',{characterIds:current});
+          if(!membership||Number(membership[collectionId])!==current.length){const actual=new Set(strictFavoriteIds((await request(path))?.characterIds));if(!current.every(id=>actual.has(id)))throw Error('collection add not fully verified; resume to recheck');}
+          verified.push(...current);currentCount+=current.length;
+        }
+        if(i+20<pending.length)await new Promise(r=>setTimeout(r,300));
+      }
+    }catch(e){status=String(e?.message||e).slice(0,160);}
+    finally{clearTimeout(timer);favoritesWriteBusy=false;favoritesWriteStop=false;}
+    // If the session changed, the saved plan will be reconciled on a later
+    // explicit resume rather than accepting results across accounts.
+    if(token!==capturedToken||!collectionReadRoute()){send({ok:false,status:'session changed; resume to verify'});return;}
+    send({ok:status==='success',status,collectionId,verified,notCurrent,...(transactionId&&verifiedAccountKey?{accountKey:verifiedAccountKey}: {})});
+  }
+  window.addEventListener(FAVORITES_ACCOUNT_REQUEST, event => {
+    if (!active || !collectionReadRoute()) return;
+    const detail=bridgeDetail(event),requestId=clean(detail.requestId);
+    if(!/^[a-z0-9-]{12,90}$/i.test(requestId))return;
+    if(detail.action==='read-collections'){void readCollectionSnapshot(requestId);return;}
+    if(detail.action==='collection-write'){void runNativeCollectionBatch(requestId,detail.plan);return;}
+    if(detail.action==='stop-collection-read'){favoritesReadStop=true;return;}
+    if(detail.action==='stop-collection-write'){favoritesWriteStop=true;return;}
+    if (!['read', 'read-fresh'].includes(String(detail.action || ''))) return;
+    if (detail.action === 'read-fresh') {
+      // The last observed native settings GET is not a fresh verification.
+      // Never claim it proves a just-submitted unfavorite persisted.
+      try { window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE, {
+        detail: { requestId, ok: false, status: 'fresh-account-verification-unavailable' }
+      })); } catch {}
+      return;
+    }
+    const valid = nativeFavoriteIdentity && nativeFavoriteIdentity===quotaBearerIdentity(capturedToken) && Array.isArray(nativeFavoriteIds) && nativeFavoriteObservedAt &&
+      Date.now() - nativeFavoriteObservedAt < 10 * 60 * 1000;
+    try {
+      window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE, {
+        detail: valid
+          ? { requestId, ok: true, ids: [...nativeFavoriteIds], observedAt: nativeFavoriteObservedAt,
+              status: 'authenticated-native-observation' }
+          : { requestId, ok: false, status: 'native-observation-needed' }
+      }));
+    } catch {}
+  });
+
+  // Only observe the one native write explicitly armed by the JSON import.
+  // No request content, keywords, tokens or response bodies leave this bridge.
+  function lorebookImportAttempt(input, method) {
+    const arm = active && document.documentElement?.getAttribute('data-ds-lorebook-import-attempt');
+    if (!arm) return null;
+    const url = parseApiUrl(input);
+    const match = url?.hostname === API_HOST && url.pathname.match(/^\/lorebooks\/([0-9a-f-]{36})\/entries(?:\/([0-9a-f-]{36}))?\/?$/i);
+    const [attemptId, bookId, kind] = String(arm || '').split(':');
+    if (!active || !match || match[1].toLowerCase() !== bookId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(attemptId)) return null;
+    const verb = String(method || 'GET').toUpperCase();
+    if (kind === 'create' ? verb !== 'POST' || !!match[2] : !['PUT','PATCH','POST'].includes(verb) || !match[2]) return null;
+    // Each armed attempt belongs to one native request, not any later save.
+    document.documentElement.removeAttribute('data-ds-lorebook-import-attempt');
+    return {attemptId, bookId, targetId:match[2] || '', kind};
+  }
+  function lorebookImportResponse(attempt, status, data) {
+    if (!attempt) return;
+    const value = data?.entry || data?.data?.entry || data?.data || data;
+    const id = String(value?.id || value?.entryId || value?.entry_id || attempt.targetId || '');
+    const returnedBook = String(value?.lorebookId || value?.lorebook_id || attempt.bookId).toLowerCase();
+    try { window.dispatchEvent(new CustomEvent('ds-qol-lorebook-import-response-v1', {detail:{attemptId:attempt.attemptId, bookId:attempt.bookId, status:Number(status)||0, entryId:returnedBook===attempt.bookId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)?id:''}})); } catch {}
+  }
+  // Only reuse the character response the native chat already requested. Keep
+  // one route-local projection in memory, never the greeting or definition.
+  let nativePersonaRuleMetadata = null;
+  function nativePersonaRuleBot(input, method) {
+    if (!active || String(method || 'GET').toUpperCase() !== 'GET') return '';
+    const route = location.pathname.match(/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i);
+    const url = parseApiUrl(input);
+    const match = url?.origin === 'https://prod.nd-api.com' && url.pathname.match(/^\/v2\/characters\/([0-9a-f-]{36})\/?$/i);
+    return route && match && route[1].toLowerCase() === match[1].toLowerCase() ? match[1].toLowerCase() : '';
+  }
+  function captureNativePersonaRuleMetadata(id, route, data, token, guest) {
+    if (!active || route !== location.pathname || token !== capturedToken || guest !== capturedGuest) return;
+    const value = data?.data?.character || data?.character || data?.data || data;
+    const returned = String(value?.id || value?.character_id || value?.characterId || value?.uuid || '').toLowerCase();
+    if (returned !== id) return;
+    const fields = {characterId:id};
+    const textFields={name:value.name ?? value.character_name ?? value.characterName, title:value.title ?? value.subtitle ?? value.headline, description:value.description ?? value.short_description ?? value.shortDescription ?? value.title};
+    for (const [key,text] of Object.entries(textFields)) if (typeof text === 'string' && text.length <= 16000) fields[key] = text;
+    const tags = value.tags ?? value.tag_names ?? value.tagNames ?? value.categories;
+    if (typeof tags === 'string' && tags.length <= 16000) fields.tags = tags;
+    else if (Array.isArray(tags) && tags.length <= 200 && tags.every(tag => typeof tag === 'string' || typeof (tag?.name ?? tag?.label ?? tag?.title) === 'string')) fields.tags = tags.map(tag => typeof tag === 'string' ? tag : tag.name ?? tag.label ?? tag.title);
+    if (Object.keys(fields).length === 1) return;
+    nativePersonaRuleMetadata = {route, token, guest, fields, capturedAt:Date.now()};
+    window.dispatchEvent(new CustomEvent('ds-qol-native-persona-rule-ready-v1', {detail: id}));
+  }
+  window.addEventListener('ds-qol-native-persona-rule-read-v1', event => {
+    const cached = nativePersonaRuleMetadata;
+    if (!active || !cached || Date.now()-cached.capturedAt > 300000 || cached.route !== location.pathname || cached.token !== capturedToken || cached.guest !== capturedGuest || cached.fields.characterId !== String(event.detail || '').toLowerCase()) return;
+    window.dispatchEvent(new CustomEvent('ds-qol-native-persona-rule-result-v1', {detail:JSON.stringify(cached.fields)}));
+  });
   function observedFetch(input, init) {
     let historySeq = 0;
     let historyStartedAt = 0;
@@ -379,15 +816,45 @@
       }
     } catch {}
 
+    const quotaRead=quotaProfileRequest(input,init?.method||(input instanceof Request?input.method:'GET'));
+    let quotaBearer=null;
+    if(quotaRead)try{
+      const headers=new Headers(init?.headers??(input instanceof Request?input.headers:undefined));
+      quotaBearer=quotaBearerIdentity(String(headers.get('authorization')||'').replace(/^bearer\s+/i,''));
+    }catch{}
+    const favoritesSettings = active && isNativeFavoritesSettingsRead(input, init?.method || (input instanceof Request ? input.method : 'GET'));
+    const favoritePage = active && favoriteListUrl(input,init?.method||(input instanceof Request?input.method:'GET'));
+    const favoritePageToken=capturedToken;
+    const importAttempt = lorebookImportAttempt(input, init?.method || (input instanceof Request ? input.method : "GET"));
+    const personaBot = nativePersonaRuleBot(input, init?.method || (input instanceof Request ? input.method : 'GET'));
+    const personaRoute = location.pathname, personaToken = capturedToken, personaGuest = capturedGuest;
     const pending = nativeFetch(input, init);
-    if (!historySeq) return pending;
+    if (!historySeq && !favoritesSettings && !favoritePage && !importAttempt && !quotaRead && !personaBot) return pending;
     return pending.then(
       response => {
-        try { noteNativeHistoryResponse(historySeq, response?.status, input, "fetch", historyStartedAt); } catch {}
+        if (personaBot && response?.ok) try {
+          const size = Number(response.headers?.get('content-length') || 0);
+          if (size <= 2500000) void response.clone().json().then(data => captureNativePersonaRuleMetadata(personaBot, personaRoute, data, personaToken, personaGuest)).catch(()=>{});
+        } catch {}
+        if (historySeq) try { noteNativeHistoryResponse(historySeq, response?.status, input, "fetch", historyStartedAt); } catch {}
+        if(quotaRead){
+          if(response?.ok&&quotaBearer){try{const length=Number(response.headers?.get('content-length')||0),at=Date.now();if(length<=524288)void response.clone().json().then(data=>captureQuotaProfile(data,quotaBearer,at)).catch(()=>{});}catch{}}
+          else if(response?.status===401&&quotaBearer===quotaBearerIdentity(capturedToken))invalidateQuotaProfile();
+        }
+        if(favoritePage&&response?.ok)try{void response.clone().json().then(data=>observeFavoritesPage(favoritePage,data,favoritePageToken)).catch(()=>{});}catch{}
+        if (favoritesSettings && response?.ok) {
+          // Clone asynchronously; never delay or consume the page's Response.
+          try { void response.clone().json().then(data=>captureNativeFavoritesSettings(data,favoritePageToken)).catch(() => {}); } catch {}
+        }
+        if (importAttempt) {
+          if (response?.ok) {try {void response.clone().json().then(data=>lorebookImportResponse(importAttempt,response.status,data),()=>lorebookImportResponse(importAttempt,response.status,null));} catch {lorebookImportResponse(importAttempt,response.status,null);}}
+          else lorebookImportResponse(importAttempt,response?.status,null);
+        }
         return response;
       },
       error => {
-        try { noteNativeHistoryResponse(historySeq, 0, input, "fetch", historyStartedAt); } catch {}
+        if (importAttempt) lorebookImportResponse(importAttempt,0,null);
+        if (historySeq) try { noteNativeHistoryResponse(historySeq, 0, input, "fetch", historyStartedAt); } catch {}
         throw error;
       }
     );
@@ -396,24 +863,73 @@
   function observedOpen(method, url, ...rest) {
     try {
       if (active) rememberRecombeeSignedRequest(url);
+      this.__dsCardTokenImportMethod = method;
       this.__dsCardTokenApi = active && urlIsApi(url);
       this.__dsCardTokenUrl = this.__dsCardTokenApi ? String(url || "") : "";
       this.__dsCardTokenHistoryApi = this.__dsCardTokenApi && urlIsNativeHistoryApi(url);
+      this.__dsCardTokenFavoritesSettings = active && isNativeFavoritesSettingsRead(url, method);
+      this.__dsFavoriteListPage = active && favoriteListUrl(url,method);
+      this.__dsCardTokenQuotaProfile=quotaProfileRequest(url,method);
+      this.__dsCardTokenQuotaBearer=null;
+      this.__dsCardTokenPersonaBot=nativePersonaRuleBot(url,method);
     } catch {
       this.__dsCardTokenApi = false;
       this.__dsCardTokenUrl = "";
       this.__dsCardTokenHistoryApi = false;
+      this.__dsCardTokenFavoritesSettings = false;
+      this.__dsFavoriteListPage = null;
+      this.__dsCardTokenQuotaProfile=false;
+      this.__dsCardTokenPersonaBot="";
     }
     return nativeOpen.call(this, method, url, ...rest);
   }
 
   function observedSetRequestHeader(name, value) {
-    try { if (active && this.__dsCardTokenApi) rememberHeader(name, value); } catch {}
+    try { if (active && this.__dsCardTokenApi) rememberHeader(name, value);
+      if(this.__dsCardTokenQuotaProfile&&String(name).toLowerCase()==='authorization')this.__dsCardTokenQuotaBearer=quotaBearerIdentity(String(value||'').replace(/^bearer\s+/i,''));
+    } catch {}
     return nativeSetRequestHeader.call(this, name, value);
   }
 
   function observedSend(...args) {
     try {
+      const personaBot = this.__dsCardTokenPersonaBot;
+      if (active && personaBot && typeof this.addEventListener === 'function') {
+        const route = location.pathname, token = capturedToken, guest = capturedGuest;
+        this.addEventListener('loadend', () => {
+          if (this.status < 200 || this.status >= 300) return;
+          try {
+            const raw = this.responseType === 'json' ? null : this.responseText;
+            if (raw && raw.length > 2500000) return;
+            captureNativePersonaRuleMetadata(personaBot,route,this.responseType === 'json' ? this.response : JSON.parse(raw),token,guest);
+          } catch {}
+        }, {once:true});
+      }
+      const importAttempt = lorebookImportAttempt(this.__dsCardTokenUrl, this.__dsCardTokenImportMethod);
+      if (importAttempt) this.addEventListener('loadend',()=>{
+        let data=null;try {data=this.responseType==='json'?this.response:JSON.parse(this.responseText);}catch{}
+        lorebookImportResponse(importAttempt,this.status,data);
+      },{once:true});
+      if(active&&this.__dsCardTokenQuotaProfile&&typeof this.addEventListener==='function'){
+        const bearer=this.__dsCardTokenQuotaBearer;
+        this.__dsCardTokenQuotaBearer=null;
+        this.addEventListener('loadend',()=>{
+          if(this.status===401&&bearer===quotaBearerIdentity(capturedToken)){invalidateQuotaProfile();return;}
+          if(this.status<200||this.status>=300||!bearer)return;
+          try{const at=Date.now();const raw=this.responseType==='json'?null:this.responseText;if(raw&&raw.length>524288)return;void captureQuotaProfile(this.responseType==='json'?this.response:JSON.parse(raw),bearer,at);}catch{}
+        },{once:true});
+      }
+      if(active&&this.__dsFavoriteListPage){const url=this.__dsFavoriteListPage,token=capturedToken;this.addEventListener('loadend',()=>{if(this.status>=200&&this.status<300)try{observeFavoritesPage(url,this.responseType==='json'?this.response:JSON.parse(this.responseText),token);}catch{}},{once:true});}
+      if (active && this.__dsCardTokenFavoritesSettings && typeof this.addEventListener === 'function') {
+        const token=capturedToken;
+        this.addEventListener('loadend', () => {
+          if (this.status < 200 || this.status >= 300) return;
+          try {
+            const data = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
+            captureNativeFavoritesSettings(data,token);
+          } catch {}
+        }, { once: true });
+      }
       if (active && this.__dsCardTokenHistoryApi) {
         const historyStartedAt = Date.now();
         const historySeq = noteNativeHistoryRequest(this.__dsCardTokenUrl, "xhr");
@@ -453,19 +969,19 @@
   function setActive(next) {
     active = !!next;
     if (active) installHooks();
-    else uninstallHooks();
+    else {nativePersonaRuleMetadata=null;invalidateQuotaProfile();uninstallHooks();}
     try { setRootAttribute("data-ds-card-token-main-active", active ? "1" : "0"); } catch {}
   }
 
-  window.addEventListener(CONTROL_EVENT, event => setActive(event?.detail?.enabled !== false));
+  window.addEventListener(CONTROL_EVENT, event => { const d=bridgeDetail(event); if(typeof d.enabled==="boolean")setActive(d.enabled); });
   installHooks();
 
   function send(detail) {
-    try { window.dispatchEvent(new CustomEvent(RESPONSE_EVENT, { detail })); } catch {}
+    try { window.dispatchEvent(new CustomEvent(RESPONSE_EVENT, { detail: readResponseDetail(detail) })); } catch {}
   }
 
   window.addEventListener(REQUEST_EVENT, async event => {
-    const detail = event?.detail || {};
+    const detail = bridgeDetail(event);
     if (!active) return;
     const requestId = clean(detail.requestId);
     const botId = clean(detail.botId).toLowerCase();
@@ -542,12 +1058,511 @@
     return { token, guest, authSource };
   }
 
+  // Called only after a deliberate owned-bot backup/selection action.
+  // This route is also SpicyChat's native My Creations listing source, including
+  // review-only bots that do not expose chat links in the rendered cards.
+  window.addEventListener(OWNED_LIST_REQUEST_EVENT, async event => {
+    const d = event?.detail || {};
+    if (!active) return;
+    const requestId = clean(d.requestId);
+    const lastKey = clean(d.lastKey);
+    if (!requestId || requestId.length > 150 || lastKey.length > 700) return;
+    const reply = detail => {
+      try { window.dispatchEvent(new CustomEvent(OWNED_LIST_RESPONSE_EVENT, { detail: { requestId, ...detail } })); } catch {}
+    };
+    const token = isJwt(capturedToken) ? capturedToken : "";
+    if (!token) return reply({ ok: false, status: "auth-unavailable" });
+    const limit = Math.max(1, Math.min(50, Math.round(Number(d.limit) || 50)));
+    const params = new URLSearchParams({ switch: "T1", type: "STANDARD", limit: String(limit) });
+    if (lastKey) { params.set("lastKey", lastKey); params.set("sort", "latest"); }
+    const headers = {
+      Accept: "application/json, text/plain, */*",
+      "x-app-id": "spicychat",
+      "x-platform": "WEB",
+      "x-platform-os": "DESKTOP",
+      Authorization: `Bearer ${token}`
+    };
+    const appVersion = clean(capturedAppVersion || document.querySelector('meta[name="app-version"]')?.content || "");
+    if (appVersion) headers["x-app-version"] = appVersion;
+    if (capturedCountry) headers["x-country"] = capturedCountry;
+    if (isGuest(capturedGuest)) headers["x-guest-userid"] = capturedGuest;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 13500);
+    try {
+      if (!nativeFetch) throw new Error("fetch-unavailable");
+      const response = await nativeFetch(`https://prod.nd-api.com/v2/users/characters?${params}`, {
+        method: "GET", credentials: "include", cache: "no-store", headers, signal: controller.signal
+      });
+      if (response.status === 401) {
+        capturedToken = ""; capturedAt = 0; exposeCapturedAuthState();
+      }
+      if (!response.ok) return reply({ ok: false, status: "http", httpStatus: response.status });
+      const data = await response.json();
+      reply({ ok: true, data });
+    } catch (error) {
+      reply({ ok: false, status: error?.name === "AbortError" ? "timeout" : "network-error" });
+    } finally { clearTimeout(timer); }
+  });
+
+  // Managed health: one bounded, read-only profile observation, on demand.
+  // This is not an authorization proof and never returns a token, account name or ID.
+  let managedHealthLastAt=0, managedHealthBusy=false;
+  window.addEventListener('ds-qol-managed-health-read-v1', async event => {
+    const {requestId,expectedHash}=event?.detail||{};
+    if(!/^[a-f0-9-]{36}$/i.test(requestId||'')||!/^[a-f0-9]{64}$/.test(expectedHash||''))return;
+    const send=status=>window.dispatchEvent(new CustomEvent('ds-qol-managed-health-result-v1',{detail:{requestId,status}}));
+    if(!active||!nativeFetch||managedHealthBusy||Date.now()-managedHealthLastAt<60000){send('session-verification-unavailable');return;}
+    if(!isJwt(capturedToken)){send('session-verification-unavailable');return;}
+    const token=capturedToken;
+    managedHealthBusy=true;managedHealthLastAt=Date.now();
+    const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),3500);
+    try{
+      const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
+      const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');
+      if(version&&version.length<80)headers['x-app-version']=version;
+      if(capturedCountry)headers['x-country']=capturedCountry;
+      if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
+      const response=await nativeFetch('https://prod.nd-api.com/v2/users',{method:'GET',credentials:'include',cache:'no-store',redirect:'error',headers,signal:ctl.signal});
+      if(token!==capturedToken){send('session-verification-unavailable');return;}
+      if(response.status===401){send('authentication-required');return;}
+      if(response.status>=500){send('native-website-unavailable');return;}
+      if(!response.ok){send('session-verification-unavailable');return;}
+      const reader=response.body?.getReader();if(!reader){send('session-verification-unavailable');return;}
+      let size=0,parts=[];try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>262144){void reader.cancel().catch(()=>{});send('session-verification-unavailable');return;}parts.push(value);}}finally{reader.releaseLock();}
+      const bytes=new Uint8Array(size);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}
+      const data=JSON.parse(new TextDecoder().decode(bytes));
+      const user=data?.user||data?.data?.user||data?.data||data;
+      const handle=typeof user?.username==='string'?user.username.trim().replace(/^@/,'').toLowerCase():'';
+      if(typeof user?.id!=='string'||!user.id||!/^[a-z0-9_.-]{1,64}$/.test(handle)){send('session-verification-unavailable');return;}
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-sct-expected-account-v1:'+handle))),x=>x.toString(16).padStart(2,'0')).join('');
+      send(token!==capturedToken?'session-verification-unavailable':digest===expectedHash?'authenticated-operational':'unexpected-account');
+    }catch(e){send(e?.name==='AbortError'?'session-verification-unavailable':e instanceof SyntaxError?'session-verification-unavailable':'native-website-unavailable');}
+    finally{clearTimeout(timer);managedHealthBusy=false;}
+  });
+
+  // Read-only, allowlisted native-auth bridge. It does not expose the Bearer
+  // token or support writes; the isolated-world bridge still verifies ownership.
+  window.addEventListener(PRIVATE_READ_REQUEST, async event => {
+    const detail = event?.detail || {};
+    if (!active || !nativeFetch) return;
+    const requestId = clean(detail.requestId);
+    const path = clean(detail.path);
+    const allowed = path === '/v2/users' || path === '/lorebooks' ||
+      /^\/lorebooks\/[0-9a-f]{8}-[0-9a-f-]{27}\?sortBy=priority&lastSortPriority=0$/i.test(path) ||
+      /^\/v2\/characters\/[0-9a-f]{8}-[0-9a-f-]{27}\?include=rulebook$/i.test(path);
+    if (!/^[a-z0-9-]{12,90}$/i.test(requestId) || !allowed) return;
+    const sendRead = result => {
+      try { window.dispatchEvent(new CustomEvent(PRIVATE_READ_RESPONSE, {
+        detail: {requestId, ...result}
+      })); } catch {}
+    };
+    if (!isJwt(capturedToken)) {
+      sendRead({ok:false,status:'auth-not-ready'});
+      return;
+    }
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 14000);
+    try {
+      const headers = {
+        Accept:'application/json, text/plain, */*',
+        Authorization:'Bearer '+capturedToken,
+        'x-app-id':'spicychat', 'x-platform':'WEB', 'x-platform-os':'DESKTOP'
+      };
+      const version = clean(capturedAppVersion || document.querySelector('meta[name="app-version"]')?.content || '');
+      if (version && version.length < 80) headers['x-app-version'] = version;
+      if (capturedCountry) headers['x-country'] = capturedCountry;
+      if (isGuest(capturedGuest)) headers['x-guest-userid'] = capturedGuest;
+      const response = await nativeFetch('https://prod.nd-api.com'+path, {
+        method:'GET', credentials:'include', cache:'no-store', headers, signal:ctl.signal
+      });
+      if (response.status === 401) {
+        capturedToken = ''; capturedAt = 0; exposeCapturedAuthState();
+      }
+      if (!response.ok) {sendRead({ok:false,status:'http',httpStatus:response.status});return;}
+      const data = await response.json().catch(() => null);
+      if (!data || typeof data !== 'object') {sendRead({ok:false,status:'invalid-response'});return;}
+      sendRead({ok:true,status:'success',data});
+    } catch (error) {
+      sendRead({ok:false,status:error?.name==='AbortError'?'timeout':'network-failure'});
+    } finally {clearTimeout(timer);}
+  });
+
+  // The MAIN-world interceptor sees SpicyChat's Authorization header during
+  // normal page load. The isolated world cannot read this closed-over token or
+  // the site's transient auth state, so browser-storage lookup alone fails.
+  // Gate this narrow handoff to the explicit, time-limited setup tab. No export
+  // happens during normal browsing, and the bearer is never persisted/logged.
+  const privateArchiveAuthServed = new Set();
+  window.addEventListener(PRIVATE_ARCHIVE_AUTH_REQUEST, event => {
+    const detail = event?.detail || {};
+    const requestId = clean(detail.requestId);
+    const requestToken = clean(detail.setupToken);
+    const path = clean(detail.path);
+    let scopeOk = false;
+    if (location.pathname === '/lorebook/create') {
+      scopeOk = requestToken === (new URLSearchParams(location.search).get('dsQolArchiveSetup') ||
+        new URLSearchParams(location.search).get('dsQolLorebookClone')) &&
+        ['/save-image', '/lorebooks'].includes(path);
+    } else {
+      // The new-copy creation has already been approved. Restrict subsequent
+      // entry requests to its exact newly-created private Lorebook route.
+      const m=/^\/lorebook\/edit\/([0-9a-f-]{36})\/entries$/i.exec(location.pathname);
+      try {
+        const rec=JSON.parse(sessionStorage.getItem('dsQolPendingPrivateLorebookCloneV1')||'null');
+        scopeOk=!!m && rec?.targetId?.toLowerCase()===m[1].toLowerCase() &&
+          rec.token===requestToken && !!rec.submittedAt && Date.now()-Number(rec.submittedAt)<7*24*60*60*1000 &&
+          path===`/lorebooks/${m[1]}/entries`;
+      } catch {}
+    }
+    if (!active || !scopeOk ||
+        !/^[a-z0-9-]{12,90}$/i.test(requestId) ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestToken) ||
+        privateArchiveAuthServed.has(requestId) ||
+        privateArchiveAuthServed.size >= (location.pathname === '/lorebook/create' ? 4 : 64) || !isJwt(capturedToken)) return;
+    privateArchiveAuthServed.add(requestId);
+    try {window.dispatchEvent(new CustomEvent(PRIVATE_ARCHIVE_AUTH_RESPONSE, {
+      detail: {requestId, token:capturedToken, capturedAt}
+    }));} catch {}
+  });
+
+  // One-time, narrowly gated entry authorization for a signed-in CHAT tab.
+  // The authorized background handler independently rechecks ownership,
+  // attachment and destination; this event cannot write anything by itself.
+  const privateEntryAuthorizations = new Map();
+  window.addEventListener(PRIVATE_ENTRY_AUTH_REQUEST,event=>{
+    const detail=event?.detail||{};
+    const requestId=clean(detail.requestId);
+    const botId=clean(detail.botId).toLowerCase();
+    const conversationId=clean(detail.conversationId).toLowerCase();
+    const match=/^\/chat\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/?$/i.exec(location.pathname);
+    for(const [id,at] of privateEntryAuthorizations)if(Date.now()-at>60000)privateEntryAuthorizations.delete(id);
+    if(!active||!match||match[1].toLowerCase()!==botId||match[2].toLowerCase()!==conversationId||
+      !/^[a-z0-9-]{12,90}$/i.test(requestId)||!isJwt(capturedToken)||
+      privateEntryAuthorizations.has(requestId)||privateEntryAuthorizations.size>=6)return;
+    privateEntryAuthorizations.set(requestId,Date.now());
+    try{window.dispatchEvent(new CustomEvent(PRIVATE_ENTRY_AUTH_RESPONSE,{detail:{
+      requestId,botId,conversationId,token:capturedToken
+    }}));}catch{}
+  });
+
+  // Read-only Memory probe: reuse SpicyChat's already captured session instead
+  // of guessing which browser storage location holds the current token.
+  // No Memory text is accessed here; the existing background probe performs
+  // the GET and returns only aggregate counts.
+  const memoryAuthRequests = new Map();
+  window.addEventListener(NATIVE_MEMORY_AUTH_REQUEST, event => {
+    const detail = event?.detail || {};
+    const requestId = clean(detail.requestId);
+    const conversationId = clean(detail.conversationId).toLowerCase();
+    const route = /^\/chat\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/?$/i.exec(location.pathname);
+    const now = Date.now();
+    for (const [id, at] of memoryAuthRequests) if (now - at > 60000) memoryAuthRequests.delete(id);
+    if (!active || !route || route[2].toLowerCase() !== conversationId ||
+        !/^[a-z0-9-]{16,90}$/i.test(requestId) || !isJwt(capturedToken) ||
+        memoryAuthRequests.has(requestId) || memoryAuthRequests.size >= 6) return;
+    memoryAuthRequests.set(requestId, now);
+    try { window.dispatchEvent(new CustomEvent(NATIVE_MEMORY_AUTH_RESPONSE, {detail: {
+      requestId, conversationId, token: capturedToken
+    }})); } catch {}
+  });
+
+  // On the dedicated /chats research helper only, fetch a specified
+  // conversation's native Memories using the same captured session as the
+  // existing conversation-list/history bridges. Nothing runs on ordinary chats.
+  // No bearer token is sent back to the isolated-world script or saved.
+  const researchMemoryRequests = new Map();
+  let researchMemoryBusy = false, lastResearchMemoryAt = 0, researchMemoryRun = "";
+  function sendResearchMemory(detail) {
+    try { window.dispatchEvent(new CustomEvent(RESEARCH_MEMORY_RESPONSE, { detail: readResponseDetail(detail) })); } catch {}
+  }
+  window.addEventListener(RESEARCH_MEMORY_REQUEST, async event => {
+    const detail = bridgeDetail(event);
+    const requestId = clean(detail.requestId);
+    const conversationId = clean(detail.conversationId).toLowerCase();
+    const runId = clean(detail.runId);
+    const lastId = clean(detail.lastId).trim().toLowerCase();
+    const memoryUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+    if (lastId && (!lastId.startsWith(conversationId + '.') ||
+        !memoryUuid.test(lastId.slice(conversationId.length + 1)))) return;
+    const scope=detail.scope || 'research';
+    const path=location.pathname;
+    const routeAllowed=()=>{
+      if(scope==='chat-export'){const parts=location.pathname.split('/').filter(Boolean);return location.pathname===path && parts.at(-3)==='chat' && memoryUuid.test(parts.at(-2)||'') && parts.at(-1)?.toLowerCase()===conversationId;}
+      return scope==='research' && location.pathname==='/chats' && new URLSearchParams(location.search).get('ds-research-export')==='1';
+    };
+    if (!active || !nativeFetch || !routeAllowed() ||
+        !/^[a-z0-9-]{12,90}$/i.test(requestId) ||
+        !/^[a-zA-Z0-9_-]{12,90}$/.test(runId) ||
+        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(conversationId)) return;
+    if (researchMemoryRun !== runId) {
+      researchMemoryRun = runId;researchMemoryRequests.clear();
+    }
+    if (researchMemoryBusy) return sendResearchMemory({requestId,conversationId,ok:false,status:'already-reading'});
+    // Each cursor is its own page. Keep three attempts per PAGE, rather than
+    // wrongly treating a conversation with >100 Memories as too many retries.
+    const retryKey = `${conversationId}|${lastId}`;
+    if ((researchMemoryRequests.get(retryKey)||0) >= 3)
+      return sendResearchMemory({requestId,conversationId,ok:false,status:'memory-retry-limit'});
+    // Keep the one-request-at-a-time guard and minimum pacing interval.
+    if (Date.now() - lastResearchMemoryAt < 300)
+      return sendResearchMemory({requestId,conversationId,ok:false,status:'rate-paced'});
+    researchMemoryBusy = true;researchMemoryRequests.set(retryKey, (researchMemoryRequests.get(retryKey)||0) + 1);
+    lastResearchMemoryAt = Date.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    try {
+      // The native app's captured Authorization is in MAIN world, not always in
+      // localStorage/IndexedDB. The older research handler only checked storage
+      // and returned auth-unavailable without making an HTTP request.
+      const token = isJwt(capturedToken) ? capturedToken : '';
+      if (!token) return sendResearchMemory({requestId,conversationId,ok:false,status:'auth-unavailable'});
+      const headers = {
+        Accept:'application/json','x-app-id':'spicychat',
+        'x-platform':'WEB','x-platform-os':'DESKTOP',Authorization:`Bearer ${token}`
+      };
+      const appVersion = clean(capturedAppVersion || document.querySelector('meta[name="app-version"]')?.content || '');
+      if (appVersion) headers['x-app-version'] = appVersion;
+      if (capturedCountry) headers['x-country'] = capturedCountry;
+      if (isGuest(capturedGuest)) headers['x-guest-userid'] = capturedGuest;
+      const memoryParams = new URLSearchParams({include_import_status:'true'});
+      if (lastId) memoryParams.set('last_id',lastId);
+      const response = await nativeFetch(`https://prod.nd-api.com/conversations/${conversationId}/memories?${memoryParams}`, {
+        method:'GET',headers,credentials:'include',cache:'no-store',signal:controller.signal
+      });
+      if (response.status === 401) {capturedToken='';capturedAt=0;exposeCapturedAuthState();}
+      if (!response.ok) return sendResearchMemory({requestId,conversationId,ok:false,
+        status:response.status === 401 ? 'auth-rejected' : response.status === 403 ? 'access-denied' :
+          response.status === 429 ? 'rate-limited' : 'http-failed',httpStatus:response.status,
+        retryAfterMs:responseRetryAfterMs(response)});
+      if (Number(response.headers?.get?.('Content-Length')||0)>16*1024*1024)
+        return sendResearchMemory({requestId,conversationId,ok:false,status:'memory-response-too-large'});
+      const rawText = await response.text();
+      if (rawText.length>16*1024*1024)
+        return sendResearchMemory({requestId,conversationId,ok:false,status:'memory-response-too-large'});
+      let payload;
+      try { payload=JSON.parse(rawText); }
+      catch { return sendResearchMemory({requestId,conversationId,ok:false,status:'invalid-json'}); }
+      const items = Array.isArray(payload) ? payload : Array.isArray(payload?.memories) ? payload.memories :
+        Array.isArray(payload?.data?.memories) ? payload.data.memories :
+        Array.isArray(payload?.data) ? payload.data : null;
+      if (!items || items.length>5000)
+        return sendResearchMemory({requestId,conversationId,ok:false,status:'unexpected-memory-format'});
+      if (!routeAllowed()) return sendResearchMemory({requestId,conversationId,ok:false,status:'export-route-changed'});
+      sendResearchMemory({requestId,conversationId,ok:true,status:items.length?'ok':'empty',
+        httpStatus:response.status,memories:items});
+    } catch (error) {
+      sendResearchMemory({requestId,conversationId,ok:false,
+        status:error?.name==='AbortError'?'timeout':'network-error'});
+    } finally {clearTimeout(timer);researchMemoryBusy=false;}
+  });
+
+  // Explicit Archive-setup-only writes using the captured signed-in session.
+  // Never expose the token; never retry a POST after an ambiguous result.
+  let privateArchiveWriteBusy = false;
+  window.addEventListener(PRIVATE_ARCHIVE_WRITE_REQUEST, async event => {
+    const detail = event?.detail || {};
+    const requestId = clean(detail.requestId);
+    const path = clean(detail.path);
+    const payload = detail.payload;
+    const params = new URLSearchParams(location.search || '');
+    const setupToken = params.get('dsQolArchiveSetup') || '';
+    const allowedRoute = location.pathname === '/lorebook/create' &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(setupToken);
+    const send = result => {
+      try { window.dispatchEvent(new CustomEvent(PRIVATE_ARCHIVE_WRITE_RESPONSE, {
+        detail: {requestId, ...result}
+      })); } catch {}
+    };
+    if (!allowedRoute || !/^[a-z0-9-]{12,90}$/i.test(requestId) ||
+        !active || !nativeFetch || privateArchiveWriteBusy) return;
+    let valid = false;
+    if (path === '/save-image') {
+      valid = payload && Object.keys(payload).length === 2 &&
+        payload.image_type === 'image/png' &&
+        payload.hash === '1cb2bc293cab0f4bc7bf203e3829aee7';
+    } else if (path === '/lorebooks') {
+      valid = payload && Object.keys(payload).length === 5 &&
+        payload.name === 'SpicyChat QoL Archive' &&
+        typeof payload.description === 'string' && payload.description.length <= 100 &&
+        payload.visibility === 'private' && Array.isArray(payload.tags) &&
+        payload.tags.length === 0 && typeof payload.avatar_url === 'string' &&
+        /^avatars\/[A-Za-z0-9._/-]{1,250}\.(?:png|jpg|jpeg|webp)$/i.test(payload.avatar_url) &&
+        !payload.avatar_url.includes('..');
+    }
+    if (!valid) { send({ok:false,status:'blocked'}); return; }
+    if (!isJwt(capturedToken)) { send({ok:false,status:'auth-not-ready'}); return; }
+    // SpicyChat's verified native /save-image flow uses XMLHttpRequest.
+    // Use the same browser transport instead of a fetch POST, which can fail
+    // before receiving an HTTP status in certain site/browser configurations.
+    // Exactly ONE request is sent. There is no automatic retry for writes.
+    privateArchiveWriteBusy = true;
+    try {
+      if (!XHR || !nativeOpen || !nativeSetRequestHeader || !nativeSend) {
+        send({ok:false,status:'xhr-unavailable'});
+        return;
+      }
+      const headers = {
+        Accept:'application/json, text/plain, */*',
+        'Content-Type':'application/json',
+        authorization:'Bearer '+capturedToken,
+        'x-app-id':'spicychat', 'x-platform':'WEB', 'x-platform-os':'DESKTOP'
+      };
+      const version = clean(capturedAppVersion || document.querySelector('meta[name="app-version"]')?.content || '');
+      if (version && version.length < 80) headers['x-app-version'] = version;
+      if (capturedCountry) headers['x-country'] = capturedCountry;
+      if (isGuest(capturedGuest)) headers['x-guest-userid'] = capturedGuest;
+      await new Promise(resolve => {
+        let finished = false;
+        const xhr = new XHR();
+        const finish = result => {
+          if (finished) return;
+          finished = true;
+          send(result);
+          resolve();
+        };
+        xhr.timeout = 16000;
+        xhr.withCredentials = true;
+        xhr.onload = () => {
+          const code = Number(xhr.status) || 0;
+          if (code === 401) {
+            capturedToken = ''; capturedAt = 0; exposeCapturedAuthState();
+          }
+          if (code < 200 || code >= 300) {
+            finish({ok:false,status:'http',httpStatus:code});
+            return;
+          }
+          try {
+            const data = JSON.parse(xhr.responseText);
+            if (!data || typeof data !== 'object') throw Error('invalid');
+            finish({ok:true,status:'success',httpStatus:code,data});
+          } catch {
+            finish({ok:false,status:'invalid-response',httpStatus:code});
+          }
+        };
+        xhr.onerror = () => finish({ok:false,status:'xhr-network-error',httpStatus:Number(xhr.status)||0});
+        xhr.ontimeout = () => finish({ok:false,status:'xhr-timeout',httpStatus:Number(xhr.status)||0});
+        xhr.onabort = () => finish({ok:false,status:'xhr-aborted',httpStatus:Number(xhr.status)||0});
+        try {
+          xhr.open('POST','https://prod.nd-api.com'+path,true);
+          for (const [name,value] of Object.entries(headers)) xhr.setRequestHeader(name,value);
+          xhr.send(JSON.stringify(payload));
+        } catch(error) {
+          // Do not log request headers or payload. Only the exception type.
+          finish({ok:false,status:'xhr-dispatch-error',errorType:clean(error?.name).slice(0,32)});
+        }
+      });
+    } finally {privateArchiveWriteBusy=false;}
+  });
+
+  function lorebookSend(detail) {
+    try { window.dispatchEvent(new CustomEvent(LOREBOOK_RESPONSE_EVENT, { detail: readResponseDetail(detail) })); } catch {}
+  }
+
+  window.addEventListener(LOREBOOK_REQUEST_EVENT, async event => {
+    const detail = bridgeDetail(event);
+    if (!active) return;
+    const requestId = clean(detail.requestId);
+    const lorebookId = clean(detail.lorebookId).toLowerCase();
+    const lastSortPriority = Number.isFinite(Number(detail.lastSortPriority)) ? Number(detail.lastSortPriority) : 0;
+    const lastEntryId = clean(detail.lastEntryId || "");
+    if (lastEntryId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(lastEntryId)) return;
+    const cursorQuery = lastEntryId ? `&lastEntryId=${encodeURIComponent(lastEntryId)}` : "";
+    if (!requestId || !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(lorebookId)) return;
+
+    const initial = resolveAuth(detail);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(TIMEOUT_MS, 15000));
+    const started = Date.now();
+
+    const runRequest = async ({ token, guest, authSource }) => {
+      const headers = {
+        Accept: "application/json, text/plain, */*",
+        "x-app-id": "spicychat",
+        "x-platform": "WEB",
+        "x-platform-os": "DESKTOP"
+      };
+      const appVersion = clean(capturedAppVersion || document.querySelector('meta[name="app-version"]')?.content || "");
+      if (appVersion) headers["x-app-version"] = appVersion;
+      if (capturedCountry) headers["x-country"] = capturedCountry;
+      if (isJwt(token) && token.length < MAX_TOKEN) headers.Authorization = `Bearer ${token}`;
+      if (isGuest(guest)) headers["x-guest-userid"] = guest;
+
+      const url = `${LOREBOOK_API_BASE}${encodeURIComponent(lorebookId)}?sortBy=priority&lastSortPriority=${encodeURIComponent(lastSortPriority)}${cursorQuery}&view=live`;
+      const response = await nativeFetch(url, {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        headers,
+        signal: controller.signal
+      });
+      const text = await response.text().catch(() => "");
+      return { response, text, headers, authSource, token, guest };
+    };
+
+    try {
+      let attempt = await runRequest(initial);
+      let authRefreshes = 0;
+
+      if (attempt.response.status === 401 && attempt.authSource === "captured-main-world") {
+        capturedToken = "";
+        capturedAt = 0;
+        exposeCapturedAuthState();
+
+        const fallbackToken = clean(detail.authToken);
+        const fallbackGuest = isGuest(clean(detail.guestUserId)) ? clean(detail.guestUserId) : attempt.guest;
+        const fallbackSource = clean(detail.authSource) || "refreshed-isolated-world";
+        if (isJwt(fallbackToken) && fallbackToken !== attempt.token) {
+          authRefreshes += 1;
+          attempt = await runRequest({ token: fallbackToken, guest: fallbackGuest, authSource: fallbackSource });
+        }
+      }
+
+      const { response, text, headers, authSource } = attempt;
+      const elapsedMs = Date.now() - started;
+      if (!response.ok) {
+        lorebookSend({
+          requestId, ok: false, status: "http", httpStatus: response.status,
+          elapsedMs, authSource, authProvided: !!headers.Authorization, authRefreshes
+        });
+        return;
+      }
+
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      if (!data || typeof data !== "object") {
+        lorebookSend({
+          requestId, ok: false, status: "parse-failure", httpStatus: response.status,
+          elapsedMs, authSource, authProvided: !!headers.Authorization, authRefreshes
+        });
+        return;
+      }
+
+      lorebookSend({
+        requestId, ok: true, status: "success", httpStatus: response.status,
+        elapsedMs, authSource, authProvided: !!headers.Authorization, authRefreshes, data
+      });
+    } catch (error) {
+      lorebookSend({
+        requestId,
+        ok: false,
+        status: error?.name === "AbortError" ? "timeout" : "network-failure",
+        elapsedMs: Date.now() - started,
+        authSource: initial.authSource,
+        authProvided: isJwt(initial.token),
+        authRefreshes: 0,
+        error: clean(error?.message || error)
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   function historySend(detail) {
-    try { window.dispatchEvent(new CustomEvent(HISTORY_RESPONSE_EVENT, { detail })); } catch {}
+    try { window.dispatchEvent(new CustomEvent(HISTORY_RESPONSE_EVENT, { detail: readResponseDetail(detail) })); } catch {}
   }
 
   window.addEventListener(HISTORY_REQUEST_EVENT, async event => {
-    const detail = event?.detail || {};
+    const detail = bridgeDetail(event);
     if (!active) return;
 
     const requestId = clean(detail.requestId);
@@ -560,6 +1575,7 @@
     if (!requestId || !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(characterId)) return;
     if (conversationId && !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(conversationId)) return;
     if (lastId && !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(lastId)) return;
+    try { window.dispatchEvent(new CustomEvent('ds-qol-chat-history-ack-v1', {detail:readResponseDetail({requestId})})); } catch {}
 
     const resolved = resolveAuth(detail);
     const controller = new AbortController();
@@ -587,6 +1603,9 @@
       if (isGuest(guest)) headers["x-guest-userid"] = guest;
 
       const response = await nativeFetch(url, {
+        // Local RequestInit marker only; fetch does not transmit unknown keys.
+        // Metadata collectors can skip replaying bulk export pages.
+        [Symbol.for("dsq.ownedHistoryRead")]: true,
         method: "GET",
         credentials: "include",
         cache: "no-store",
@@ -662,22 +1681,146 @@
 
 
 
+  // Your Stats uses the exact captured native session. No bearer leaves MAIN,
+  // no fallback identity is substituted, and no scan runs without a page request.
+  let statsIdentity = null, statsBusy = false;
+  const statsUuid = v => typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+  function statsReadError(code, message, httpStatus=0, observedStructure='unknown', observedRows=null) {
+    return Object.assign(Error(message),{code,httpStatus,observedStructure,observedRows});
+  }
+  const statsAccountId = v => typeof v === 'string' && v.length > 0 && v.length <= 160 && !/[\s\x00-\x1f\x7f]/.test(v);
+  window.addEventListener('ds-qol-your-stats-request-v1', async event => {
+    const d=bridgeDetail(event), requestId=d.requestId;
+    const speed=d.researchSpeed===true;
+    if(speed && (location.pathname!=='/chats'||new URLSearchParams(location.search).get('ds-research-export')!=='1'||!['account','list','history'].includes(d.action)))return;
+    if(!active||!statsUuid(requestId)||!['account','list','history','favorites','botMetadata','personaMetadata','cachedAccount'].includes(d.action))return;
+    const now=()=>typeof performance!=='undefined'?performance.now():Date.now(),handlerAt=now();
+    const timing={version:1,nativeRequests:0,accountRequests:0,fetchBodyMs:0,decodeMs:0};
+    const send=(data)=>{
+      let detail={requestId,...data};
+      if(speed){
+        const serializeAt=now(),payload=JSON.stringify(detail);
+        // Measure serialization of the original envelope once. Append a
+        // compact numeric timing object without reserializing message rows.
+        const serializeMs=Math.max(0,now()-serializeAt);
+        detail=payload.slice(0,-1)+',"timing":'+JSON.stringify({...timing,serializeMs,handlerMs:Math.max(0,now()-handlerAt)})+'}';
+      }else if(typeof event.detail==='string')detail=JSON.stringify(detail);
+      window.dispatchEvent(new CustomEvent('ds-qol-your-stats-response-v1',{detail}));
+    };
+    if(!speed&&d.action==='cachedAccount'){const identity=statsIdentity;send(identity&&isJwt(capturedToken)&&identity.token===capturedToken&&Date.now()-identity.at<=60000?{ok:true,id:identity.id}:{ok:false,error:'No current verified account'});return;}
+    if(statsBusy){send({ok:false,error:'A native statistics read is already running.',...(speed?{code:'reader-busy'}:{})});return;}
+    const token=capturedToken;
+    if(!isJwt(token)||!quotaBearerIdentity(token)){send({ok:false,error:'Native session not captured. Open or reload My Chats.',...(speed?{code:'authentication'}:{})});return;}
+    if(d.action!=='account'&&(!statsAccountId(d.accountId)||(d.idleRead!==true&&!['botMetadata','personaMetadata'].includes(d.action)&&!/^\/(?:[a-z]{2}\/)?chats\/?$/i.test(location.pathname)))){send({ok:false,error:'Scanning requires a verified account; manual scans require My Chats.'});return;}
+    if(d.action==='history'&&(!statsUuid(d.botId)||!statsUuid(d.conversationId))||d.botId&&!statsUuid(d.botId)||d.cursor&&!statsUuid(d.cursor)){send({ok:false,error:'Invalid native read identifiers.'});return;}
+    statsBusy=true;let lastReadStatus=0;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),25000);
+    const check=()=>{if(!active||token!==capturedToken)throw statsReadError('session-changed','Native session changed. Reconnect and resume.');};
+    const read=async(path)=>{
+      check();lastReadStatus=0;const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
+      const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');if(version&&version.length<80)headers['x-app-version']=version;
+      if(capturedCountry)headers['x-country']=capturedCountry;
+      if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
+      const fetchAt=now();let r,size=0,chunks=[];
+      if(speed){timing.nativeRequests++;if(path==='/v2/users')timing.accountRequests++;}
+      try { r=await nativeFetch('https://prod.nd-api.com'+path,{[Symbol.for('dsq.ownedHistoryRead')]:true,method:'GET',credentials:'include',cache:'no-store',redirect:'error',headers,signal:ctl.signal});
+      lastReadStatus=r.status;check();if(!r.ok){if(r.status===401)statsIdentity=null;throw statsReadError('http','Native request HTTP '+r.status+(speed?'.':'; scan stopped without automatic retry.'),r.status);}
+      const reader=r.body?.getReader();if(!reader)throw statsReadError('response-unavailable','Native response unavailable.',r.status);
+      try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16*1024*1024){await reader.cancel();throw statsReadError('response-too-large','Native response exceeded 16 MB.',r.status);}chunks.push(value);}}finally{reader.releaseLock();}
+      }finally{if(speed)timing.fetchBodyMs+=Math.max(0,now()-fetchAt);}
+      const decodeAt=now();
+      try{const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}let json;try{json=JSON.parse(new TextDecoder().decode(bytes));}catch{throw statsReadError('malformed-json','Native response was not valid JSON.',r.status,'invalid-json');}check();return json;}finally{if(speed)timing.decodeMs+=Math.max(0,now()-decodeAt);}
+    };
+    try{
+      // Fresh on account selection; bounded reuse during a scan of the SAME bearer.
+      if(d.action==='account'||!statsIdentity||statsIdentity.token!==token||Date.now()-statsIdentity.at>60000){
+        const data=await read('/v2/users'),u=data?.user||data?.data?.user||data?.data||data;
+        if(!statsAccountId(u?.id))throw Error('Native profile returned no supported account ID.');
+        statsIdentity={token,id:u.id,username:String(u.username||'').slice(0,80),at:Date.now()};
+      }
+      const identity=statsIdentity;
+      if(d.action==='account'){send({ok:true,id:identity.id,username:identity.username,scopeKey:quotaScopeIdentity===quotaBearerIdentity(token)?quotaScopeKey:null});return;}
+      if(identity.id!==d.accountId)throw statsReadError('account-changed','Native account changed. Reconnect before continuing.');
+      if(d.action==='botMetadata'){
+        if(!statsUuid(d.botId))throw Error('Invalid bot identity');
+        const data=await read('/v2/characters/'+d.botId),b=data?.character||data?.data?.character||data?.data||data;
+        if(String(b?.id||'').toLowerCase()!==d.botId.toLowerCase())throw Error('Character identity unavailable');
+        send({ok:true,name:String(b.name||'').slice(0,200),title:String(b.title||'').slice(0,200),avatar:String(b.avatar_url||'').slice(0,1000)});return;
+      }
+      if(d.action==='personaMetadata'){
+        const data=await read('/personas'),rows=Array.isArray(data)?data:data?.personas||data?.data?.personas||data?.data;
+        if(!Array.isArray(rows)||rows.length>5000)throw Error('Persona list unavailable');
+        send({ok:true,rows:rows.filter(p=>statsUuid(p?.id)).map(p=>({id:p.id.toLowerCase(),name:String(p.name||'').slice(0,200)}))});return;
+      }
+      if(d.action==='favorites'){
+        const data=await read('/users/settings');
+        const keys=['favorite_characters','favorite_character_ids','favorite_characters_ids','favoriteCharacters','favoriteCharacterIds','favoriteCharactersIds'];
+        let list;for(const obj of [data,data?.data,data?.settings,data?.data?.settings,data?.user?.settings]){for(const k of keys){if(Array.isArray(obj?.[k])){list=obj[k];break;}}if(list)break;}
+        if(!list||list.length>50000)throw Error('Native favorites membership unavailable; prior backup retained.');
+        const ids=list.map(x=>typeof x==='string'?x:x?.character_id||x?.characterId||x?.id);if(ids.some(x=>!statsUuid(x)))throw Error('Incomplete favorites membership; prior backup retained.');
+        send({ok:true,ids:[...new Set(ids.map(x=>x.toLowerCase()))]});return;
+      }
+      const params=new URLSearchParams({limit:speed&&d.limit===50?'50':'100'});if(d.cursor)params.set('last_id',d.cursor);
+      if(d.action==='list'){
+        params.set('sort','latest');const rows=await read((d.botId?'/v2/characters/'+d.botId+'/conversations':'/v2/conversations')+'?'+params);
+        if(!Array.isArray(rows)||rows.length>100)throw Error('Unexpected native conversation list.');
+        const result=rows.map(r=>({id:r.id||r.conversation_id,character_id:r.character_id||r.character?.id||d.botId,createdAt:r.createdAt,user_persona_id:r.user_persona_id,num_messages:r.num_messages,message_count:r.message_count,updatedAt:r.updatedAt||r.last_message_at||r.last_activity_at||r.updated_at,last_message_id:r.last_message_id||r.last_message?.id,botName:typeof r.character?.name==='string'?r.character.name.slice(0,200):typeof r.character_name==='string'?r.character_name.slice(0,200):null,botTitle:typeof r.character?.title==='string'?r.character.title.slice(0,200):null,botAvatar:typeof r.character?.avatar_url==='string'?r.character.avatar_url.slice(0,1000):null}));
+        send({ok:true,rows:speed?result.map(r=>({id:r.id,character_id:r.character_id,character_name:r.botName,num_messages:r.num_messages,message_count:r.message_count,createdAt:r.createdAt,user_persona_id:r.user_persona_id})):result});
+      }else{
+        const data=await read('/characters/'+d.botId+'/messages/'+d.conversationId+'?'+params+'&');
+        // The native history API may return more rows than requested (for
+        // example, a page with additional message records). Speed must retain
+        // all rows, not truncate them at the requested pagination hint.
+        // Keep the existing 16 MiB response bound and a separate row safety cap.
+        const historyRowCap=10000;
+        if(!Array.isArray(data?.messages)||data.messages.length>historyRowCap){
+          const structure=Array.isArray(data)?'top-level-array':Array.isArray(data?.data?.messages)?'nested-messages-array':Array.isArray(data?.messages)?'messages-array':data==null?'null':typeof data!=='object'?'non-object':!Object.hasOwn(data,'messages')?'messages-missing':data.messages===null?'messages-null':'messages-not-array';
+          throw statsReadError(Array.isArray(data?.messages)?'page-too-large':'unexpected-structure','Unexpected native history page.',lastReadStatus,structure,Array.isArray(data?.messages)?data.messages.length:null);
+        }
+        if(speed){send({ok:true,httpStatus:lastReadStatus,rows:data.messages,expected:data.num_messages,personaId:data.userPersona?.id,personaName:typeof data.userPersona?.name==='string'?data.userPersona.name.slice(0,200):null});return;}
+        const rows=data.messages.map(m=>({id:m.id,conversation_id:m.conversation_id,createdAt:m.createdAt,role:m.role,content:m.content,is_alternative:m.is_alternative,image_url:typeof m.image_url==='string'&&m.image_url?'present':null,audio_url:(typeof m.audio_url==='string'&&m.audio_url||typeof m.greeting_audio_url==='string'&&m.greeting_audio_url)?'present':null,prev_id:m.prev_id}));
+        send({ok:true,rows,expected:data.num_messages,personaId:data.userPersona?.id,personaName:typeof data.userPersona?.name==='string'?data.userPersona.name.slice(0,200):null});
+      }
+    }catch(e){
+      if(speed){
+        const structured=typeof e.code==='string';
+        const code=structured?e.code:(e.name==='AbortError'?'timeout':e instanceof TypeError?'network-error':'native-read-failure');
+        // Only categorical, bounded metadata crosses the diagnostic boundary.
+        send({ok:false,error:structured?e.message:'Native read failed ('+code+').',code,httpStatus:e.httpStatus||lastReadStatus||0,observedStructure:e.observedStructure||'unknown',observedRows:Number.isSafeInteger(e.observedRows)?e.observedRows:null});
+      }else send({ok:false,error:String(e.message||e).slice(0,200)});
+    }finally{clearTimeout(timer);statsBusy=false;}
+  });
+
+  // The stats request handler is registered; distinguish updated scripts from stale tabs.
+  if(!setRootAttribute("data-dsq-your-stats-bridge", "1"))document.addEventListener("DOMContentLoaded",()=>setRootAttribute("data-dsq-your-stats-bridge", "1"),{once:true});
+
   function conversationListSend(detail) {
-    try { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_RESPONSE_EVENT, { detail })); } catch {}
+    try { window.dispatchEvent(new CustomEvent(CONVERSATION_LIST_RESPONSE_EVENT, { detail: readResponseDetail(detail) })); } catch {}
   }
 
   window.addEventListener(CONVERSATION_LIST_REQUEST_EVENT, async event => {
-    const detail = event?.detail || {};
+    const detail = bridgeDetail(event);
     if (!active) return;
 
     const requestId = clean(detail.requestId);
     const lastId = clean(detail.lastId).toLowerCase();
+    const botId = clean(detail.botId).toLowerCase();
     const requestedLimit = Math.floor(Number(detail.limit || 25));
     const limit = Math.max(1, Math.min(100, Number.isFinite(requestedLimit) ? requestedLimit : 25));
+    const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
     if (!requestId) return;
-    if (lastId && !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(lastId)) return;
+    if (lastId && !uuid.test(lastId)) return;
+    // Per-character listings are only used by the user-started research helper.
+    if (botId && (!uuid.test(botId) || location.pathname !== '/chats' ||
+        new URLSearchParams(location.search).get('ds-research-export') !== '1')) return;
 
+    try { window.dispatchEvent(new CustomEvent('ds-qol-conversation-list-ack-v1', {detail: JSON.stringify({requestId})})); } catch {}
     const resolved = resolveAuth(detail);
+    const expectedAccountId=detail.expectedAccountId||'';
+    // A manual Smart Folder checkpoint can only use a bearer independently
+    // verified by the existing account reader. Never fall back to an unknown
+    // token or accept a response after the native session changed.
+    const scopedAccountMatches=token=>!expectedAccountId||(statsAccountId(expectedAccountId)&&statsIdentity?.id===expectedAccountId&&statsIdentity.token===token&&capturedToken===token&&isJwt(token));
+    if(!scopedAccountMatches(resolved.token)) {conversationListSend({requestId,ok:false,status:'account-unverified',httpStatus:0});return;}
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 25000);
     const started = Date.now();
@@ -699,7 +1842,10 @@
       if (isJwt(token) && token.length < MAX_TOKEN) headers.Authorization = `Bearer ${token}`;
       if (isGuest(guest)) headers["x-guest-userid"] = guest;
 
-      const response = await nativeFetch(`https://prod.nd-api.com/v2/conversations?${params.toString()}`, {
+      const listUrl = botId
+        ? `https://prod.nd-api.com/v2/characters/${botId}/conversations?${params.toString()}`
+        : `https://prod.nd-api.com/v2/conversations?${params.toString()}`;
+      const response = await nativeFetch(listUrl, {
         method: "GET",
         credentials: "include",
         cache: "no-store",
@@ -714,7 +1860,7 @@
       let attempt = await runRequest(resolved);
       let authRefreshes = 0;
 
-      if (attempt.response.status === 401 && attempt.authSource === "captured-main-world") {
+      if (!expectedAccountId && attempt.response.status === 401 && attempt.authSource === "captured-main-world") {
         capturedToken = "";
         capturedAt = 0;
         exposeCapturedAuthState();
@@ -728,6 +1874,7 @@
         }
       }
 
+      if(!scopedAccountMatches(attempt.token)) {conversationListSend({requestId,ok:false,status:"account-changed",httpStatus:0});return;}
       const { response, text, headers, authSource } = attempt;
       const elapsedMs = Date.now() - started;
       if (!response.ok) {
@@ -751,7 +1898,7 @@
       conversationListSend({
         requestId, ok: true, status: "success", httpStatus: response.status,
         elapsedMs, authSource, authProvided: !!headers.Authorization,
-        limit, authRefreshes, data: rows
+        limit, authRefreshes, accountVerified:!!expectedAccountId, data: rows
       });
     } catch (error) {
       conversationListSend({
@@ -888,27 +2035,100 @@
     return scored;
   }
 
-  async function discoverRecombeeTokenCandidates() {
-    if (recombeePublicToken) return [recombeePublicToken];
+  function collectBroadRecombeeTokensFromText(text, scored = new Map(), limit = RECOMBEE_BROAD_CANDIDATE_LIMIT) {
+    const source = String(text || "");
+    if (!source) return scored;
+    const max = Math.max(100, Number(limit || RECOMBEE_BROAD_CANDIDATE_LIMIT));
+    const add = (raw, score) => {
+      if (scored.size >= max) return false;
+      const token = plausibleRecombeeToken(raw);
+      if (!token) return false;
+      // Random-looking public tokens almost always contain both letters and
+      // digits. Keep plain identifiers/English strings out of the exhaustive
+      // set so HMAC validation stays cheap even on the multi-megabyte vendor
+      // bundle. Contextual token/key assignments below are kept regardless.
+      scored.set(token, Math.max(Number(scored.get(token) || 0), Number(score || 0)));
+      return true;
+    };
+
+    // Current SpicyChat builds can keep the public token in a different module
+    // from the literal `spicychat-prod` database id. Look for token-ish
+    // assignments anywhere in a loaded bundle instead of requiring both to be
+    // adjacent in minified output.
+    const contextual = [
+      /(?:recombee\w*(?:token|key)|publicToken|public_token|frontendToken|clientToken)\s*[:=]\s*["'`]([A-Za-z0-9_-]{16,180})["'`]/gi,
+      /["'`](?:recombee\w*(?:token|key)|publicToken|public_token|frontendToken|clientToken)["'`]\s*:\s*["'`]([A-Za-z0-9_-]{16,180})["'`]/gi
+    ];
+    for (const pattern of contextual) {
+      let match;
+      while (scored.size < max && (match = pattern.exec(source))) add(match[1], 90);
+    }
+
+    // Last-resort offline candidate set. Nothing from this set is ever sent to
+    // Recombee merely because it looks token-like: when a native signed request
+    // exists, every candidate must reproduce that exact HMAC-SHA1 signature
+    // before QoL is allowed to issue a ratings POST.
+    const quoted = /["'`]([A-Za-z0-9_-]{16,180})["'`]/g;
+    let match;
+    while (scored.size < max && (match = quoted.exec(source))) {
+      const raw = match[1];
+      if (!/[A-Za-z]/.test(raw) || !/\d/.test(raw)) continue;
+      let score = 2;
+      if (raw.length >= 20 && raw.length <= 96) score += 2;
+      if (/[A-Z]/.test(raw) && /[a-z]/.test(raw)) score += 1;
+      if (/[_-]/.test(raw)) score += 1;
+      add(raw, score);
+    }
+    return scored;
+  }
+
+  function rankedRecombeeTokens(scored, limit = 20) {
+    return [...(scored || new Map()).entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([token]) => token)
+      .slice(0, Math.max(1, Number(limit || 20)));
+  }
+
+  async function discoverRecombeeTokenCandidates(options = {}) {
+    const exhaustive = !!options?.exhaustive;
+    const force = !!options?.force;
+    collectPerformanceRecombeeSamples();
+    const hasSignedSample = recombeeSignedRequestSamples.length > 0;
+
+    if (recombeePublicToken && (recombeePublicTokenValidated || !exhaustive)) return [recombeePublicToken];
     const cacheAge = Date.now() - Number(recombeeTokenCandidatesCachedAt || 0);
     const cacheTtl = recombeeTokenCandidatesCache.length ? RECOMBEE_TOKEN_CACHE_MS : RECOMBEE_TOKEN_EMPTY_CACHE_MS;
-    if (recombeeTokenCandidatesCachedAt && cacheAge >= 0 && cacheAge < cacheTtl) {
+    const cacheCoversRequest = !exhaustive || recombeeTokenCandidatesExhaustive;
+    if (!force && cacheCoversRequest && recombeeTokenCandidatesCachedAt && cacheAge >= 0 && cacheAge < cacheTtl) {
       return [...recombeeTokenCandidatesCache];
     }
-    if (recombeeTokenCandidatesPromise) return recombeeTokenCandidatesPromise;
+    if (recombeeTokenCandidatesPromise && !force) return recombeeTokenCandidatesPromise;
+
     recombeeTokenCandidatesPromise = (async () => {
       const scored = collectRecombeeTokensFromGlobals(new Map());
       try {
         Array.from(document.scripts || []).forEach(script => {
-          if (!script.src && String(script.textContent || "").includes("spicychat-prod")) {
-            collectRecombeeTokensFromText(script.textContent, scored);
-          }
+          if (script.src) return;
+          const text = String(script.textContent || "");
+          if (text.includes("spicychat-prod")) collectRecombeeTokensFromText(text, scored);
+          if (exhaustive && hasSignedSample) collectBroadRecombeeTokensFromText(text, scored);
         });
       } catch {}
-      if ([...scored.values()].some(score => score >= 100)) {
-        const found = [...scored.entries()].sort((a, b) => b[1] - a[1]).map(([token]) => token).slice(0, 20);
+
+      if (hasSignedSample) {
+        const immediate = rankedRecombeeTokens(scored, exhaustive ? RECOMBEE_BROAD_CANDIDATE_LIMIT : 250);
+        const matched = await identifyRecombeeTokenFromSignedRequests(immediate);
+        if (matched) {
+          recombeeTokenCandidatesCache = [matched];
+          recombeeTokenCandidatesCachedAt = Date.now();
+          recombeeTokenCandidatesExhaustive = true;
+          return [matched];
+        }
+      } else if (!exhaustive && [...scored.values()].some(score => score >= 100)) {
+        const found = rankedRecombeeTokens(scored, 20);
         recombeeTokenCandidatesCache = found;
         recombeeTokenCandidatesCachedAt = Date.now();
+        recombeeTokenCandidatesExhaustive = false;
         return [...found];
       }
 
@@ -922,17 +2142,13 @@
       };
       try { Array.from(document.scripts || []).forEach(script => addUrl(script.src)); } catch {}
       try {
-        performance.getEntriesByType("resource")
-          .filter(entry => entry.initiatorType === "script")
-          .forEach(entry => addUrl(entry.name));
+        // Vite/modulepreload dependencies are reported as initiatorType "other"
+        // in current SpicyChat builds. Restricting this to "script" silently
+        // skipped the common/vendor bundles that can contain the Recombee
+        // client configuration.
+        performance.getEntriesByType("resource").forEach(entry => addUrl(entry?.name));
       } catch {}
 
-      // Recombee's browser token is public and bundled into SpicyChat's own
-      // same-origin app code. Prefer the main app bundles and read a few cached
-      // bundles in parallel. The worker normally waits for Home's first native
-      // signed recommendation request before reaching this point, so these
-      // files should already be in the browser cache instead of competing with
-      // SpicyChat's initial page boot.
       const bundlePriority = raw => {
         const value = String(raw || "");
         if (/\/assets\/index-[^/]+\.js(?:$|\?)/i.test(value)) return 0;
@@ -941,8 +2157,8 @@
         if (/\/assets\//i.test(value)) return 3;
         return 4;
       };
-      const prioritized = urls.slice(0, 36).sort((a, b) => bundlePriority(a) - bundlePriority(b));
-      const batchSize = 4;
+      const prioritized = urls.sort((a, b) => bundlePriority(a) - bundlePriority(b)).slice(0, 36);
+      const batchSize = 6;
       for (let offset = 0; offset < prioritized.length; offset += batchSize) {
         const batch = prioritized.slice(offset, offset + batchSize);
         const texts = await Promise.all(batch.map(async url => {
@@ -954,17 +2170,31 @@
             return "";
           }
         }));
+
         for (const text of texts) {
+          if (!text) continue;
           if (text.includes("spicychat-prod")) collectRecombeeTokensFromText(text, scored);
+          if (exhaustive && hasSignedSample) collectBroadRecombeeTokensFromText(text, scored);
         }
-        if ([...scored.values()].some(score => score >= 100)) break;
+
+        if (hasSignedSample) {
+          const candidates = rankedRecombeeTokens(scored, exhaustive ? RECOMBEE_BROAD_CANDIDATE_LIMIT : 500);
+          const matched = await identifyRecombeeTokenFromSignedRequests(candidates);
+          if (matched) {
+            recombeeTokenCandidatesCache = [matched];
+            recombeeTokenCandidatesCachedAt = Date.now();
+            recombeeTokenCandidatesExhaustive = true;
+            return [matched];
+          }
+        } else if (!exhaustive && [...scored.values()].some(score => score >= 100)) {
+          break;
+        }
       }
-      const found = [...scored.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([token]) => token)
-        .slice(0, 20);
+
+      const found = rankedRecombeeTokens(scored, exhaustive ? RECOMBEE_BROAD_CANDIDATE_LIMIT : 20);
       recombeeTokenCandidatesCache = found;
       recombeeTokenCandidatesCachedAt = Date.now();
+      recombeeTokenCandidatesExhaustive = exhaustive;
       return [...found];
     })().finally(() => { recombeeTokenCandidatesPromise = null; });
     return recombeeTokenCandidatesPromise;
@@ -987,20 +2217,30 @@
     const tokens = [...new Set((candidates || []).map(plausibleRecombeeToken).filter(Boolean))];
     if (!tokens.length) return "";
     collectPerformanceRecombeeSamples();
-    const samples = recombeeSignedRequestSamples.slice(0, RECOMBEE_SIGNED_SAMPLE_LIMIT);
+    // One authentic request/signature pair is already a sufficient exact
+    // offline oracle. Keep a couple of samples as a fallback, but validate
+    // candidates in parallel chunks instead of performing thousands of serial
+    // WebCrypto imports/signs on a minified bundle candidate set.
+    const samples = recombeeSignedRequestSamples.slice(0, 3);
     if (!samples.length) return "";
 
     for (const sample of samples) {
-      for (const token of tokens) {
-        try {
-          const signature = await hmacSha1Hex(token, sample.message);
-          if (signature.toLowerCase() === sample.signature) {
-            recombeePublicToken = token;
-            recombeeTokenCandidatesCache = [token, ...recombeeTokenCandidatesCache.filter(value => value !== token)];
-            recombeeTokenCandidatesCachedAt = Date.now();
-            return token;
-          }
-        } catch {}
+      for (let offset = 0; offset < tokens.length; offset += RECOMBEE_HMAC_BATCH_SIZE) {
+        const batch = tokens.slice(offset, offset + RECOMBEE_HMAC_BATCH_SIZE);
+        const signatures = await Promise.all(batch.map(async token => {
+          try { return (await hmacSha1Hex(token, sample.message)).toLowerCase(); }
+          catch { return ""; }
+        }));
+        const matchedIndex = signatures.findIndex(signature => signature === sample.signature);
+        if (matchedIndex >= 0) {
+          const token = batch[matchedIndex];
+          recombeePublicToken = token;
+          recombeePublicTokenValidated = true;
+          recombeeTokenCandidatesCache = [token, ...recombeeTokenCandidatesCache.filter(value => value !== token)];
+          recombeeTokenCandidatesCachedAt = Date.now();
+          recombeeTokenCandidatesExhaustive = true;
+          return token;
+        }
       }
     }
     return "";
@@ -1127,6 +2367,31 @@
         };
       }
 
+      // HTTP 200 alone isn't always a live character. Some APIs return a
+      // tombstone/removed object with 200; Recombee's cascadeCreate rating API
+      // can independently accept an ID that no longer has a usable profile.
+      // Never treat private/unlisted/unpublished flags as deletion: those are
+      // different visibility states and may be accessible to their owners.
+      const record = (data.character && typeof data.character === "object") ? data.character
+        : (data.data?.character && typeof data.data.character === "object") ? data.data.character
+        : (data.data && typeof data.data === "object") ? data.data : data;
+      const terminalStatus = String(record.status || record.state || "").trim().toLowerCase();
+      const errorCode = typeof data.error === "string" ? data.error
+        : String(data.error?.code || data.code || "");
+      const terminal = record.deleted === true || record.isDeleted === true ||
+        record.is_deleted === true || !!record.deletedAt || !!record.deleted_at ||
+        ["deleted", "removed", "not_found", "not-found"].includes(terminalStatus) ||
+        /^(?:character[_-]?)?(?:not[_-]?found|deleted|removed)$/i.test(errorCode);
+      if (terminal) return {
+        ok: false,
+        status: "bot-not-found",
+        stage: "availability-preflight",
+        reason: "SpicyChat character API returned an explicit deleted/removed record (HTTP 200).",
+        httpStatus,
+        availabilityNetworkAttempts: 1,
+        availabilityConfirmed: true
+      };
+
       return {
         ok: true,
         status: "available",
@@ -1162,9 +2427,10 @@
     const signedSamples = recombeeSignedRequestSamples.length;
     const bootAgeMs = Math.max(0, Date.now() - recommendationWorkerBootAt);
 
-    // A token supplied by the isolated-world cache came from a previous
-    // successful Less Like transaction, so it is already safe to reuse. Do not
-    // rescan SpicyChat bundles just to re-prove it on every worker boot.
+    // The isolated-world cache only stores tokens after a successful Less Like.
+    // Keep that fast path, but do not mark it as matching the *current* native
+    // signature until we have actually checked it; SpicyChat can rotate the
+    // public token between deployments.
     if (!recombeePublicToken && preferred) recombeePublicToken = preferred;
 
     let candidates = [...new Set([
@@ -1173,39 +2439,36 @@
       ...recombeeTokenCandidatesCache
     ].map(plausibleRecombeeToken).filter(Boolean))];
 
-    // The old worker started bundle discovery immediately after opening Home.
-    // On a cold page that competed with SpicyChat's own boot and could take
-    // ~20 seconds, eventually triggering an unnecessary full-page reload. Home
-    // naturally makes a signed Recombee recommendation request once its native
-    // client is ready. Wait for that signal first, then inspect already-cached
-    // bundles and verify the correct token OFFLINE against the native signature.
-    // If Home never makes such a request, fall back after a short grace period.
-    const shouldDiscover = !recombeePublicToken && (
-      signedSamples > 0 ||
-      bootAgeMs >= RECOMBEE_DISCOVERY_FALLBACK_MS
-    );
+    const waitingForNativeSample = !signedSamples && !preferred && !recombeePublicToken && bootAgeMs < RECOMBEE_DISCOVERY_FALLBACK_MS;
 
-    if (shouldDiscover) {
+    // Once Home has emitted a genuine signed Recombee request the worker is
+    // alive enough to accept a Less Like job. Do NOT spend another 12-18 seconds
+    // making the prepare step rediscover the signing token. The actual feedback
+    // path below performs exact offline signature validation before any ratings
+    // POST is allowed to leave the page.
+    if (!signedSamples && !waitingForNativeSample && !candidates.length) {
       try {
         const discovered = await discoverRecombeeTokenCandidates();
         candidates = [...new Set([...candidates, ...discovered].map(plausibleRecombeeToken).filter(Boolean))];
       } catch {}
     }
 
-    if (!recombeePublicToken && candidates.length && signedSamples) {
+    // A cached token can be checked cheaply if a native signature is already
+    // present. Failure here is harmless: the first feedback job will run the
+    // exhaustive loaded-bundle scan rather than pausing the entire queue.
+    if (signedSamples && candidates.length && !recombeePublicTokenValidated) {
       try { await identifyRecombeeTokenFromSignedRequests(candidates); } catch {}
     }
 
-    const validatedTokenReady = !!plausibleRecombeeToken(recombeePublicToken);
+    const currentToken = plausibleRecombeeToken(recombeePublicToken);
+    const cachedSuccessReady = !!preferred && currentToken === preferred;
+    const validatedTokenReady = !!currentToken && recombeePublicTokenValidated;
     const candidateTokens = [...new Set(candidates.filter(plausibleRecombeeToken))];
-    const waitingForNativeSample = !validatedTokenReady && !signedSamples && bootAgeMs < RECOMBEE_DISCOVERY_FALLBACK_MS;
-    // If Home has already produced a native signed Recombee request, do not
-    // knowingly probe unverified candidates against the ratings endpoint. The
-    // native signature gives us an offline oracle; wait for a matching token.
-    // Network candidate probing remains only as the fallback for pages where
-    // Home never emits a signed recommendation request at all.
-    const recombeeReady = validatedTokenReady || (!signedSamples && !waitingForNativeSample && candidateTokens.length > 0);
+    const nativeSignatureReady = signedSamples > 0;
+    const fallbackCandidateReady = !signedSamples && !waitingForNativeSample && candidateTokens.length > 0;
+    const recombeeReady = validatedTokenReady || cachedSuccessReady || nativeSignatureReady || fallbackCandidateReady;
     const ready = authReady && !!userId && recombeeReady;
+
     return {
       ok: ready,
       ready,
@@ -1221,49 +2484,92 @@
       nativeSignedSamples: signedSamples,
       workerBootAgeMs: bootAgeMs,
       tokenSource: validatedTokenReady
-        ? (signedSamples ? "native-signed-request" : "cached-success-token")
-        : (candidateTokens.length ? "bundle-candidates" : ""),
-      publicToken: validatedTokenReady ? recombeePublicToken : ""
+        ? "native-signed-request"
+        : (cachedSuccessReady ? "cached-success-token" : (nativeSignatureReady ? "native-signature-observed" : (candidateTokens.length ? "bundle-candidates" : ""))),
+      publicToken: (validatedTokenReady || cachedSuccessReady) ? currentToken : ""
     };
   }
 
-  async function postRecombeeLessLike(botId, userId, preferredToken = "") {
+  async function postRecombeeFeedback(botId, userId, mode, preferredToken = "") {
+    // Only explicit recommendation preferences may reach this write endpoint.
+    if (mode !== "more-like" && mode !== "less-like" && mode !== "dislike") return { ok: false, status: "invalid-feedback-mode", requestSent: false };
+    const ratingValue = mode === "more-like" ? 1 : -1;
     const preferred = plausibleRecombeeToken(preferredToken);
+    collectPerformanceRecombeeSamples();
+    const hasNativeSignature = recombeeSignedRequestSamples.length > 0;
     let discovered = [];
     let discoveredFallbackLoaded = false;
+    let initial = [...new Set([
+      recombeePublicToken,
+      preferred,
+      ...recombeeTokenCandidatesCache
+    ].map(plausibleRecombeeToken).filter(Boolean))];
 
-    // A token learned from an earlier success is the cheapest path. Do not
-    // rescan SpicyChat's bundles before trying a token we already know worked.
-    if (!recombeePublicToken && !preferred) {
-      discovered = await discoverRecombeeTokenCandidates();
+    let observedToken = "";
+
+    if (hasNativeSignature) {
+      // Never fall back to network-probing alternate candidates after a native
+      // signature exists. Either we identify its exact key offline or we send
+      // nothing.
       discoveredFallbackLoaded = true;
+      // Current SpicyChat Home has already proved exactly how its Recombee
+      // requests are signed. First check anything we already know, then scan
+      // *all loaded same-origin JS bundles* (including modulepreload resources
+      // reported as initiatorType "other") and validate token-looking literals
+      // against that native signature. No unverified candidate is ever probed
+      // against /ratings/ in this mode.
+      if (initial.length) observedToken = await identifyRecombeeTokenFromSignedRequests(initial);
+      if (!observedToken) {
+        discovered = await discoverRecombeeTokenCandidates({
+          exhaustive: true,
+          force: !recombeeTokenCandidatesExhaustive
+        });
+        discoveredFallbackLoaded = true;
+        observedToken = await identifyRecombeeTokenFromSignedRequests(discovered);
+      }
+
+      if (!observedToken) {
+        return {
+          ok: false,
+          status: "recombee-token-not-validated",
+          stage: "token-discovery",
+          reason: "SpicyChat made a signed Recombee request, but no loaded-bundle token reproduced its signature. No ratings request was sent.",
+          characterId: botId,
+          httpStatus: 0,
+          attempts: 0,
+          networkAttempts: 0,
+          requestSent: false,
+          nativeSignedSamples: recombeeSignedRequestSamples.length,
+          candidateTokenCount: recombeeTokenCandidatesCache.length
+        };
+      }
+    } else {
+      // Legacy/fallback path for a page that never emits a native recommendation
+      // request. A previously successful token is tried first; otherwise retain
+      // the old bounded candidate behavior.
+      if (!initial.length) {
+        discovered = await discoverRecombeeTokenCandidates();
+        discoveredFallbackLoaded = true;
+        initial = [...new Set(discovered.map(plausibleRecombeeToken).filter(Boolean))];
+      }
+      if (!initial.length) {
+        return {
+          ok: false,
+          status: "recombee-token-not-found",
+          stage: "token-discovery",
+          reason: "No SpicyChat Recombee public-token candidate was found.",
+          characterId: botId,
+          httpStatus: 0,
+          attempts: 0,
+          networkAttempts: 0,
+          requestSent: false
+        };
+      }
     }
 
-    let initial = [...new Set([recombeePublicToken, preferred, ...discovered].filter(Boolean))];
-    if (!initial.length) {
-      discovered = await discoverRecombeeTokenCandidates();
-      discoveredFallbackLoaded = true;
-      initial = [...new Set(discovered.filter(Boolean))];
-    }
-    if (!initial.length) {
-      return {
-        ok: false,
-        status: "recombee-token-not-found",
-        stage: "token-discovery",
-        reason: "No SpicyChat Recombee public-token candidate was found.",
-        characterId: botId,
-        httpStatus: 0,
-        attempts: 0,
-        networkAttempts: 0,
-        requestSent: false
-      };
-    }
-
-    // If SpicyChat already made any signed Recombee request on this page, use
-    // its valid signature as an offline oracle to identify the correct public
-    // token. This avoids probing candidates against the network at all.
-    let observedToken = await identifyRecombeeTokenFromSignedRequests(initial);
-    let ordered = [...new Set([observedToken, recombeePublicToken, preferred, ...initial].filter(Boolean))];
+    let ordered = hasNativeSignature
+      ? [observedToken]
+      : [...new Set([recombeePublicToken, preferred, ...initial].filter(Boolean))];
     let lastStatus = 0;
     let lastReason = "";
     let attempts = 0;
@@ -1307,17 +2613,18 @@
         const response = await nativeFetch(url, {
           method: "POST",
           headers: { Accept: "application/json", "Content-Type": "application/json" },
-          body: JSON.stringify({ userId, itemId: botId, rating: -1, cascadeCreate: true })
+          body: JSON.stringify({ userId, itemId: botId, rating: ratingValue, cascadeCreate: true })
         });
         lastStatus = Number(response.status || 0);
 
         if (response.ok) {
           recombeePublicToken = token;
+          recombeePublicTokenValidated = true;
           recombeeTokenCandidatesCache = [token, ...recombeeTokenCandidatesCache.filter(value => value !== token)];
           recombeeTokenCandidatesCachedAt = Date.now();
           return {
             ok: true,
-            status: "less-liked",
+            status: mode === "more-like" ? "more-liked" : "less-liked",
             stage: "response",
             reason: "Matching Recombee rating request returned 2xx.",
             characterId: botId,
@@ -1334,6 +2641,30 @@
         try { responseText = String(await response.text()); } catch {}
         lastReason = responseText.slice(0, 300);
         const retryAfterMs = responseRetryAfterMs(response);
+
+        // A 401/403 is an authentication or signed-context failure, not a
+        // signal to try more guessed public tokens against the same account.
+        // A failed preflight may not reach the POST; either way, stop this job
+        // and require a fresh worker/session check before any next attempt.
+        if (lastStatus === 401 || lastStatus === 403) {
+          if (token === recombeePublicToken) {
+            recombeePublicTokenValidated = false;
+          }
+          return {
+            ok: false,
+            status: "recombee-auth-rejected",
+            stage: "rating-auth",
+            reason: `The recommendation rating was rejected by the current signed context (HTTP ${lastStatus}). No other token was tried.`,
+            characterId: botId,
+            httpStatus: lastStatus,
+            attempts,
+            networkAttempts,
+            requestSent: true,
+            ratingConfirmed: false,
+            retryable: false,
+            authRejected: true
+          };
+        }
 
         if (lastStatus === 429) {
           return {
@@ -1387,7 +2718,10 @@
           };
         }
 
-        if (token === recombeePublicToken) recombeePublicToken = "";
+        if (token === recombeePublicToken) {
+          recombeePublicToken = "";
+          recombeePublicTokenValidated = false;
+        }
       } catch (error) {
         lastReason = String(error?.message || error || "").slice(0, 300);
         // A transport failure says nothing about token validity. Keep the
@@ -1417,7 +2751,7 @@
       ok: false,
       status: "recombee-request-failed",
       stage: "request",
-      reason: lastReason || "No signed Less Like request completed successfully.",
+      reason: lastReason || "No signed negative-rating request completed successfully.",
       characterId: botId,
       httpStatus: lastStatus,
       attempts,
@@ -1447,17 +2781,44 @@
     });
   });
 
+  // Native one-star chat rating emits a second event that Less Like does NOT.
+  // Sending only the recommendation rating and changing its result label is not Dislike.
+  async function postNativeCharacterRatingEvent(botId) {
+    const headers = {
+      Accept: "application/json", "Content-Type": "application/json",
+      "x-app-id": "spicychat", "x-platform": "WEB", "x-platform-os": "DESKTOP"
+    };
+    const appVersion = clean(capturedAppVersion || document.querySelector('meta[name="app-version"]')?.content);
+    if (appVersion) headers["x-app-version"] = appVersion;
+    if (capturedCountry) headers["x-country"] = capturedCountry;
+    if (isGuest(capturedGuest)) headers["x-guest-userid"] = capturedGuest;
+    // The captured native characterRating event uses site/app identity headers;
+    // avoid adding an Authorization header not observed on that request.
+    try {
+      const response = await nativeFetch("https://prod.nd-api.com/event", {
+        method: "POST", credentials: "include", cache: "no-store", headers,
+        // A background rating has no known conversation length. Never invent one.
+        body: JSON.stringify({ event_name: "characterRating", character_id: botId, rating: 1, conversation_length: 0 })
+      });
+      return { ok: response.ok, httpStatus: Number(response.status || 0),
+        status: response.ok ? "disliked" : "dislike-event-failed" };
+    } catch {
+      return { ok: false, httpStatus: 0, status: "dislike-event-unconfirmed" };
+    }
+  }
+
   window.addEventListener(FEEDBACK_REQUEST_EVENT, async event => {
     const detail = event?.detail || {};
     if (!active) return;
     const requestId = clean(detail.requestId);
     const botId = clean(detail.botId).toLowerCase();
     const mode = clean(detail.mode).toLowerCase();
-    if (!requestId || !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(botId) || mode !== "less-like") return;
+    if (!requestId || !/^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(botId) || !["less-like", "dislike", "more-like"].includes(mode)) return;
 
     const started = Date.now();
     let coalesced = false;
-    let work = recombeeFeedbackInFlight.get(botId) || null;
+    const flightKey = `${mode}:${botId}`;
+    let work = recombeeFeedbackInFlight.get(flightKey) || null;
     if (work) {
       coalesced = true;
     } else {
@@ -1480,31 +2841,36 @@
           };
         }
 
+        const eventOnly = mode === "dislike" && detail.eventOnly === true;
         const userLookupStartedAt = Date.now();
-        const userId = currentRecombeeUserId();
+        const userId = eventOnly ? "" : currentRecombeeUserId();
         const userLookupMs = Math.max(0, Date.now() - userLookupStartedAt);
-        if (!userId) {
+        if (!eventOnly && !userId) {
           return {
-            ok: false,
-            status: "recombee-user-not-found",
-            stage: "user-discovery",
+            ok: false, status: "recombee-user-not-found", stage: "user-discovery",
             reason: "No SpicyChat/Recombee user ID was available in this page context.",
-            httpStatus: availability.httpStatus || 0,
-            attempts: 0,
-            networkAttempts: 0,
+            httpStatus: availability.httpStatus || 0, attempts: 0, networkAttempts: 0,
             availabilityNetworkAttempts: Number(availability.availabilityNetworkAttempts || 0),
-            availabilityConfirmed: true,
-            requestSent: false,
-            characterId: botId,
-            availabilityMs,
-            availabilityHttpStatus: Number(availability?.httpStatus || 0),
-            userLookupMs,
-            ratingMs: 0,
-            ratingHttpStatus: 0
+            availabilityConfirmed: true, requestSent: false, characterId: botId,
+            availabilityMs, availabilityHttpStatus: Number(availability?.httpStatus || 0),
+            userLookupMs, ratingMs: 0, ratingHttpStatus: 0
           };
         }
         const ratingStartedAt = Date.now();
-        const result = await postRecombeeLessLike(botId, userId, detail.preferredRecombeeToken);
+        let result = eventOnly ? { ok: true, status: "less-liked", requestSent: false, networkAttempts: 0, httpStatus: 0 }
+          : await postRecombeeFeedback(botId, userId, mode, detail.preferredRecombeeToken);
+        const ratingHttpStatus = Number(result?.httpStatus || 0);
+        if (mode === "dislike" && result?.ok && result?.status === "less-liked") {
+          const eventResult = await postNativeCharacterRatingEvent(botId);
+          result = eventResult.ok
+            ? { ...result, ok: true, status: "disliked", nativeEventConfirmed: true,
+                eventHttpStatus: eventResult.httpStatus, ratingHttpStatus,
+                reason: "Negative rating and native characterRating event both succeeded." }
+            : { ...result, ok: false, status: "dislike-event-pending", nativeEventConfirmed: false,
+                eventHttpStatus: eventResult.httpStatus, ratingHttpStatus,
+                ratingSubmitted: true, stage: "character-rating-event",
+                reason: "Recommendation rating succeeded, but the native Dislike event was not confirmed. Retry will send only the missing event." };
+        }
         const ratingMs = Math.max(0, Date.now() - ratingStartedAt);
         return {
           ...result,
@@ -1514,17 +2880,20 @@
           availabilityHttpStatus: Number(availability?.httpStatus || 0),
           userLookupMs,
           ratingMs,
-          ratingHttpStatus: Number(result?.httpStatus || 0)
+          ratingHttpStatus: Number(result?.ratingHttpStatus ?? result?.httpStatus ?? 0),
+          nativeEventConfirmed: result?.nativeEventConfirmed === true,
+          eventHttpStatus: Number(result?.eventHttpStatus || 0),
+          ratingSubmitted: result?.ratingSubmitted === true
         };
       })();
-      recombeeFeedbackInFlight.set(botId, work);
+      recombeeFeedbackInFlight.set(flightKey, work);
     }
 
     let result;
     try {
       result = await work;
     } finally {
-      if (!coalesced && recombeeFeedbackInFlight.get(botId) === work) recombeeFeedbackInFlight.delete(botId);
+      if (!coalesced && recombeeFeedbackInFlight.get(flightKey) === work) recombeeFeedbackInFlight.delete(flightKey);
     }
 
     feedbackSend({
@@ -1549,6 +2918,9 @@
       userLookupMs: Number(result?.userLookupMs || 0),
       ratingMs: Number(result?.ratingMs || 0),
       ratingHttpStatus: Number(result?.ratingHttpStatus || 0),
+      nativeEventConfirmed: result?.nativeEventConfirmed === true,
+      eventHttpStatus: Number(result?.eventHttpStatus || 0),
+      ratingSubmitted: result?.ratingSubmitted === true,
       retryable: !!result?.retryable,
       retryAfterMs: Math.max(0, Number(result?.retryAfterMs || 0) || 0),
       throttleSignal: clean(result?.throttleSignal || ""),
@@ -1569,9 +2941,13 @@
     setRootAttribute("data-ds-chat-history-main-response-ms", "0");
     setRootAttribute("data-ds-chat-history-main-successes", String(nativeHistorySuccesses));
     setRootAttribute("data-ds-chat-history-main-auth-401s", String(nativeHistoryAuth401s));
+    setRootAttribute("data-ds-card-token-json-reads", "1");
+    setRootAttribute("data-ds-chat-history-ack", "1");
     setRootAttribute("data-ds-card-token-main-bridge", "2");
     window.dispatchEvent(new CustomEvent("ds-qol-card-token-bridge-ready-v2", {
       detail: { capturedAuth: !!capturedToken, capturedAt }
     }));
   } catch {}
 })();
+
+}

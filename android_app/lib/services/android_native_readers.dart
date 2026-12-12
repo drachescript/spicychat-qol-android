@@ -158,16 +158,16 @@ class AndroidNativeReaders {
         final result=<String,dynamic>{'ok':true,'status':'complete','count':items.length,'observedCount':items.length,
           'paginationComplete':true,'savedTokenEstimate':estimateTokens(items),'baseline':true,
           'changed':false,'added':0,'removed':0,'updated':0,'quality':null};
-        if(compare==null) return result;
+        if(compare==null) return {...result,'schemaVersion':1,'comparisonAvailable':false,'comparisonStatus':'count-only'};
         if(!current()) return fail('document-changed',observed:items.length);
         final comparison=await compare(items);
         if(!current()) return fail('document-changed',observed:items.length);
         if(comparison['ok']!=true) {
           // Verified count is still useful when text shape or private baseline
           // storage cannot support a comparison. Never invent a comparison.
-          return {...result,'baseline':true,'comparisonAvailable':false};
+          return {...result,'schemaVersion':1,'baseline':true,'comparisonAvailable':false,'comparisonStatus':'comparison-storage-unavailable'};
         }
-        return {...result,'comparisonAvailable':true,...comparison};
+        return {...result,'schemaVersion':1,'comparisonAvailable':true,'comparisonStatus':'complete',...comparison};
       }
       cursor=pageIds.last;
       if(page+1<maxPages) await (pause?.call()??Future<void>.delayed(const Duration(milliseconds:350)));
@@ -249,7 +249,8 @@ class AndroidNativeReaders {
     }
     _cooldowns[key]=DateTime.now().millisecondsSinceEpoch+delay;
     while(_cooldowns.length>200){final first=_cooldowns.keys.first;_cooldowns.remove(first);_failures.remove(first);}
-    return {...result,'retryAfterMs':result['ok']==true?0:delay};
+    final compared = quality && result['comparisonAvailable']==true && result['baseline']!=true;
+    return {...result,'schemaVersion':1,'comparisonAvailable':compared,'comparisonStatus':!quality?'count-only':compared?'complete':result['baseline']==true?'initial-or-unavailable':'comparison-storage-unavailable',if(!compared)...{'changed':null,'added':null,'removed':null,'updated':null},'retryAfterMs':result['ok']==true?0:delay};
   }
 
   // Reuse the exact public avatar URL policy from the reviewed QoL reader.

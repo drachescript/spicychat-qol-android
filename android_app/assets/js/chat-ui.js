@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -11,44 +12,7 @@
 
   const OOC_SHORTCUT_CLASS = "ds-chat-ooc-shortcut";
   const OOC_WRAPPER_CLASS = "ds-chat-ooc-shortcut-wrapper";
-  const ASTERISK_SHORTCUT_CLASS = "ds-chat-asterisk-shortcut";
-  const ASTERISK_WRAPPER_CLASS = "ds-chat-asterisk-shortcut-wrapper";
-  let asteriskRepairRaf = 0;
-  let asteriskRepairListenersInstalled = false;
-  let asteriskRepairObserver = null;
-  let asteriskRepairSafetyTimer = 0;
   let asteriskAutoPairInstalled = false;
-  const asteriskRepairTimeouts = new Set();
-
-  function restoreOocShortcuts() {
-    DS.qsa(`.${OOC_WRAPPER_CLASS}`).forEach(wrapper => wrapper.remove());
-    DS.qsa(`.${OOC_SHORTCUT_CLASS}`).forEach(button => button.remove());
-
-    DS.qsa("[data-ds-ooc-image-wrapper='1']").forEach(wrapper => {
-      const original = wrapper.querySelector(
-        'button[data-ds-ooc-original-image="1"], button[aria-label="generate-image"], button[data-testid="ImageGenerationButton"]'
-      );
-
-      if (original) {
-        original.style.removeProperty("display");
-        original.removeAttribute("data-ds-ooc-original-image");
-      }
-
-      const originalTooltip = wrapper.dataset.dsOocOriginalTooltip;
-      if (originalTooltip !== undefined) {
-        if (originalTooltip) wrapper.setAttribute("data-tooltip-content", originalTooltip);
-        else wrapper.removeAttribute("data-tooltip-content");
-      }
-
-      delete wrapper.dataset.dsOocOriginalTooltip;
-      delete wrapper.dataset.dsOocImageWrapper;
-    });
-  }
-
-  function restoreAsteriskShortcuts() {
-    DS.qsa(`.${ASTERISK_WRAPPER_CLASS}`).forEach(wrapper => wrapper.remove());
-    DS.qsa(`.${ASTERISK_SHORTCUT_CLASS}`).forEach(button => button.remove());
-  }
 
   function isVisibleElement(element) {
     if (!element || !document.contains(element)) return false;
@@ -109,232 +73,6 @@
       field.focus({ preventScroll: true });
       field.setSelectionRange(selectionStart, selectionEnd);
     } catch {}
-  }
-
-  function wrapTextControlInAsterisks(field, savedSelection = null) {
-    const value = String(field.value || "");
-    let start = Number.isFinite(field.selectionStart) ? field.selectionStart : value.length;
-    let end = Number.isFinite(field.selectionEnd) ? field.selectionEnd : start;
-
-    if (
-      savedSelection &&
-      savedSelection.field === field &&
-      savedSelection.value === value
-    ) {
-      start = savedSelection.start;
-      end = savedSelection.end;
-    }
-
-    start = Math.max(0, Math.min(value.length, start));
-    end = Math.max(start, Math.min(value.length, end));
-
-    const selected = value.slice(start, end);
-    const replacement = selected ? `*${selected}*` : "**";
-    const nextValue = `${value.slice(0, start)}${replacement}${value.slice(end)}`;
-
-    if (selected) {
-      // Keep the original words selected inside the new asterisks so another
-      // formatting action can still operate on the same text if desired.
-      setNativeTextValue(field, nextValue, replacement, start + 1, end + 1);
-    } else {
-      // No selection: insert a pair and leave the cursor between them.
-      setNativeTextValue(field, nextValue, replacement, start + 1, start + 1);
-    }
-  }
-
-  function wrapContentEditableInAsterisks(field) {
-    field.focus({ preventScroll: true });
-    const selection = window.getSelection?.();
-    let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-
-    if (!range || !field.contains(range.commonAncestorContainer)) {
-      range = document.createRange();
-      range.selectNodeContents(field);
-      range.collapse(false);
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-    }
-
-    const selected = range.collapsed ? "" : range.toString();
-    range.deleteContents();
-    const textNode = document.createTextNode(selected ? `*${selected}*` : "**");
-    range.insertNode(textNode);
-
-    const nextRange = document.createRange();
-    if (selected) {
-      nextRange.setStart(textNode, 1);
-      nextRange.setEnd(textNode, textNode.data.length - 1);
-    } else {
-      nextRange.setStart(textNode, 1);
-      nextRange.collapse(true);
-    }
-    selection?.removeAllRanges();
-    selection?.addRange(nextRange);
-
-    try {
-      field.dispatchEvent(new InputEvent("input", {
-        bubbles: true,
-        inputType: "insertReplacementText",
-        data: textNode.data
-      }));
-    } catch {
-      field.dispatchEvent(new Event("input", { bubbles: true }));
-    }
-  }
-
-  function createAsteriskShortcut(original) {
-    const button = original.cloneNode(false);
-
-    button.removeAttribute("data-testid");
-    button.removeAttribute("id");
-    button.removeAttribute("data-ds-hidden");
-    button.removeAttribute("data-ds-reason");
-    button.classList.remove("ds-hidden");
-    button.classList.add(ASTERISK_SHORTCUT_CLASS);
-    button.style.removeProperty("display");
-    button.type = "button";
-    button.setAttribute("aria-label", "Wrap selected text in asterisks");
-    button.title = "Wrap selected text in *asterisks*";
-    button.textContent = "*";
-
-    let savedSelection = null;
-
-    button.addEventListener("pointerdown", event => {
-      const field = composerFieldNear(button);
-      if (field && (field.tagName === "TEXTAREA" || field.tagName === "INPUT")) {
-        savedSelection = {
-          field,
-          value: String(field.value || ""),
-          start: Number.isFinite(field.selectionStart) ? field.selectionStart : 0,
-          end: Number.isFinite(field.selectionEnd) ? field.selectionEnd : 0
-        };
-      } else {
-        savedSelection = null;
-      }
-
-      // Keep the chat text selection from collapsing when the toolbar button
-      // itself is pressed, which is especially important on touch devices.
-      event.preventDefault();
-    });
-
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const field = savedSelection?.field && document.contains(savedSelection.field)
-        ? savedSelection.field
-        : composerFieldNear(button);
-
-      if (!field) {
-        DS.setQuickStatus?.("Could not find the chat message box.");
-        return;
-      }
-
-      if (field.tagName === "TEXTAREA" || field.tagName === "INPUT") {
-        wrapTextControlInAsterisks(field, savedSelection);
-      } else if (field.isContentEditable) {
-        wrapContentEditableInAsterisks(field);
-      }
-
-      savedSelection = null;
-    });
-
-    return button;
-  }
-
-  function wantsDedicatedAsteriskButton(settings = DS.state?.settings || {}) {
-    if (!settings.enabled || !settings.showAsteriskButton || !DS.isSingleChatPage?.()) return false;
-    // Do not show two identical * controls when the compact formatting toolbar
-    // already provides the action wrapper. The dedicated button automatically
-    // returns if the toolbar or its * wrapper is disabled.
-    return !(settings.showFormattingToolbar && settings.formatToolbarAsterisk !== false);
-  }
-
-  function asteriskShortcutHealthy() {
-    const shortcut = DS.qs?.(`.${ASTERISK_SHORTCUT_CLASS}`);
-    if (!shortcut || !shortcut.isConnected || !isVisibleElement(shortcut)) return false;
-
-    const wrapper = shortcut.closest?.(`.${ASTERISK_WRAPPER_CLASS}`);
-    if (!wrapper || !wrapper.isConnected) return false;
-
-    const field = composerFieldNear(shortcut);
-    if (!field) return false;
-
-    const controlRow = findComposerControlsRow(field);
-    return !!controlRow && wrapper.parentElement === controlRow;
-  }
-
-  function runAsteriskRepair() {
-    const settings = DS.state?.settings || {};
-    if (!wantsDedicatedAsteriskButton(settings)) {
-      restoreAsteriskShortcuts();
-      return;
-    }
-    ensureAsteriskShortcut();
-  }
-
-  function scheduleAsteriskShortcutRepair() {
-    cancelAnimationFrame(asteriskRepairRaf);
-    for (const timer of asteriskRepairTimeouts) clearTimeout(timer);
-    asteriskRepairTimeouts.clear();
-
-    asteriskRepairRaf = requestAnimationFrame(() => {
-      asteriskRepairRaf = 0;
-      runAsteriskRepair();
-    });
-
-    // React can replace the composer one or two frames AFTER the input event.
-    // Retry a few times instead of assuming the first animation frame won.
-    for (const delay of [40, 140, 420]) {
-      const timer = setTimeout(() => {
-        asteriskRepairTimeouts.delete(timer);
-        if (!asteriskShortcutHealthy()) runAsteriskRepair();
-      }, delay);
-      asteriskRepairTimeouts.add(timer);
-    }
-  }
-
-  function installAsteriskRepairListeners() {
-    if (!asteriskRepairListenersInstalled) {
-      asteriskRepairListenersInstalled = true;
-
-      document.addEventListener("input", event => {
-        if (!wantsDedicatedAsteriskButton()) return;
-
-        const field = composerFieldNear(document.body);
-        if (field && event.target === field) scheduleAsteriskShortcutRepair();
-      }, true);
-
-      document.addEventListener("click", event => {
-        if (!event.target?.closest?.(`.${ASTERISK_SHORTCUT_CLASS}`)) return;
-        scheduleAsteriskShortcutRepair();
-      }, true);
-    }
-
-    if (!asteriskRepairObserver) {
-      asteriskRepairObserver = new MutationObserver(() => {
-        const settings = DS.state?.settings || {};
-        if (!wantsDedicatedAsteriskButton(settings)) return;
-
-        // This observer intentionally DOES react when React removes only a QoL
-        // node. The main page observer ignores many extension-only mutations,
-        // which was why the shortcut could still vanish in 0.1.8.65/66.
-        if (!asteriskShortcutHealthy()) scheduleAsteriskShortcutRepair();
-      });
-
-      asteriskRepairObserver.observe(document.documentElement, {
-        childList: true,
-        subtree: true
-      });
-    }
-
-    if (!asteriskRepairSafetyTimer) {
-      asteriskRepairSafetyTimer = window.setInterval(() => {
-        const settings = DS.state?.settings || {};
-        if (!wantsDedicatedAsteriskButton(settings)) return;
-        if (!asteriskShortcutHealthy()) runAsteriskRepair();
-      }, 1200);
-    }
   }
 
   function isComposerTypingField(field) {
@@ -425,7 +163,7 @@
       event.preventDefault();
 
       if (field.isContentEditable) {
-        if (autoPairContentEditable(field)) scheduleAsteriskShortcutRepair();
+        autoPairContentEditable(field);
         return;
       }
 
@@ -438,7 +176,7 @@
         const replacement = `*${selected}*`;
         const nextValue = `${value.slice(0, start)}${replacement}${value.slice(end)}`;
         setNativeTextValue(field, nextValue, replacement, start + 1, end + 1);
-        scheduleAsteriskShortcutRepair();
+
         return;
       }
 
@@ -449,14 +187,14 @@
         try {
           field.setSelectionRange(start + 1, start + 1);
         } catch {}
-        scheduleAsteriskShortcutRepair();
+
         return;
       }
 
       const replacement = "**";
       const nextValue = `${value.slice(0, start)}${replacement}${value.slice(end)}`;
       setNativeTextValue(field, nextValue, replacement, start + 1, start + 1);
-      scheduleAsteriskShortcutRepair();
+
     }, true);
   }
 
@@ -476,206 +214,165 @@
     return DS.setAutoPairAsterisks?.(!DS.state?.settings?.autoPairAsterisks);
   };
 
-  function findComposerControlsRow(field) {
-    if (!field) return null;
+  let chatEnterBehaviorInstalled = false;
+  let lastHandledEnterAt = 0;
+  let lastHandledEnterField = null;
+  let allowNativeLineBreakUntil = 0;
+  let allowNativeLineBreakField = null;
 
-    // The current SpicyChat composer has three direct branches: left-side
-    // controls, the message field, and Send. Find that shared shell from the
-    // textbox instead of deriving placement from Plus/Image, because those
-    // native controls can themselves be hidden by QoL.
-    for (let shell = field.parentElement; shell && shell !== document.body; shell = shell.parentElement) {
-      const directChildren = Array.from(shell.children || []);
-      if (directChildren.length < 2) continue;
+  function composerEnterBehavior() {
+    const raw = String(DS.state?.settings?.chatEnterKeyBehavior || "site-default");
+    return ["site-default", "send", "newline"].includes(raw) ? raw : "site-default";
+  }
 
-      const fieldBranch = directChildren.find(child => child === field || child.contains(field));
-      if (!fieldBranch) continue;
-
-      const controlsBranch = directChildren.find(child => {
-        if (child === fieldBranch) return false;
-        return !!child.querySelector?.(
-          'button[aria-label="Plus-button"], button[aria-label="generate-image"], button[data-testid="ImageGenerationButton"], .ds-chat-ooc-shortcut, .ds-chat-asterisk-shortcut'
-        );
-      });
-
-      if (controlsBranch) return controlsBranch;
+  function insertComposerNewline(field) {
+    if (!field) return false;
+    if (field.isContentEditable) {
+      field.focus?.({ preventScroll: true });
+      const selection = window.getSelection?.();
+      let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+      if (!range || !field.contains(range.commonAncestorContainer)) {
+        range = document.createRange();
+        range.selectNodeContents(field);
+        range.collapse(false);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+      range.deleteContents();
+      const node = document.createTextNode("\n");
+      range.insertNode(node);
+      const next = document.createRange();
+      next.setStartAfter(node);
+      next.collapse(true);
+      selection?.removeAllRanges();
+      selection?.addRange(next);
+      try {
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertLineBreak", data: null }));
+      } catch {
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+      return true;
     }
 
+    if (!(field instanceof HTMLTextAreaElement) && !(field instanceof HTMLInputElement)) return false;
+    const value = String(field.value || "");
+    const start = Number.isFinite(field.selectionStart) ? field.selectionStart : value.length;
+    const end = Number.isFinite(field.selectionEnd) ? field.selectionEnd : start;
+    const nextValue = `${value.slice(0, start)}\n${value.slice(end)}`;
+    setNativeTextValue(field, nextValue, "\n", start + 1, start + 1);
+    return true;
+  }
+
+  function visibleSendButton(field = null) {
+    const isVisibleEnabledButton = button => {
+      if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
+      const style = getComputedStyle(button);
+      return style.display !== "none" && style.visibility !== "hidden" && button.getClientRects().length > 0;
+    };
+
+    const explicit = DS.qsa(
+      'button[aria-label="send-message"], button[aria-label*="send" i], button[data-testid*="send" i], button[title*="send" i]'
+    ).find(isVisibleEnabledButton);
+    if (explicit) return explicit;
+
+    // SpicyChat currently swaps the right-side voice button for Send when the
+    // composer has text. Keep a narrow structural fallback for markup variants
+    // where that Send button has no stable aria-label/test id. Never use it for
+    // an empty composer and never mistake voice/image/OOC controls for Send.
+    const text = field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement
+      ? String(field.value || "")
+      : String(field?.textContent || "");
+    if (!field || !text.trim()) return null;
+
+    let shell = field.parentElement;
+    for (let depth = 0; shell && depth < 6; depth += 1, shell = shell.parentElement) {
+      const buttons = DS.qsa("button", shell).filter(isVisibleEnabledButton);
+      if (!buttons.length) continue;
+      const fallback = [...buttons].reverse().find(button => {
+        const descriptor = [
+          button.getAttribute("aria-label"),
+          button.getAttribute("data-testid"),
+          button.getAttribute("title"),
+          button.textContent
+        ].filter(Boolean).join(" ").toLowerCase();
+        return !/(voice|record|microphone|image|ooc|suggest|auto.?generate|plus|attach|upload)/i.test(descriptor);
+      });
+      if (fallback && fallback !== field) return fallback;
+    }
     return null;
   }
 
-  function ensureAsteriskShortcut() {
-    const field = composerFieldNear(document.body);
-    if (!field) return;
-
-    const controlRow = findComposerControlsRow(field);
-    if (!controlRow) return;
-
-    const anchorSelectors = [
-      'button[aria-label="generate-image"]',
-      'button[data-testid="ImageGenerationButton"]',
-      'button[aria-label="Plus-button"]',
-      'button[aria-label*="voice" i]'
-    ];
-
-    let original = null;
-    for (const selector of anchorSelectors) {
-      original = DS.qsa(selector, controlRow).find(button =>
-        !button.classList.contains(OOC_SHORTCUT_CLASS) &&
-        !button.classList.contains(ASTERISK_SHORTCUT_CLASS) &&
-        !button.closest("#ds-qol-panel")
-      ) || null;
-      if (original) break;
+  function sendComposerMessage(field) {
+    const button = visibleSendButton(field);
+    if (!button) {
+      DS.setQuickStatus?.("SpicyChat's Send button is not ready yet.");
+      return false;
     }
-
-    // If all native left-side controls disappeared during a React rerender,
-    // use an existing shortcut as the visual template until they return.
-    original ||= DS.qs(`.${OOC_SHORTCUT_CLASS}`, controlRow);
-    original ||= DS.qs(`.${ASTERISK_SHORTCUT_CLASS}`);
-    if (!original) return;
-
-    const existingWrappers = DS.qsa(`.${ASTERISK_WRAPPER_CLASS}`);
-    let shortcutWrapper = existingWrappers.find(
-      candidate => candidate.parentElement === controlRow
-    ) || null;
-
-    existingWrappers.forEach(candidate => {
-      if (candidate !== shortcutWrapper) candidate.remove();
-    });
-
-    if (!shortcutWrapper) {
-      shortcutWrapper = document.createElement("div");
-      shortcutWrapper.className = `inline-flex max-w-full ${ASTERISK_WRAPPER_CLASS}`;
-      shortcutWrapper.setAttribute("data-tooltip-content", "Asterisks");
-      shortcutWrapper.appendChild(createAsteriskShortcut(original));
-    }
-
-    // Keep the shortcut as a DIRECT child of the composer control row. In
-    // 0.1.8.65 it could be inserted inside the Plus wrapper; hiding Plus then
-    // hid the asterisk button with it after the next composer refresh.
-    const oocWrapper = Array.from(controlRow.children).find(
-      child => child.classList?.contains(OOC_WRAPPER_CLASS)
-    );
-
-    if (oocWrapper) {
-      if (oocWrapper.nextElementSibling !== shortcutWrapper) {
-        oocWrapper.insertAdjacentElement("afterend", shortcutWrapper);
-      }
-      return;
-    }
-
-    const nativeControlBranch = Array.from(controlRow.children).find(child =>
-      child !== shortcutWrapper &&
-      !!child.querySelector?.(
-        'button[aria-label="Plus-button"], button[aria-label="generate-image"], button[data-testid="ImageGenerationButton"]'
-      )
-    );
-
-    if (nativeControlBranch) {
-      if (nativeControlBranch.nextElementSibling !== shortcutWrapper) {
-        nativeControlBranch.insertAdjacentElement("afterend", shortcutWrapper);
-      }
-    } else if (shortcutWrapper.parentElement !== controlRow) {
-      controlRow.appendChild(shortcutWrapper);
-    }
+    try { field?.focus?.({ preventScroll: true }); } catch {}
+    button.click();
+    return true;
   }
 
-  function preferredOocTemplateIndex() {
-    return Number(DS.getPreferredOocTemplateIndex?.() || 0);
+  function handleConfiguredEnter(event, source) {
+    const settings = DS.state?.settings || {};
+    if (!settings.enabled || !DS.isSingleChatPage?.()) return false;
+    const mode = composerEnterBehavior();
+    if (mode === "site-default") return false;
+
+    const inputType = String(event.inputType || "");
+    const isBeforeInput = source === "beforeinput";
+    const isLineBreak = isBeforeInput
+      ? (inputType === "insertLineBreak" || inputType === "insertParagraph")
+      : event.key === "Enter";
+    if (!isLineBreak || event.isComposing) return false;
+
+    const field = event.target?.closest?.("textarea, input, [contenteditable='true']") || event.target;
+    if (!isComposerTypingField(field)) return false;
+
+    const now = Date.now();
+    if (isBeforeInput && allowNativeLineBreakField === field && now < allowNativeLineBreakUntil) {
+      allowNativeLineBreakField = null;
+      allowNativeLineBreakUntil = 0;
+      return false;
+    }
+
+    if (!isBeforeInput && (event.ctrlKey || event.metaKey || event.altKey)) return false;
+
+    if (mode === "send") {
+      // Hardware Shift+Enter keeps SpicyChat's native line-break behavior. Mark
+      // the following beforeinput so the mobile/IME listener does not turn that
+      // same physical keypress into a send.
+      if (!isBeforeInput && event.shiftKey) {
+        allowNativeLineBreakField = field;
+        allowNativeLineBreakUntil = now + 350;
+        return false;
+      }
+      event.preventDefault?.();
+      event.stopImmediatePropagation?.();
+      if (isBeforeInput && lastHandledEnterField === field && now - lastHandledEnterAt < 180) return true;
+      lastHandledEnterField = field;
+      lastHandledEnterAt = now;
+      sendComposerMessage(field);
+      return true;
+    }
+
+    // newline mode: Return/Enter always edits the existing composer and the
+    // visible Send button remains the explicit submit action. This catches both
+    // desktop keydown and Android/iOS beforeinput/IME line-break events.
+    event.preventDefault?.();
+    event.stopImmediatePropagation?.();
+    if (isBeforeInput && lastHandledEnterField === field && now - lastHandledEnterAt < 180) return true;
+    lastHandledEnterField = field;
+    lastHandledEnterAt = now;
+    insertComposerNewline(field);
+    return true;
   }
 
-  function createOocShortcut(original) {
-    const button = original.cloneNode(false);
-
-    button.removeAttribute("data-testid");
-    button.removeAttribute("id");
-    button.classList.add(OOC_SHORTCUT_CLASS);
-    button.type = "button";
-    button.setAttribute("aria-label", "Insert OOC message");
-    button.title = "Insert selected OOC message";
-    button.textContent = "OOC";
-
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      if (typeof DS.insertOocTemplate !== "function") {
-        DS.setQuickStatus?.("OOC tools are still loading.");
-        return;
-      }
-
-      DS.insertOocTemplate(preferredOocTemplateIndex());
-    });
-
-    return button;
-  }
-
-  function imageWrapperFor(original) {
-    return (
-      original?.closest('[data-tooltip-content="Image"]') ||
-      original?.parentElement?.closest(".inline-flex") ||
-      original?.parentElement ||
-      null
-    );
-  }
-
-  function ensureOocShortcut(replaceImage) {
-    const imageButtons = DS.qsa(
-      'button[aria-label="generate-image"], button[data-testid="ImageGenerationButton"]'
-    ).filter(button => !button.classList.contains(OOC_SHORTCUT_CLASS));
-
-    imageButtons.forEach(original => {
-      const wrapper = imageWrapperFor(original);
-      if (!wrapper || wrapper.closest("#ds-qol-panel")) return;
-
-      if (replaceImage) {
-        wrapper.dataset.dsOocImageWrapper = "1";
-
-        if (wrapper.dataset.dsOocOriginalTooltip === undefined) {
-          wrapper.dataset.dsOocOriginalTooltip = wrapper.getAttribute("data-tooltip-content") || "";
-        }
-
-        wrapper.setAttribute("data-tooltip-content", "OOC");
-        original.dataset.dsOocOriginalImage = "1";
-        original.style.setProperty("display", "none", "important");
-
-        if (!wrapper.querySelector(`.${OOC_SHORTCUT_CLASS}`)) {
-          wrapper.appendChild(createOocShortcut(original));
-        }
-        return;
-      }
-
-      original.style.removeProperty("display");
-      original.removeAttribute("data-ds-ooc-original-image");
-
-      const controlRow = wrapper.parentElement;
-      if (!controlRow) return;
-
-      // SpicyChat rerenders/repositions the Image control whenever the composer
-      // changes. An injected sibling is not part of React's tree, so it can be
-      // left behind while a new Image wrapper is inserted beside it. Reuse one
-      // shortcut and remove every stale copy before placing it back after Image.
-      const existingWrappers = DS.qsa(`.${OOC_WRAPPER_CLASS}`);
-      let shortcutWrapper = existingWrappers.find(
-        candidate => candidate.parentElement === controlRow
-      ) || null;
-
-      existingWrappers.forEach(candidate => {
-        if (candidate !== shortcutWrapper) candidate.remove();
-      });
-
-      if (!shortcutWrapper) {
-        shortcutWrapper = document.createElement("div");
-        shortcutWrapper.className = `inline-flex max-w-full ${OOC_WRAPPER_CLASS}`;
-        shortcutWrapper.setAttribute("data-tooltip-content", "OOC");
-        shortcutWrapper.appendChild(createOocShortcut(original));
-      }
-
-      // Moving the existing node is intentional and keeps the button strictly
-      // single-instance even when SpicyChat inserts a fresh Image wrapper.
-      if (wrapper.nextElementSibling !== shortcutWrapper) {
-        wrapper.insertAdjacentElement("afterend", shortcutWrapper);
-      }
-    });
+  function installChatEnterBehavior() {
+    if (chatEnterBehaviorInstalled) return;
+    chatEnterBehaviorInstalled = true;
+    document.addEventListener("keydown", event => handleConfiguredEnter(event, "keydown"), true);
+    document.addEventListener("beforeinput", event => handleConfiguredEnter(event, "beforeinput"), true);
   }
 
   DS.restoreSendMessageControl = function restoreSendMessageControl() {
@@ -800,7 +497,11 @@
   }
 
   function scheduleStackedComposerAlignment(active = true) {
-    if (!active) {
+    // Keep stacked *messages*, but do not resize or translate the native
+    // composer on Firefox Android: that can desynchronize its caret handle.
+    const ua = String(navigator.userAgent || "");
+    const firefoxAndroid = /Android/i.test(ua) && /(?:Firefox|Fennec|Focus)\//i.test(ua);
+    if (!active || firefoxAndroid) {
       clearStackedComposerAlignment();
       return;
     }
@@ -833,9 +534,11 @@
       }, { passive: true });
     }
 
+    const alignmentRoute = location.href;
     cancelAnimationFrame(stackedComposerAlignmentRaf);
     stackedComposerAlignmentRaf = requestAnimationFrame(() => {
       stackedComposerAlignmentRaf = 0;
+      if (location.href !== alignmentRoute || !DS.isSingleChatPage?.()) return;
       const current = findStackedComposerLayout();
       if (!current || document.documentElement.getAttribute("data-ds-chat-message-layout") !== "stacked") return;
 
@@ -849,6 +552,7 @@
 
       // Let the max-width rule settle before measuring the final bubble center.
       requestAnimationFrame(() => {
+        if (location.href !== alignmentRoute || !DS.isSingleChatPage?.()) return;
         const latest = findStackedComposerLayout();
         if (!latest || document.documentElement.getAttribute("data-ds-chat-message-layout") !== "stacked") return;
         if (viewportWidth <= 760) {
@@ -869,10 +573,37 @@
     });
   }
 
+  function applyNativeQuickFormattingVisibility(onChat, settings) {
+    const root = document.documentElement;
+    const hide = !!onChat && settings.hideNativeChatQuickFormatting === true;
+    if (hide) {
+      if (!document.getElementById("ds-native-chat-quick-format-style")) {
+        const style = document.createElement("style");
+        style.id = "ds-native-chat-quick-format-style";
+        style.textContent = `
+          html[data-ds-hide-native-chat-quick-format="1"]
+            [data-testid="ChatV2MessageBox-Controls"]
+            :is(button[data-testid="chat-quick-bar-folded-button"],
+                .chatV2QuickBar-folded, .chatV2QuickBar-expanded) {
+            display: none !important;
+          }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      if (root.getAttribute("data-ds-hide-native-chat-quick-format") !== "1") {
+        root.setAttribute("data-ds-hide-native-chat-quick-format", "1");
+      }
+    } else if (root.hasAttribute("data-ds-hide-native-chat-quick-format")) {
+      root.removeAttribute("data-ds-hide-native-chat-quick-format");
+    }
+  }
+
   DS.applyChatUiCleanup =
     function applyChatUiCleanup() {
       const { settings } = DS.state;
       const onChat = !!settings.enabled && DS.isSingleChatPage();
+      applyNativeQuickFormattingVisibility(onChat, settings);
+      installChatEnterBehavior();
       const stackedLayout = !!onChat && !!settings.stackChatMessages;
       if (stackedLayout) DS.setAttributeIfChanged?.(document.documentElement, "data-ds-chat-message-layout", "stacked");
       else if (document.documentElement.hasAttribute("data-ds-chat-message-layout")) document.documentElement.removeAttribute("data-ds-chat-message-layout");
@@ -881,10 +612,11 @@
       const hasActiveCleanup = !!(
         settings.stackChatMessages ||
         settings.hideChatPlusButton ||
+        settings.hideNativeChatQuickFormatting ||
         settings.hideChatImageButton ||
         settings.replaceChatImageWithOocButton ||
-        settings.showAsteriskButton ||
         settings.autoPairAsterisks ||
+        settings.chatEnterKeyBehavior !== "site-default" ||
         settings.hideChatVoiceButton ||
         settings.hideUnlockCustomVoices
       );
@@ -905,8 +637,7 @@
             "chat-ui:unlock-custom-voices-text",
             "chat-ui:voice"
           ].forEach(reason => DS.restoreChatUiReason(reason));
-          restoreOocShortcuts();
-          restoreAsteriskShortcuts();
+          DS.removeEssentialOocShortcut?.();
           DS.state.oocShortcutMode = "off";
           DS.restoreSendMessageControl();
         }
@@ -934,61 +665,32 @@
         );
       }
 
-      const oocShortcutMode = settings.replaceChatImageWithOocButton
-        ? (settings.hideChatImageButton ? "replace" : "alongside")
-        : "off";
-
+      const oocShortcutMode = settings.replaceChatImageWithOocButton ? "alongside" : "off";
       if (DS.state.oocShortcutMode !== oocShortcutMode) {
-        restoreOocShortcuts();
+        DS.removeEssentialOocShortcut?.();
         DS.state.oocShortcutMode = oocShortcutMode;
       }
 
-      if (settings.replaceChatImageWithOocButton) {
-        // "Show OOC button" no longer forces Image off. It only occupies the
-        // Image slot when the separate Hide image generation option is enabled.
+      // Image visibility is independent of OOC. An enabled OOC button has
+      // its own composer slot to the left of Suggest, including while typing.
+      if (settings.hideChatImageButton) {
+        DS.qsa('button[aria-label="generate-image"], button[data-testid="ImageGenerationButton"]').forEach(button => {
+          DS.hideSmallControlWrapper(button, "chat-ui:image", ['[data-tooltip-content="Image"]', ".inline-flex"]);
+        });
+        DS.qsa('[data-tooltip-content="Image"]').forEach(el => {
+          const buttons = DS.qsa("button", el);
+          const textboxes = DS.qsa("textarea, input[type='text'], [contenteditable='true'], [role='textbox']", el);
+          if (buttons.length <= 1 && textboxes.length === 0) DS.hideElement(el, "chat-ui:image-tooltip");
+        });
+      } else {
         DS.restoreChatUiReason("chat-ui:image");
         DS.restoreChatUiReason("chat-ui:image-tooltip");
-        ensureOocShortcut(settings.hideChatImageButton);
-      } else {
-        restoreOocShortcuts();
-        DS.state.oocShortcutMode = "off";
-
-        if (settings.hideChatImageButton) {
-          DS.qsa(
-            'button[aria-label="generate-image"], button[data-testid="ImageGenerationButton"]'
-          ).forEach(button => {
-            DS.hideSmallControlWrapper(
-              button,
-              "chat-ui:image",
-              [
-                '[data-tooltip-content="Image"]',
-                ".inline-flex"
-              ]
-            );
-          });
-
-          DS.qsa('[data-tooltip-content="Image"]').forEach(el => {
-            const buttons = DS.qsa("button", el);
-            const textboxes = DS.qsa(
-              "textarea, input[type='text'], [contenteditable='true'], [role='textbox']",
-              el
-            );
-
-            if (buttons.length <= 1 && textboxes.length === 0) {
-              DS.hideElement(el, "chat-ui:image-tooltip");
-            }
-          });
-        } else {
-          DS.restoreChatUiReason("chat-ui:image");
-          DS.restoreChatUiReason("chat-ui:image-tooltip");
-        }
       }
 
-      if (wantsDedicatedAsteriskButton(settings)) {
-        installAsteriskRepairListeners();
-        ensureAsteriskShortcut();
-      } else {
-        restoreAsteriskShortcuts();
+      if (settings.replaceChatImageWithOocButton) {
+        DS.applyEssentialOocShortcut?.();
+      } else if (DS.qs(`.${OOC_SHORTCUT_CLASS}, .${OOC_WRAPPER_CLASS}, [data-ds-ooc-image-wrapper='1']`)) {
+        DS.removeEssentialOocShortcut?.();
       }
 
       if (settings.autoPairAsterisks) {
@@ -1030,4 +732,53 @@
 
       DS.restoreSendMessageControl();
     };
+})();
+}
+
+if (!window.__DSQ_TAB_GATE__?.paused) (()=>{
+  'use strict';
+  const DS=window.DragonScriptQoL;if(!DS||DS.state?.chatKeyboardListenerInstalled)return;
+  DS.state.chatKeyboardListenerInstalled=true;
+  const listSelector='[data-testid="ChatMessageList"]';
+  const stopSelector='button[aria-label*="stop generating" i],button[aria-label*="cancel generation" i],button[aria-label="Stop generation"]';
+  const selectors={previous:'button[data-testid="VersionSwitch-PreviousVersionButton"]',next:'button[data-testid="VersionSwitch-NextVersionButton"]',regenerate:'button[data-testid="ReplyActionRow-RegenerateButton"]',continue:'button[data-testid="ReplyActionRow-ContinueButton"]',image:'button[data-testid="ChatV2MessageBox-ImageGenerationButton"]',edit:'button[aria-label="Edit message"],button[data-testid="ChatMessageItem-EditButton"]',copy:'button[aria-label="Copy message"],button[data-testid="ChatMessageItem-CopyButton"]',top:'#ds-scroll-to-top',bottom:'#ds-scroll-to-bottom',ooc:'#ds-qol-insert-ooc'};
+  const visible=b=>!!(b?.isConnected&&b.getClientRects().length&&!b.closest('[hidden],[inert],[aria-hidden="true"]')&&getComputedStyle(b).visibility!=='hidden'&&getComputedStyle(b).display!=='none'&&getComputedStyle(b).pointerEvents!=='none');
+  const usable=b=>visible(b)&&!b.disabled&&!b.matches(':disabled,[aria-disabled="true"]')&&!b.closest('[aria-busy="true"]');
+  const one=(scope,selector,check=usable)=>{const found=[...scope.querySelectorAll(selector)].filter(check);return found.length===1?found[0]:null;};
+  let lastActionAt=0,lastRoute='',cachedRaw=null,bindings={};
+  document.addEventListener('keydown',e=>{
+    const s=DS.state?.settings;
+    if(!s?.enabled||s.enableChatKeyboardShortcuts!==true||!DS.isSingleChatPage?.()||DS.isQolPausedForTab?.()||DS.isQolWorkerTab?.()||document.hidden||e.defaultPrevented||!e.isTrusted||e.repeat||e.isComposing||e.keyCode===229)return;
+    const excluded='input,textarea,select,button,a,[contenteditable]:not([contenteditable="false"]),[role="textbox"],[role="menu"],[role="listbox"],[role="combobox"],[role="dialog"]';
+    if(e.composedPath().some(n=>n instanceof Element&&n.matches(excluded))||document.activeElement?.closest(excluded)||DS.hasActiveMessageEditor?.()||window.getSelection()?.isCollapsed===false)return;
+    if([...document.querySelectorAll('[role="dialog"],[aria-modal="true"],[role="menu"],[role="listbox"],dialog[open]')].some(visible))return;
+    if(cachedRaw!==s.chatKeyboardShortcuts){cachedRaw=s.chatKeyboardShortcuts;try{const b=JSON.parse(cachedRaw||'{"previous":"ArrowLeft","next":"ArrowRight"}');bindings=b&&typeof b==='object'&&!Array.isArray(b)?b:{};}catch{bindings={};}}
+    const key=e.key.length===1?e.key.toUpperCase():e.key;
+    const chord=`${e.ctrlKey?'Ctrl+':''}${e.altKey?'Alt+':''}${e.shiftKey?'Shift+':''}${e.metaKey?'Meta+':''}${key}`;
+    if(/^[A-Z0-9]$/.test(chord))return;
+    const actions=Object.keys(selectors).concat('stop').filter(a=>bindings[a]===chord);if(actions.length!==1)return;const action=actions[0];
+    const route=location.pathname;if(route!==lastRoute){lastRoute=route;lastActionAt=0;}
+    if(Date.now()-lastActionAt<1200)return;
+    const lists=document.querySelectorAll(listSelector);if(lists.length!==1)return;
+    const item=lists[0].lastElementChild;if(!item?.matches('[data-testid="ChatMessageItem"]'))return;
+    const stop=one(document,stopSelector,visible);
+    if(action!=='stop'&&(stop||window.__DSQ_DESKTOP_GENERATION_OBSERVED__?.()||DS.isContinueQueueRunning?.()||DS.isAutoImageJobRunning?.()||DS.state.bulkChatHistoryLoadActive||document.querySelector('[data-testid="ChatV2MessageBox"][aria-busy="true"]')||item.querySelector('[aria-busy="true"],textarea,[contenteditable="true"]')))return;
+    let button=null;
+    if(action==='stop')button=stop&&usable(stop)?stop:null;
+    else if(['image','top','bottom','ooc'].includes(action))button=one(document,selectors[action]);
+    else {
+      if(['previous','next','regenerate','continue','copy'].includes(action)&&!item.querySelector('[data-chat-side="bot"],[data-chat-bubble-side="bot"],[data-testid="ReplyActionRow"]'))return;
+      button=one(item,selectors[action]);
+      if(action==='next'&&!button){
+        // Only an explicitly disabled native Next button proves the final
+        // version. Missing/hidden controls never imply generation is allowed.
+        const next=one(item,selectors.next,visible);
+        const count=item.querySelector('[data-testid="VersionSwitch-VersionCount"]')?.textContent?.trim().match(/^(\d+)\s*\/\s*(\d+)$/);
+        if(next&&count&&Number(count[1])>0&&Number(count[1])===Number(count[2])&&(next.disabled||next.matches('[aria-disabled="true"]')))button=one(item,selectors.regenerate);
+      }
+    }
+    if(!button||!usable(button)||route!==location.pathname)return;
+    e.preventDefault();e.stopPropagation();lastActionAt=Date.now();
+    DS.state.nativeActionQuietUntil=Math.max(Number(DS.state.nativeActionQuietUntil||0),Date.now()+1450);button.click();
+  },false);
 })();

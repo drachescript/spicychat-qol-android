@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -9,10 +10,12 @@
   const STYLE_ID = "ds-lorebook-workflow-style";
   const TOOLBAR_ID = "ds-lorebook-manager-toolbar";
   const MULTI_WORKSPACE_ID = "ds-lorebook-multi-workspace";
+  const TRANSFER_ID = "ds-lb-entry-transfer";
   const SORT_PREF_KEY = "ds-qol-lorebook-sort-preference";
   const DETAILS_SUPPRESS_PREFIX = "ds-qol-lorebook-details-manual:";
   const MAX_DRAFTS = 40;
   const analyzedEntries = new Map();
+  let analyzedLorebookId = "";
 
   let draftTimer = null;
   let lastDraftModal = null;
@@ -43,6 +46,7 @@
   }
 
   function normalizedPath() {
+    if (typeof DS.normalizedRoutePath === "function") return DS.normalizedRoutePath();
     return String(location.pathname || "").replace(/^\/[a-z]{2}(?=\/)/i, "").replace(/\/+$/, "") || "/";
   }
 
@@ -71,6 +75,9 @@
       #${TOOLBAR_ID} .ds-lb-toolbar-actions[hidden]{display:none!important}
       #${TOOLBAR_ID} .ds-lb-manager-status{font-size:11px;opacity:.7;flex:1 1 180px;min-width:0}
       #${TOOLBAR_ID} .ds-lb-toolbar-toggle{white-space:nowrap}
+      #${TRANSFER_ID}{flex:1 1 100%;display:grid;gap:6px;padding:8px;border:1px solid rgba(127,127,127,.4);border-radius:8px;font:12px/1.4 system-ui;min-width:0}
+      #${TRANSFER_ID} textarea{box-sizing:border-box;width:100%;min-height:110px;resize:vertical;background:transparent;color:inherit;border:1px solid rgba(127,127,127,.5);border-radius:6px;padding:6px;font:12px/1.4 monospace}
+      #${TRANSFER_ID} .ds-lb-transfer-actions{display:flex;flex-wrap:wrap;gap:5px}
       .ds-lb-row-tools{display:flex;gap:5px;align-items:center;padding:2px 10px 5px;font-size:11px;opacity:.82;min-height:20px;flex-wrap:wrap}
       .ds-lb-row-tools button{border:0;background:transparent;color:inherit;text-decoration:underline;cursor:pointer;padding:1px 2px;font:inherit}
       .ds-lb-row-tools [data-ds-lb-info]{font-size:11px}
@@ -99,6 +106,14 @@
     document.documentElement.appendChild(style);
   }
 
+  function ensureAnalysisForCurrentLorebook() {
+    const id = lorebookRoute()?.id || "";
+    if (id !== analyzedLorebookId) {
+      analyzedEntries.clear();
+      analyzedLorebookId = id;
+    }
+  }
+
   function setManagerStatus(message) {
     const node = document.querySelector(`#${TOOLBAR_ID} .ds-lb-manager-status`);
     const next = message || "";
@@ -113,6 +128,12 @@
     if (listenersInstalled) return;
     listenersInstalled = true;
     document.addEventListener("click", event => {
+      // An editor save can change keywords/content without changing the row name.
+      // Invalidate the local analysis; don't perform a full refresh here.
+      const editor = event.target?.closest?.("button");
+      if (editor && lorebookRoute()?.page === "entries" &&
+          /^(update|save|create|add)$/i.test(clean(editor.getAttribute("aria-label") || editor.textContent, 32)) &&
+          entryModalParts()) analyzedEntries.clear();
       const details = event.target?.closest?.("[data-testid='tab-lorebook']");
       const route = lorebookRoute();
       if (details && route?.id) {
@@ -238,35 +259,24 @@
     }
   }
 
+  function nativeEntriesRoot() {
+    const header = document.querySelector("[data-testid='EntriesListServer-Header']");
+    return header?.closest("[data-testid='EntriesListServer']") || header?.parentElement || null;
+  }
   function findEntryRows() {
-    const root = document.querySelector("[data-testid='EntriesListServer-Header']")?.parentElement;
+    const root = nativeEntriesRoot();
     if (!root) return [];
+    const native = [...root.querySelectorAll("[data-testid='EntryListItem']")];
+    const candidates = native.length ? native : [...root.querySelectorAll("button[type='button'].w-full.items-start.justify-between:not([data-testid])")].filter(row => !!row.querySelector("[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1"));
+    return candidates.filter(row => row.isConnected && row.offsetParent !== null &&
+      !row.closest(`#${TOOLBAR_ID},.ds-lb-row-tools,.ds-lorebook-entry-toggle-wrap`));
+  }
 
-    return [...root.querySelectorAll("button[type='button']")]
-      .filter(button => button.offsetParent !== null)
-      .filter(button => !button.dataset.testid)
-      .filter(button => {
-        if (button.closest(`#${TOOLBAR_ID},.ds-lb-row-tools,.ds-lorebook-entry-toggle-wrap`)) return false;
-
-        // Native Lorebook entry cards can contain extremely short content.
-        // Do not use content length as an entry detector: it made valid rows
-        // disappear from the crawler and produced “No Lorebook entries…” in
-        // Firefox/Opera even while the rows were visibly loaded.
-        const nativeShape = button.classList.contains("w-full") &&
-          button.classList.contains("items-start") &&
-          button.classList.contains("justify-between");
-        if (!nativeShape) return false;
-
-        const nameNode = button.querySelector(
-          "[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1"
-        );
-        const name = clean(nameNode?.textContent, 200);
-        if (!name) return false;
-
-        // Entry cards expose at least the name plus keyword/content metadata.
-        const metaNodes = button.querySelectorAll("p.text-label-sm,[data-tooltip-content]");
-        return metaNodes.length > 0;
-      });
+  function nativeEntryRowName(row) {
+    return clean(row?.querySelector("[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1")?.textContent, 50);
+  }
+  function assertUnfilteredNativeEntries() {
+    if (document.querySelector("[data-testid='EntriesListServer-SearchInput']")?.value?.trim()) throw Error("Clear the native Lorebook entry search before collecting a full backup. Previous backup kept.");
   }
 
   function rowInfo(row) {
@@ -311,7 +321,7 @@
       cfg.lorebookEntryShowCharacterCount !== false;
     const actionsOn = cfg.lorebookEntryRenameButton !== false ||
       cfg.lorebookEntryCopyButton !== false ||
-      cfg.lorebookEntryDuplicateButton !== false;
+      cfg.lorebookEntryDuplicateButton !== false || !!cfg.lorebookEntryQuickToggle;
 
     let tools = row.nextElementSibling?.classList?.contains("ds-lb-row-tools") ? row.nextElementSibling : null;
     const toggleWrap = row.nextElementSibling?.classList?.contains("ds-lorebook-entry-toggle-wrap") ? row.nextElementSibling : null;
@@ -340,11 +350,17 @@
       label.dataset.dsLbInfo = "1";
       const rename = document.createElement("button"); rename.type = "button"; rename.textContent = "Rename"; rename.dataset.dsLbAction = "rename";
       const copy = document.createElement("button"); copy.type = "button"; copy.textContent = "Copy"; copy.dataset.dsLbAction = "copy";
+      const transfer = document.createElement("button"); transfer.type = "button"; transfer.textContent = "Copy to Lorebook"; transfer.dataset.dsLbAction = "transfer";
+      transfer.title = "Copy the full entry name, keywords and content as transferable JSON";
+      transfer.addEventListener("click", () => copyTransferRows([row]));
       const duplicate = document.createElement("button"); duplicate.type = "button"; duplicate.textContent = "Duplicate"; duplicate.dataset.dsLbAction = "duplicate";
+      const quickToggle = document.createElement("button"); quickToggle.type = "button"; quickToggle.textContent = "Enable / Disable"; quickToggle.dataset.dsLbAction = "quick-toggle";
+      quickToggle.title = "Changes the shared Lorebook entry in SpicyChat — may affect multiple chats";
+      quickToggle.addEventListener("click", () => toggleOneEntry(row));
       rename.addEventListener("click", () => quickRename(row));
       copy.addEventListener("click", () => copyRows([row]));
       duplicate.addEventListener("click", () => duplicateRows([row]));
-      tools.append(check, label, rename, copy, duplicate);
+      tools.append(check, label, rename, copy, transfer, duplicate, quickToggle);
       row.insertAdjacentElement("afterend", tools);
     }
 
@@ -356,9 +372,13 @@
     const rename = tools.querySelector("[data-ds-lb-action='rename']");
     const copy = tools.querySelector("[data-ds-lb-action='copy']");
     const duplicate = tools.querySelector("[data-ds-lb-action='duplicate']");
+    const quickToggle = tools.querySelector("[data-ds-lb-action='quick-toggle']");
     if (rename) rename.hidden = cfg.lorebookEntryRenameButton === false;
     if (copy) copy.hidden = cfg.lorebookEntryCopyButton === false;
+    const transfer = tools.querySelector("[data-ds-lb-action='transfer']");
+    if (transfer) transfer.hidden = cfg.lorebookEntryCopyButton === false;
     if (duplicate) duplicate.hidden = cfg.lorebookEntryDuplicateButton === false;
+    if (quickToggle) quickToggle.hidden = !cfg.lorebookEntryQuickToggle;
 
     const info = analyzedEntries.get(rowInfo(row)?.name) || rowInfo(row);
     const label = tools.querySelector("[data-ds-lb-info]");
@@ -408,6 +428,13 @@
       document.getElementById(MULTI_WORKSPACE_ID)?.remove();
       multiWorkspaceEntries = [];
     }
+    // While a native entry is being edited, preserve the existing manager
+    // toolbar and row helpers instead of rescanning every entry on React
+    // text-input updates. The next non-editing pass will refresh them.
+    const focused = document.activeElement;
+    if (document.getElementById(TOOLBAR_ID) && focused instanceof Element &&
+        focused.matches("textarea[name='content'],input[name='name'],[data-field-name='keywords'] input") &&
+        focused.closest("form")?.querySelector("textarea[name='content']")) return;
     const header = document.querySelector("[data-testid='EntriesListServer-Header']");
     if (!header) return;
 
@@ -416,9 +443,12 @@
       ["lorebookBulkSelectAll", "Select all", () => document.querySelectorAll(".ds-lb-row-tools input[data-ds-lb-select]").forEach(i => i.checked = true), true],
       ["lorebookBulkClear", "Clear", () => document.querySelectorAll(".ds-lb-row-tools input[data-ds-lb-select]").forEach(i => i.checked = false), true],
       ["lorebookBulkAnalyze", "Analyze entries", analyzeLoadedEntries, false],
+      ["lorebookBulkAnalyze", "Review loaded keyword overlaps", reviewLoadedKeywordOverlaps, false],
+      ["lorebookBulkAnalyze", "Search / sort loaded entries", showLoadedEntryOrganizer, false],
       ["lorebookMultiEntryWorkspace", "Open selected", () => openRowsInWorkspace(selectedRows()), true],
       ["lorebookBulkExportSelected", "Export selected", () => exportRows(selectedRows()), true],
       ["lorebookBulkCopySelected", "Copy selected", () => copyRows(selectedRows()), true],
+      ["lorebookBulkCopySelected", "Copy selected to another Lorebook", () => copyTransferRows(selectedRows()), true],
       ["lorebookBulkDuplicateSelected", "Duplicate selected", () => duplicateRows(selectedRows()), true],
       ["lorebookBulkAddKeyword", "Add keyword", () => bulkKeyword(true), true],
       ["lorebookBulkRemoveKeyword", "Remove keyword", () => bulkKeyword(false), true],
@@ -427,7 +457,8 @@
       ["lorebookBulkFindKeyword", "Find keyword", findKeyword, false]
     ].filter(([key, , , needsSelection]) => cfg[key] !== false && (!needsSelection || selectionOn));
 
-    const signature = JSON.stringify(actionDefs.map(item => item[0]));
+    const pasteEnabled = cfg.lorebookEntryCopyButton !== false || cfg.lorebookBulkCopySelected !== false;
+    const signature = JSON.stringify([pasteEnabled, ...actionDefs.map(item => item[0])]);
     let toolbar = document.getElementById(TOOLBAR_ID);
     const previousExpanded = toolbar?.dataset.dsExpanded === "1";
     const previousStatus = toolbar?.querySelector(".ds-lb-manager-status")?.textContent || "";
@@ -467,6 +498,13 @@
       const status = document.createElement("span");
       status.className = "ds-lb-manager-status";
       status.textContent = previousStatus || (selectionOn ? "Select entries for bulk actions." : "Entry tools enabled.");
+      if (pasteEnabled) {
+        const paste = document.createElement("button");
+        paste.type = "button"; paste.textContent = "Paste entries";
+        paste.title = "Transfer entries into this Lorebook; existing entries are never overwritten";
+        paste.addEventListener("click", () => showTransferPanel());
+        toolbar.append(paste);
+      }
       toolbar.append(status);
       header.insertAdjacentElement("afterend", toolbar);
     }
@@ -818,13 +856,57 @@
     }
   }
 
+  // React updates are observable without repeatedly waking a throttled helper
+  // tab. One observer + one absolute deadline replaces 60/150ms polling loops.
+  // This is only attached during an explicit editor/export operation.
+  function awaitNativeCondition(check, { timeout = 5000, root = document.body, route = null, coalesceMs = 0 } = {}) {
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let checking = false;
+      let observer;
+      let timer;
+      let pendingCheck = null;
+      const finish = (value, error) => {
+        if (finished) return;
+        finished = true;
+        try { observer?.disconnect(); } catch {}
+        clearTimeout(timer);
+        clearTimeout(pendingCheck);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      const inspect = () => {
+        if (finished || checking) return;
+        checking = true;
+        try {
+          if (route) {
+            const current = lorebookRoute();
+            if (!current || current.id !== route.id || current.page !== route.page) {
+              finish(null, new Error("Lorebook page changed while collecting entries. No backup was replaced."));
+              return;
+            }
+          }
+          const value = check();
+          if (value !== null && value !== undefined && value !== false) finish(value);
+        } catch (error) { finish(null, error); }
+        finally { checking = false; }
+      };
+      timer = setTimeout(() => finish(null, new Error("SpicyChat did not finish loading the Lorebook editor before the deadline.")), timeout);
+      const target = root || document.body || document.documentElement;
+      if (target) {
+        observer = new MutationObserver(() => {
+          if (!coalesceMs) return inspect();
+          if (finished || pendingCheck !== null) return;
+          pendingCheck = setTimeout(() => { pendingCheck = null; inspect(); }, coalesceMs);
+        });
+        observer.observe(target, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "style", "hidden", "data-testid", "data-translate-key"] });
+      }
+      inspect();
+    });
+  }
+
   async function waitFor(check, timeout = 5000) {
-    const start = Date.now();
-    while (Date.now() - start < timeout) {
-      try { const value = check(); if (value) return value; } catch {}
-      await sleep(60);
-    }
-    throw new Error("SpicyChat did not open the Lorebook entry editor in time.");
+    return awaitNativeCondition(check, { timeout });
   }
 
   async function openRow(row) {
@@ -836,12 +918,18 @@
 
   async function closeModal(parts) {
     const cancel = parts?.root?.querySelector("button[aria-label='Cancel']") || [...(parts?.root?.querySelectorAll("button")||[])].find(b => /^cancel$/i.test(textOf(b,30)));
-    if (cancel) { suppressDraftGuard = true; cancel.click(); suppressDraftGuard = false; await sleep(100); }
+    if (cancel) {
+      suppressDraftGuard = true;
+      try { cancel.click(); } finally { suppressDraftGuard = false; }
+      // Visibility changes no longer turn a 100ms delay into a multi-second wait.
+      await awaitNativeCondition(() => !entryModalParts(), { timeout: 4000 }).catch(() => {});
+    }
   }
 
   async function captureRow(row) {
+    ensureAnalysisForCurrentLorebook();
     const quick = rowInfo(row);
-    if (analyzedEntries.has(quick?.name)) return analyzedEntries.get(quick.name);
+    // Explicit capture must read the selected row, never reuse another entry solely by name.
     const parts = await openRow(row);
     const data = modalData(parts);
     data.tokens = approxTokens(data.content);
@@ -850,7 +938,40 @@
     return data;
   }
 
+  function showLoadedEntryOrganizer() {
+    const toolbar=document.getElementById(TOOLBAR_ID), route=lorebookRoute();if(!toolbar||!route?.id)return;
+    toolbar.querySelector('[data-ds-lb-organizer-review]')?.remove();
+    const rows=findEntryRows(), entries=rows.map((row,index)=>({row,index,data:readCompleteNativeListRow(row)})).filter(x=>x.data);
+    const panel=document.createElement('details');panel.dataset.dsLbOrganizerReview='1';panel.open=true;
+    const summary=document.createElement('summary');summary.textContent='Search and sort loaded entries (read-only)';
+    const note=document.createElement('p');note.textContent=`${entries.length}/${rows.length} complete loaded entries. Search and sorting affect only this review, never native entry priority. Clipped/incomplete entries are excluded.`;
+    const input=document.createElement('input');input.type='search';input.placeholder='Name, keyword or content';input.setAttribute('aria-label','Search loaded Lorebook entries');
+    const order=document.createElement('select');order.setAttribute('aria-label','Review sort');for(const [v,n] of [['native','Native order'],['name','Name A–Z'],['cost','Estimated tokens, highest first'],['keywords','Most keywords']])order.append(new Option(n,v));
+    const count=document.createElement('p'), list=document.createElement('div');list.style.cssText='max-height:360px;overflow:auto';
+    const makeButton=(label,fn)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.addEventListener('click',fn);return button;};
+    const more=makeButton('Show 50 more',()=>{limit+=50;render();});let limit=50;
+    function render(){if(!transferRouteIsCurrent(route)){list.replaceChildren();count.textContent='Lorebook changed. Reopen the review.';more.hidden=true;return;}const query=input.value.normalize('NFKC').toLowerCase().trim();const matching=entries.filter(x=>x.row.isConnected&&(!query||[x.data.name,x.data.content,...x.data.keywords].some(v=>String(v).normalize('NFKC').toLowerCase().includes(query))));if(order.value==='name')matching.sort((a,b)=>a.data.name.localeCompare(b.data.name));if(order.value==='cost')matching.sort((a,b)=>approxTokens(b.data.content)-approxTokens(a.data.content));if(order.value==='keywords')matching.sort((a,b)=>b.data.keywords.length-a.data.keywords.length);list.replaceChildren();count.textContent=`${matching.length} matching entries · showing ${Math.min(limit,matching.length)}`;for(const x of matching.slice(0,limit)){const detail=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('p'),content=document.createElement('p');s.textContent=`${x.data.name} (#${x.index+1}) · ~${approxTokens(x.data.content)} tokens`;p.textContent=x.data.keywords.join(', ');content.textContent=x.data.content;detail.append(s,p,content,makeButton('Find native row',()=>{if(transferRouteIsCurrent(route)&&x.row.isConnected&&JSON.stringify(readCompleteNativeListRow(x.row))===JSON.stringify(x.data))x.row.scrollIntoView({block:'center'});else count.textContent='Entry changed; reopen review.';}));list.append(detail);}more.hidden=matching.length<=limit;}
+    input.addEventListener('input',()=>{limit=50;render();});order.addEventListener('change',()=>{limit=50;render();});panel.append(summary,note,input,order,count,list,more);toolbar.append(panel);render();
+  }
+
+  function reviewLoadedKeywordOverlaps() {
+    const rows=findEntryRows(); const entries=rows.map(readCompleteNativeListRow).filter(Boolean);
+    const owners=new Map(), identical=new Map(), broad=new Set();
+    for(const [i,entry] of entries.entries()) {
+      const keys=[...new Set(entry.keywords.map(k=>k.normalize('NFKC').toLowerCase().trim()))];
+      for(const key of keys){if(!key)continue;const list=owners.get(key)||[];list.push(i);owners.set(key,list);if(key.length<=2||key==='*')broad.add(key);}
+      const signature=JSON.stringify([keys.slice().sort(),entry.content]);const group=identical.get(signature)||[];group.push(i);identical.set(signature,group);
+    }
+    const overlaps=[...owners].filter(([,ids])=>ids.length>1).sort((a,b)=>b[1].length-a[1].length);
+    const duplicates=[...identical.values()].filter(ids=>ids.length>1);
+    const names=ids=>ids.slice(0,8).map(i=>entries[i].name+' (#'+(i+1)+')').join(', ')+(ids.length>8?' …':'');
+    const lines=[`Complete accessible rows: ${entries.length}/${rows.length}. Incomplete/clipped rows excluded.`,`${overlaps.length} reused keywords; ${duplicates.length} identical keyword/content groups; ${broad.size} short/broad keyword candidates.`,`Estimated total payload (characters ÷ 4): ${entries.reduce((sum,e)=>sum+approxTokens(e.content),0)} tokens. Not native activation or allocation.`,`Shared keywords may be intentional. Nothing is modified.`,...overlaps.slice(0,30).map(([key,ids])=>`${key}: ${names(ids)} · ~${ids.reduce((sum,i)=>sum+approxTokens(entries[i].content),0)} tokens if all included`),...duplicates.slice(0,15).map(ids=>'Identical payload: '+names(ids)),...Array.from(broad).slice(0,30).map(k=>'Review short/broad keyword: '+k)];
+    const toolbar=document.getElementById(TOOLBAR_ID);if(!toolbar)return;
+    toolbar.querySelector('[data-ds-lb-overlap-review]')?.remove();const panel=document.createElement('details');panel.dataset.dsLbOverlapReview='1';panel.open=true;const summary=document.createElement('summary');summary.textContent='Loaded-entry review (local estimates)';const pre=document.createElement('pre');pre.style.cssText='white-space:pre-wrap;overflow:auto;max-height:360px';pre.textContent=lines.join('\n');panel.append(summary,pre);toolbar.append(panel);
+  }
+
   async function analyzeLoadedEntries() {
+    ensureAnalysisForCurrentLorebook();
     if (bulkBusy) return;
     const rows = findEntryRows();
     if (!rows.length) return setManagerStatus("No entries are loaded.");
@@ -995,7 +1116,7 @@
   }
 
   async function openRowsInWorkspace(rows) {
-    if (multiWorkspaceSaving) return;
+    if (bulkBusy || multiWorkspaceSaving || DS.activeLorebookEntryImport || entryModalParts()) return;
     if (!settings().lorebookMultiEntryWorkspace) return setManagerStatus("Enable multi-entry editing in Creator Helpers first.");
     if (!rows?.length) return setManagerStatus("Select at least one entry first.");
     bulkBusy = true;
@@ -1025,17 +1146,28 @@
   }
 
   async function saveWorkspaceEntry(entry, { rerender = true } = {}) {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return false;
     if (!entry || !entry.dirty || multiWorkspaceSaving) return true;
     multiWorkspaceSaving = true;
+    const traceToken = rerender && DS.isDiagnosticTraceActive?.("normal")
+      ? DS.diagOperationStart?.("lorebook-workspace", "save-entry", {}) : null;
+    let traceOutcome = "failed";
+    let openMs = 0;
+    let nativeSaveMs = 0;
     if (rerender) renderMultiWorkspace();
     try {
       const row = workspaceRowByName(entry.originalName) || workspaceRowByName(entry.name);
       if (!row) throw new Error(`Could not find “${entry.originalName || entry.name}” in the loaded Lorebook entries.`);
+      const openStartedAt = Date.now();
       const parts = await openRow(row);
+      openMs = Date.now() - openStartedAt;
       nativeSetValue(parts.name, clean(entry.name, 50));
       nativeSetValue(parts.content, clean(entry.content, 2000));
-      await setKeywords(parts, entry.keywords || []);
-      await submitModal(parts);
+      const saveStartedAt = Date.now();
+      try {
+        await setKeywords(parts, entry.keywords || []);
+        await submitModal(parts);
+      } finally { nativeSaveMs = Date.now() - saveStartedAt; }
       analyzedEntries.delete(entry.originalName);
       analyzedEntries.set(clean(entry.name, 50), {
         name: clean(entry.name, 50),
@@ -1047,11 +1179,15 @@
       entry.dirty = false;
       setManagerStatus(`Saved “${entry.name}”.`);
       await sleep(120);
+      traceOutcome = "saved";
       return true;
     } catch (error) {
       setManagerStatus(`Could not save “${entry.name || entry.originalName}”: ${error?.message || error}`);
       return false;
     } finally {
+      if (traceToken) DS.diagOperationEnd?.(traceToken, {
+        outcome: traceOutcome, meta: { openMs, nativeSaveMs }
+      });
       multiWorkspaceSaving = false;
       if (rerender) renderMultiWorkspace();
     }
@@ -1062,16 +1198,27 @@
     const dirty = multiWorkspaceEntries.filter(entry => entry.dirty);
     if (!dirty.length) return;
     let saved = 0;
-    for (const entry of dirty) {
-      const ok = await saveWorkspaceEntry(entry, { rerender: false });
-      if (!ok) break;
-      saved += 1;
+    const traceToken = DS.isDiagnosticTraceActive?.("normal")
+      ? DS.diagOperationStart?.("lorebook-workspace", "save-changed-batch", { entryCount: dirty.length }) : null;
+    try {
+      for (const entry of dirty) {
+        const ok = await saveWorkspaceEntry(entry, { rerender: false });
+        if (!ok) break;
+        saved += 1;
+      }
+    } finally {
+      if (traceToken) DS.diagOperationEnd?.(traceToken, {
+        outcome: saved === dirty.length ? "complete" : "partial",
+        counts: { scanned: saved, changed: saved, errors: saved < dirty.length ? 1 : 0 },
+        meta: { requested: dirty.length }
+      });
     }
     renderMultiWorkspace();
     if (saved) setManagerStatus(`Saved ${saved} workspace entr${saved === 1 ? "y" : "ies"}.`);
   }
 
   async function quickRename(row) {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     const data = await captureRow(row).catch(() => rowInfo(row));
     const next = prompt("Rename Lorebook entry", data?.name || "");
     if (!next || clean(next,50) === data?.name) return;
@@ -1102,7 +1249,212 @@
     await submitModal(parts);
   }
 
+  // Clipboard transfer is explicit, limited to the native owned-editor route,
+  // and carries no IDs, account credentials, book metadata or hidden fields.
+  const TRANSFER_FORMAT = "spicychat-qol-lorebook-selected";
+  const TRANSFER_MAX_BYTES = 2_000_000;
+  function transferNameKey(name) {
+    return String(name || "").replace(/\s+/g, " ").trim().toLowerCase();
+  }
+  function rawTransferKeywords(parts) {
+    const clear = parts.root?.querySelector("button[aria-label='Clear all tags']");
+    return [...(parts.form?.querySelectorAll("button") || [])]
+      .filter(button => button !== clear && !/clear all/i.test(button.getAttribute("aria-label") || ""))
+      .filter(button => button.querySelector("svg.lucide-x,svg[class*='lucide-x']"))
+      .map(button => String(button.textContent || "").trim()).filter(Boolean);
+  }
+  function validateTransferEntries(entries) {
+    if (!Array.isArray(entries) || !entries.length || entries.length > 500) {
+      throw new Error("Transfer 1–500 entries at a time. Use Lorebook JSON backup for larger collections.");
+    }
+    const names = new Set();
+    return entries.map((entry, index) => {
+      const n = index + 1;
+      if (!entry || typeof entry.name !== "string" || !entry.name.trim() || entry.name.length > 50 ||
+          typeof entry.content !== "string" || !entry.content.trim() || entry.content.length > 2000 ||
+          !Array.isArray(entry.keywords) || !entry.keywords.length || entry.keywords.length > 12 ||
+          entry.keywords.some(key => typeof key !== "string" || !key.trim() || key.length > 80 || key !== key.trim())) {
+        throw new Error(`Entry ${n} is missing a required field or exceeds the native entry limits. Nothing was submitted.`);
+      }
+      const key = transferNameKey(entry.name);
+      if (names.has(key)) throw new Error(`Duplicate entry name in transfer (entry ${n}). Rename it before importing.`);
+      names.add(key);
+      if (new Set(entry.keywords.map(k => k.toLowerCase())).size !== entry.keywords.length) throw new Error(`Entry ${n} has duplicate keywords.`);
+      return { name: entry.name, keywords: [...entry.keywords], content: entry.content };
+    });
+  }
+
+  function parseTransferText(value) {
+    const text = String(value || "");
+    if (!text || text.length > TRANSFER_MAX_BYTES) throw new Error("Paste a QoL entry transfer JSON (up to 2 million characters).");
+    const payload = JSON.parse(text);
+    if (payload?.format !== TRANSFER_FORMAT || payload.version !== 1) throw new Error("Use Copy for paste, Copy selected for paste, or Export selected to get the entry JSON.");
+    return validateTransferEntries(payload.entries);
+  }
+
+  function transferRouteIsCurrent(route) {
+    const current = lorebookRoute();
+    return !!route && current?.id === route.id && current.page === "entries" &&
+      settings().enabled !== false && !!settings().lorebookEntryManager;
+  }
+
+  async function copyTransferRows(rows) {
+    if (bulkBusy || multiWorkspaceSaving || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the open entry or import first.");
+    if (!rows?.length || rows.length > 500) return setManagerStatus("Select 1–500 loaded entries to copy.");
+    const route = lorebookRoute();
+    if (!transferRouteIsCurrent(route)) return;
+    const entries = [];
+    bulkBusy = true;
+    try {
+      for (const row of rows) {
+        if (!transferRouteIsCurrent(route) || !row.isConnected || entryModalParts()) throw new Error("Lorebook or editor changed. Copy stopped.");
+        const expectedName = rowInfo(row)?.name;
+        const parts = await openRow(row);
+        if (!transferRouteIsCurrent(route)) throw new Error("Lorebook changed. Copy stopped.");
+        try {
+          if (clean(parts.name.value, 50) !== expectedName) throw new Error("The opened entry does not match the selected row.");
+          entries.push({ name: parts.name.value, keywords: rawTransferKeywords(parts), content: parts.content.value });
+        } finally {
+          // Never close an unrelated modal or a changed destination.
+          if (transferRouteIsCurrent(route) && entryModalParts()?.content === parts.content) await closeModal(parts);
+        }
+        setManagerStatus(`Reading entries for transfer: ${entries.length}/${rows.length}…`);
+      }
+      const value = JSON.stringify({ format: TRANSFER_FORMAT, version: 1, entries: validateTransferEntries(entries) }, null, 2);
+      if (value.length > TRANSFER_MAX_BYTES) throw new Error("Transfer is too large. Copy fewer entries at a time.");
+      if (!transferRouteIsCurrent(route)) throw new Error("Lorebook changed. Copy stopped.");
+      try {
+        await navigator.clipboard.writeText(value);
+        setManagerStatus(`Copied ${entries.length} entr${entries.length === 1 ? "y" : "ies"}. Open your destination Lorebook’s Entries tab → Paste entries → Read clipboard → Review entries. Source remains unchanged.`);
+      } catch {
+        showTransferPanel(value);
+        setManagerStatus("Clipboard access was denied. Select and copy the JSON in the transfer box manually.");
+      }
+    } catch (error) { setManagerStatus(error?.message || String(error)); }
+    finally { bulkBusy = false; }
+  }
+
+  function showTransferPanel(copiedText = "") {
+    const route = lorebookRoute();
+    const toolbar = document.getElementById(TOOLBAR_ID);
+    if (!toolbar || !transferRouteIsCurrent(route)) return;
+    const old = document.getElementById(TRANSFER_ID);
+    if (old && old.dataset.bookId !== route.id) old.remove();
+    else if (old) {
+      if (!copiedText) { old.querySelector("textarea")?.focus(); return; }
+      if (old.dataset.busy === "1") return;
+      old.remove();
+    }
+    const panel = document.createElement("section"); panel.id = TRANSFER_ID; panel.dataset.bookId = route.id;
+    const label = document.createElement("label"); label.textContent = "Lorebook entry transfer (JSON)";
+    const input = document.createElement("textarea"); input.rows = 6; input.spellcheck = false;
+    input.setAttribute("aria-label", "Lorebook entry transfer JSON"); input.value = copiedText;
+    input.placeholder = "Paste JSON from Copy for paste / Copy selected for paste…";
+    const note = document.createElement("p"); note.textContent = copiedText ? "Copy this JSON, then paste it into your destination Lorebook. It stays local unless you explicitly import entries." : "Review the pasted entries. Import only adds new names; matching existing entries are skipped. No Lorebook tags, visibility or details are changed.";
+    note.setAttribute("role", "status");
+    const preview = document.createElement("div");
+    const actions = document.createElement("div"); actions.className = "ds-lb-transfer-actions";
+    const makeButton = (text, handler) => {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = text; b.addEventListener("click", handler); actions.append(b); return b;
+    };
+    let reviewedText = null;
+    let reviewed = [];
+    const invalidate = () => { reviewedText = null; reviewed = []; preview.textContent = ""; submit.disabled = true; };
+    input.addEventListener("input", invalidate);
+    const read = makeButton("Read clipboard", async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (!panel.isConnected || !transferRouteIsCurrent(route) || panel.dataset.busy === "1") return;
+        input.value = text; invalidate(); note.textContent = "Clipboard read. Select Review entries before importing.";
+      } catch { note.textContent = "Clipboard access unavailable. Paste into the box manually."; input.focus(); }
+    });
+    const review = makeButton("Review entries", () => {
+      invalidate();
+      try {
+        reviewed = parseTransferText(input.value); reviewedText = input.value;
+        const title = document.createElement("strong"); title.textContent = `${reviewed.length} entr${reviewed.length === 1 ? "y" : "ies"} ready for this Lorebook`;
+        preview.append(title);
+        const list = document.createElement("ul");
+        for (const entry of reviewed.slice(0, 50)) {
+          const li = document.createElement("li"); li.textContent = `${entry.name} · ${entry.keywords.length} keywords · ${entry.content.length} characters`; list.append(li);
+        }
+        preview.append(list);
+        if (reviewed.length > 50) { const more = document.createElement("p"); more.textContent = `${reviewed.length - 50} more (all fields are in the JSON above).`; preview.append(more); }
+        note.textContent = "Review complete. Import adds entries with new names only; existing matches remain untouched.";
+        submit.disabled = false;
+      } catch (error) { note.textContent = `Review failed: ${error?.message || error}`; }
+    });
+    const submit = makeButton("Import reviewed entries (skip existing)", async () => {
+      if (!reviewedText || reviewedText !== input.value || !transferRouteIsCurrent(route)) return;
+      if (bulkBusy || multiWorkspaceSaving || DS.activeLorebookEntryImport || entryModalParts()) { note.textContent = "Finish the open entry or other import first."; return; }
+      if (document.querySelector("[data-testid='EntriesListServer-SearchInput']")?.value?.trim()) { note.textContent = "Clear the native Lorebook entry search before importing, so existing names can be checked."; return; }
+      if (!confirm(`Add ${reviewed.length} reviewed entr${reviewed.length === 1 ? "y" : "ies"} to this Lorebook? Matching names are skipped. Existing entries will not be changed.`)) return;
+      const entries = reviewed;
+      const signal = new AbortController();
+      panel.dataset.busy = "1"; bulkBusy = true;
+      for (const control of [input, read, review, submit, close]) control.disabled = true;
+      stop.hidden = false;
+      let ownImport = false;
+      stop.onclick = () => { signal.abort(); if (ownImport) DS.cancelLorebookEntryImport?.(); stop.disabled = true; note.textContent = "Stopping before the next entry; check any submitted save."; };
+      try {
+        // Reuse the explicit native importer and the existing live readback.
+        // No web crawler, background scan, or new data store is enabled.
+        for (const [module, available] of [["wiki-lorebook-importer", () => typeof DS.importLorebookEntryBatch === "function"], ["lorebook-tags", () => typeof DS.getCurrentOwnLorebookBackupData === "function"]]) {
+          if (!available()) await DS.optionalModuleLoader?.ensure?.(module);
+          if (!available()) throw new Error("Native importer or live verification is unavailable. No entries submitted.");
+          if (!transferRouteIsCurrent(route) || signal.signal.aborted) throw new Error("Transfer cancelled before import.");
+        }
+        if (!panel.isConnected || !transferRouteIsCurrent(route) || signal.signal.aborted || entryModalParts()) throw new Error("The Lorebook or editor changed. No entries submitted.");
+        if (typeof DS.fetchLorebookArchiveData !== "function") throw new Error("Live Lorebook reader unavailable. No entries submitted.");
+        let created = 0;
+        const createdNames = new Set();
+        ownImport = true;
+        const result = await DS.importLorebookEntryBatch(entries, {
+          duplicatePolicy: "skip", preserveTransferText: true, signal: signal.signal,
+          transferAllowed: () => panel.isConnected && transferRouteIsCurrent(route),
+          onProgress(progress) {
+            if (progress.created > created && progress.current) createdNames.add(progress.current);
+            created = Math.max(created, Number(progress.created || 0));
+            if (panel.isConnected) note.textContent = progress.loadingExisting ? `Checking existing names ${progress.current}/${progress.totalExisting}…` : `Submitted ${progress.completed || 0}/${entries.length} · ${created} new · ${progress.skipped || 0} skipped`;
+          }
+        });
+        ownImport = false;
+        if (result.paused || result.cancelled || result.failed || result.completed !== entries.length) throw new Error(result.stopReason || `Only ${result.completed}/${entries.length} entries finished. Review before retrying.`);
+        if (!transferRouteIsCurrent(route)) throw new Error("Destination changed after submission. Verify the saved entries before retrying.");
+        note.textContent = "Checking saved entries against the live Lorebook…";
+        let verifyTimer;
+        let saved;
+        try {
+          saved = await Promise.race([DS.getCurrentOwnLorebookBackupData(route.id), new Promise((_, reject) => {
+            verifyTimer = setTimeout(() => reject(new Error("Live verification timed out. Check saved entries before retrying.")), 20000);
+          })]);
+        } finally { clearTimeout(verifyTimer); }
+        if (!transferRouteIsCurrent(route) || saved?.lorebook?.id?.toLowerCase() !== route.id.toLowerCase() || saved?.completeness?.entries !== true || saved?.completeness?.entryCountVerified !== true) throw new Error("Submitted entries could not be verified. Check the destination before retrying.");
+        const byName = new Map((saved.entries || []).map(entry => [transferNameKey(entry.name), entry]));
+        if (createdNames.size !== result.created || entries.some(entry => !byName.has(transferNameKey(entry.name))) || entries.some(entry => {
+          if (!createdNames.has(entry.name)) return false;
+          const actual = byName.get(transferNameKey(entry.name));
+          const keywords = [...(actual.keywords || [])].sort();
+          return actual.name !== entry.name || actual.content !== entry.content || JSON.stringify(keywords) !== JSON.stringify([...entry.keywords].sort());
+        })) throw new Error("Some saved fields could not be verified exactly. Check the destination before retrying; existing matches will be skipped.");
+        note.textContent = `Verified ${result.created} new entr${result.created === 1 ? "y" : "ies"}; ${result.skipped} matching names skipped. No existing entries overwritten.`;
+        setManagerStatus(note.textContent);
+      } catch (error) { note.textContent = `${error?.message || error} Your pasted JSON remains available for review.`; }
+      finally {
+        bulkBusy = false; panel.dataset.busy = "0";
+        for (const control of [input, read, review, close]) control.disabled = false;
+        submit.disabled = true; reviewedText = null; stop.hidden = true; stop.disabled = false;
+      }
+    });
+    submit.disabled = true;
+    const stop = makeButton("Stop after current entry", () => {}); stop.hidden = true;
+    const close = makeButton("Close", () => panel.remove());
+    label.append(input); panel.append(label, actions, preview, note); toolbar.append(panel);
+    input.focus(); if (copiedText) input.select();
+  }
+
   async function copyRows(rows) {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     if (!rows?.length) return setManagerStatus("Select at least one entry first.");
     const out = [];
     for (let i=0;i<rows.length;i+=1) {
@@ -1114,6 +1466,7 @@
   }
 
   async function exportRows(rows) {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     if (!rows?.length) return setManagerStatus("Select at least one entry first.");
     try { await DS.requestDownloadPermission?.(); } catch {}
     const payload = [];
@@ -1147,6 +1500,7 @@
   }
 
   async function bulkKeyword(add) {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     const rows = selectedRows(); if (!rows.length) return setManagerStatus("Select at least one entry first.");
     const keyword = clean(prompt(`${add?'Add':'Remove'} which keyword?`, ""),80); if (!keyword) return;
     bulkBusy=true;
@@ -1161,7 +1515,27 @@
     } catch(error){setManagerStatus(error?.message||String(error));} finally{bulkBusy=false;}
   }
 
+  async function toggleOneEntry(row) {
+    if (bulkBusy || !row) return;
+    const answer = clean(prompt("Set this SHARED Lorebook entry to enable or disable? This may affect every chat using this Lorebook.", "enable"), 20).toLowerCase();
+    if (!answer) return;
+    if (!["enable", "disable"].includes(answer)) { setManagerStatus("Type enable or disable."); return; }
+    bulkBusy = true;
+    try {
+      const parts = await openRow(row);
+      const control = [...parts.root.querySelectorAll("label")].find(label => /enabled|active/i.test(textOf(label, 100)))
+        ?.querySelector("input[type='checkbox'],button[role='switch']");
+      if (!control) { await closeModal(parts); throw new Error("Native entry enable/disable control not found; no changes saved."); }
+      const checked = control.matches("input") ? control.checked : control.getAttribute("aria-checked") === "true";
+      if (checked !== (answer === "enable")) control.click();
+      await submitModal(parts);
+      setManagerStatus(`Entry ${answer === "enable" ? "enabled" : "disabled"} in SpicyChat's shared Lorebook.`);
+    } catch(error) { setManagerStatus(error?.message || String(error)); }
+    finally { bulkBusy = false; }
+  }
+
   async function bulkToggleEnabled() {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     const rows=selectedRows(); if(!rows.length)return setManagerStatus("Select at least one entry first.");
     const answer = clean(prompt("Type enable or disable for the selected entries", "enable"), 20).toLowerCase();
     if (!answer) return;
@@ -1184,6 +1558,7 @@
   }
 
   async function bulkDelete() {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     const rows=selectedRows(); if(!rows.length)return setManagerStatus("Select at least one entry first.");
     if(!confirm(`Delete ${rows.length} selected Lorebook entr${rows.length===1?'y':'ies'}? This uses SpicyChat's normal Delete action and cannot be undone by QoL.`))return;
     bulkBusy=true; let deleted=0;
@@ -1203,6 +1578,7 @@
   }
 
   function findKeyword() {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
     const keyword=clean(prompt("Find Lorebook entries triggered by keyword", ""),80); if(!keyword)return;
     const input=document.querySelector("[data-testid='EntriesListServer-SearchInput']");
     if(input){nativeSetValue(input,keyword);input.focus();setManagerStatus(`Searching for “${keyword}”.`);} else setManagerStatus("Could not find SpicyChat's entry search box.");
@@ -1265,18 +1641,24 @@
 
   async function ensureChatMenuShortcut() {
     if(!settings().lorebookEditShortcuts)return document.querySelectorAll("[data-ds-edit-lorebook-menu]").forEach(n=>n.remove());
+    if(!/^\/(?:[a-z]{2}\/)?chat\//i.test(location.pathname))return;
     const chatbotId=currentChatbotId(); if(!chatbotId)return;
-    const menus=[...document.querySelectorAll("[role='menu'],[data-radix-menu-content],div")].filter(node=>node.offsetParent!==null&&[...node.querySelectorAll("button,a")].some(b=>/edit chatbot/i.test(textOf(b,80))));
-    for(const menu of menus){
-      if(menu.querySelector("[data-ds-edit-lorebook-menu]"))continue;
-      const edit=[...menu.querySelectorAll("button,a")].find(b=>/edit chatbot/i.test(textOf(b,80))); if(!edit)continue;
+    // Scan candidate controls once, never the descendants of every DIV on the page.
+    const candidates=document.querySelectorAll("[role='menu'] button,[role='menu'] a,[data-radix-menu-content] button,[data-radix-menu-content] a,button[aria-label],a[href*='/chatbot/'],button");
+    for(const edit of candidates){
+      if(edit.closest('[data-ds-owned], [data-ds-edit-lorebook-menu]')||!/edit chatbot/i.test(textOf(edit,80)+' '+(edit.getAttribute('aria-label')||''))||!edit.getClientRects().length)continue;
+      const menu=edit.closest("[role='menu'],[data-radix-menu-content]")||edit.parentElement;
+      if(!menu||menu.querySelector("[data-ds-edit-lorebook-menu]"))continue;
       const clone=document.createElement(edit.tagName.toLowerCase()==="a"?"button":"button"); clone.type="button"; clone.className=edit.className; clone.textContent="Edit Lorebook"; clone.dataset.dsEditLorebookMenu="1"; clone.dataset.dsChatbotId=chatbotId;
       edit.insertAdjacentElement("afterend",clone);
     }
   }
 
   DS.handleLorebookWorkflowRouteChange = function handleLorebookWorkflowRouteChange(){
+    ensureAnalysisForCurrentLorebook();
     const route = lorebookRoute();
+    const transfer = document.getElementById(TRANSFER_ID);
+    if (transfer && (route?.id !== transfer.dataset.bookId || route.page !== "entries")) transfer.remove();
     if (!route) {
       resetAutoEntriesVisit();
       return;
@@ -1289,20 +1671,327 @@
     document.querySelectorAll(".ds-lb-row-tools,.ds-lb-edit-page-shortcut,[data-ds-edit-lorebook-menu],.ds-lb-draft-banner").forEach(n=>n.remove());
   };
 
-  DS.captureLorebookEntriesFully = async function captureLorebookEntriesFully({ progress } = {}) {
+  function nativeEntryCountFromCounter() {
+    const header = document.querySelector("[data-testid='EntriesListServer-Header']");
+    if (!header) return null;
+    // Never scan the whole header's text: its "up to 5,000 entries" hint
+    // can appear before the actual count and cause a false 5000-entry total.
+    const root = header.closest("[data-testid='EntriesListServer']") || header.parentElement;
+    const preferred = root?.querySelector('[data-translate-key="lorebook:entries.count"]') ||
+      header.querySelector('[data-translate-key="lorebook:entries.count"]');
+    const candidates = preferred ? [preferred] : [...header.querySelectorAll("p,span")];
+    // Recent React builds put the count beside the header rather than in it.
+    // Look only in the editor's shallow heading area: a full recursive scan
+    // would revisit hundreds of entry cards during ordinary page updates.
+    if (!preferred && root && root !== header) candidates.push(...root.querySelectorAll(
+      ":scope > p, :scope > span, :scope > div > p, :scope > div > span"));
+    // Match whole text so the capacity hint "up to 5,000 entries" cannot
+    // accidentally authorize a partial backup.
+    for (const node of candidates) {
+      if (!node || node.closest?.("[id^='ds-']")) continue;
+      const text = String(node.textContent || "").replace(/\u00a0/g, " ").trim();
+      const fraction = /^([\d,.]+)\s*\/\s*([\d,.]+)(?:\s+entries)?\s*$/i.exec(text);
+      const simple = !fraction && /^(?:([\d,.]+)\s+entries|entries\s*\(\s*([\d,.]+)\s*\))$/i.exec(text);
+      if (fraction && Number(fraction[1].replace(/[,.]/g, "")) > Number(fraction[2].replace(/[,.]/g, ""))) continue;
+      const raw = fraction?.[1] || simple?.[1] || simple?.[2] || "";
+      const count = raw ? Number(raw.replace(/[,.]/g, "")) : null;
+      if (Number.isSafeInteger(count) && count >= 0 && count <= 5000) return count;
+    }
+    return null;
+  }
+
+  // The native Entries editor mounts a limited first batch. Older builds used
+  // Load More, while newer builds use an IntersectionObserver sentinel to append
+  // additional entries as the user scrolls. Only explicit full export invokes
+  // this crawler; ordinary page and settings passes remain unchanged.
+  function nativeLoadMoreEntriesButton() {
+    const root = nativeEntriesRoot();
+    return [...(root?.querySelectorAll("button[type='button']") || [])].find(button =>
+      button.offsetParent !== null &&
+      !button.closest(`#${TOOLBAR_ID},.ds-lb-row-tools`) &&
+      /^load more(?: entries)?$/i.test(textOf(button, 80))
+    ) || null;
+  }
+
+  async function waitForNativeEntryIncrease(previousCount, route, timeout = 20000) {
+    const root = document.body;
+    try {
+      return await awaitNativeCondition(() => {
+        assertUnfilteredNativeEntries();
+        const mounted = findEntryRows();
+        return mounted.length > previousCount && mounted.every(nativeEntryRowName) ? mounted : null;
+      }, { timeout, route, root, coalesceMs: 120 });
+    } catch (error) {
+      if (/deadline/i.test(String(error?.message || ""))) {
+        throw new Error(`SpicyChat did not load any more entries after ${previousCount}. No partial backup was accepted.`);
+      }
+      throw error;
+    }
+  }
+
+  function nativeEntryScrollTarget() {
+    // SpicyChat 4.11.4 uses this exact one-pixel native sentinel instead of
+    // a Load More button. Do not select an arbitrary page footer or button.
+    const root = nativeEntriesRoot();
+    const sentinel = root?.querySelector("[data-testid='EntriesListServer-Sentinel']");
+    return sentinel?.isConnected && sentinel.closest("[data-testid='EntriesListServer']") === root
+      ? sentinel : null;
+  }
+
+  function rememberNativeScrollPosition(sentinel) {
+    // Only during a user-requested full export. Capture scroll positions before
+    // advancing native infinite scroll, then restore them after the last batch.
+    const nodes = [];
+    for (let element = sentinel?.parentElement; element; element = element.parentElement) {
+      try {
+        const css = getComputedStyle(element);
+        if (/(?:auto|scroll|overlay)/i.test(css.overflowY) && element.scrollHeight > element.clientHeight + 2) {
+          nodes.push({ element, top: element.scrollTop });
+        }
+      } catch { /* Detached/hidden nodes are not reliable scroll containers. */ }
+    }
+    const root = document.scrollingElement;
+    if (root && !nodes.some(item => item.element === root)) nodes.push({ element: root, top: root.scrollTop });
+    return nodes;
+  }
+
+  function advanceNativeEntryScroll(sentinel) {
+    // Hidden background-helper tabs may not fire the site's intersection
+    // callback on the first scrollIntoView. Advance the real native scrolling
+    // element as well, without synthetic events, private API calls or polling.
+    sentinel.scrollIntoView({ behavior: "auto", block: "end", inline: "nearest" });
+    for (let el = sentinel.parentElement; el; el = el.parentElement) {
+      try {
+        const style = getComputedStyle(el);
+        if (/(?:auto|scroll|overlay)/i.test(style.overflowY) && el.scrollHeight > el.clientHeight + 2) {
+          el.scrollTop = el.scrollHeight;
+        }
+      } catch { /* Cross-realm or detached container. */ }
+    }
+  }
+
+  function restoreNativeScrollPosition(positions, route) {
+    const active = lorebookRoute();
+    if (!active || active.id !== route.id || active.page !== route.page) return;
+    for (const item of positions || []) {
+      try { if (item.element?.isConnected) item.element.scrollTop = item.top; } catch {}
+    }
+  }
+
+  async function loadAllNativeEntries(route, statedTotal, progress) {
+    // Each native batch may add 50, 100 or another amount. Bounds prevent
+    // infinite retries if a site update breaks both native loading strategies.
+    const maxLoads = Math.min(502, Math.ceil(statedTotal / 10) + 2);
+    let rows = findEntryRows();
+    let restorePositions = null;
+    try {
+      for (let step = 0; rows.length < statedTotal && step < maxLoads; step += 1) {
+        assertUnfilteredNativeEntries();
+        const liveRoute = lorebookRoute();
+        if (!liveRoute || liveRoute.id !== route.id || liveRoute.page !== route.page) {
+          throw new Error("Lorebook page changed during entry collection. No backup was replaced.");
+        }
+        if (rows.length > 5000) throw new Error("Lorebook editor returned over 5,000 entries; refusing the export.");
+        const before = rows.length;
+        progress?.({ current: before, total: statedTotal, message: `Loading Lorebook entries ${before}/${statedTotal}…` });
+        const more = nativeLoadMoreEntriesButton();
+        if (more) {
+          if (!more.disabled) more.click();
+        } else {
+          const sentinel = nativeEntryScrollTarget();
+          if (!sentinel) {
+            throw new Error(`Only ${before}/${statedTotal} Lorebook entries are loaded. Native Load More and scrolling sentinel are unavailable; previous backup kept.`);
+          }
+          if (!restorePositions) restorePositions = rememberNativeScrollPosition(sentinel);
+          // Trigger SpicyChat's own IntersectionObserver, never click another
+          // control, dispatch synthetic scroll events or scrape private APIs.
+          advanceNativeEntryScroll(sentinel);
+        }
+        try {
+          rows = await waitForNativeEntryIncrease(before, route, 15000);
+        } catch (error) {
+          if (more || !/did not load any more entries/i.test(String(error?.message || ""))) throw error;
+          // One bounded second attempt for browsers that defer a hidden tab's
+          // native IntersectionObserver. Never fabricate an entry count.
+          const retrySentinel = nativeEntryScrollTarget();
+          if (!retrySentinel) throw new Error(`Only ${before}/${statedTotal} Lorebook entries loaded. Open the Entries editor in a foreground tab and retry; previous backup kept.`);
+          advanceNativeEntryScroll(retrySentinel);
+          try { rows = await waitForNativeEntryIncrease(before, route, 10000); }
+          catch { throw new Error(`Only ${before}/${statedTotal} Lorebook entries loaded after two native scroll attempts. Open the Entries editor in a foreground tab and retry; previous backup kept.`); }
+        }
+        // The native list appends rows rather than virtualizing older ones in
+        // the tested 100 -> 200 layout. A shrinking list cannot be certified.
+        if (rows.length > statedTotal) {
+          throw new Error(`Lorebook list grew beyond its reported ${statedTotal} entries. Previous backup kept.`);
+        }
+        progress?.({ current: rows.length, total: statedTotal, message: `Loaded ${rows.length}/${statedTotal} Lorebook entries.` });
+        // Give React and the browser a chance to settle each appended batch.
+        await sleep(180);
+      }
+      if (rows.length !== statedTotal) {
+        throw new Error(`Only ${rows.length}/${statedTotal} Lorebook entries loaded. No partial backup was accepted.`);
+      }
+      return rows;
+    } finally {
+      restoreNativeScrollPosition(restorePositions, route);
+    }
+  }
+
+  // SpicyChat renders full entry content in the list's text node even when
+  // CSS visually clamps it to two lines. Only the keyword list is sometimes
+  // reduced to a visible subset with a +N marker. Avoid opening a native
+  // React modal for every ordinary entry during a manual full backup.
+  function readCompleteNativeListRow(row) {
+    if (!row) return null;
+    const nameElement = row.querySelector("[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1");
+    const name = clean(nameElement?.textContent, 50);
+    const fullName = clean(nameElement?.parentElement?.getAttribute("data-tooltip-content"), 50);
+    if (!name || (fullName && fullName !== name)) return null;
+
+    const keywordWrap = [...row.querySelectorAll("div.flex.items-center")].find(node =>
+      node.classList.contains("gap-1") && node.querySelector("p.text-label-sm")
+    );
+    const keywordNodes = keywordWrap ? [...keywordWrap.querySelectorAll("p.text-label-sm")] : [];
+    if (!keywordNodes.length) return null;
+    // A +N chip means the list omits keywords. The native editor is required.
+    if (keywordNodes.some(p => /^\+\d+$/.test(clean(p.textContent, 20)))) return null;
+    const keywordsText = clean(keywordNodes[0]?.textContent, 2400);
+    if (!keywordsText || /\+\d+\s*$/.test(keywordsText)) return null;
+    const keywords = unique(keywordsText.split(/\s*,\s*/g), 12);
+    if (!keywords.length) return null;
+
+    const contentNodes = row.querySelectorAll("div.w-full.text-left > p");
+    if (contentNodes.length !== 1) return null;
+    const contentNode = contentNodes[0];
+    // Only trust the expected CSS-clamped full-text element, not a synopsis
+    // or another future native card component with shortened plain text.
+    const inlineStyle = String(contentNode.getAttribute("style") || "");
+    if (!inlineStyle.includes("-webkit-line-clamp") || !inlineStyle.includes("overflow")) return null;
+    const content = clean(contentNode.textContent, 24000);
+    if (!content || /(?:\.\.\.|…)\s*$/.test(content)) return null;
+    return { name, keywords, content };
+  }
+
+  let nativeCaptureFlight = null;
+  DS.captureLorebookEntriesFully = function(options = {}) {
+    const route = lorebookRoute();
+    if (!route?.id || route.page !== "entries") return Promise.reject(Error("Open the Lorebook Entries page first."));
+    if (nativeCaptureFlight) {
+      if (nativeCaptureFlight.id !== route.id) return Promise.reject(Error("Another Lorebook capture is still finishing; retry after it stops."));
+      if (options.progress) nativeCaptureFlight.listeners.add(options.progress);
+      return nativeCaptureFlight.promise;
+    }
+    if (DS.activeLorebookEntryImport || [...document.querySelectorAll("textarea[name='content']")].some(node=>node.offsetParent!==null)) return Promise.reject(Error("Finish the active entry import or close the open entry form before collecting Lorebook entries."));
+    const flight = {id:route.id, listeners:new Set(options.progress ? [options.progress] : [])};
+    DS.state.lorebookNativeCaptureActive = true;
+    nativeCaptureFlight = flight;
+    flight.promise = Promise.resolve().then(() => captureLorebookEntriesFully({...options, progress:state => {
+      for (const fn of flight.listeners) { try { fn(state); } catch {} }
+    }})).finally(() => {
+      if (nativeCaptureFlight === flight) { nativeCaptureFlight = null; DS.state.lorebookNativeCaptureActive = false; }
+    });
+    return flight.promise;
+  };
+
+  async function captureLorebookEntriesFully({ progress, expectedCount = null } = {}) {
     const route = lorebookRoute();
     if (!route?.id || route.page !== "entries") throw new Error("Open the Lorebook Entries page to collect full entry data.");
-    const rows = findEntryRows();
-    if (!rows.length) throw new Error("No Lorebook entries are loaded yet.");
+    // Explicit captures can start before React mounts the header, counter or
+    // rows. Observe the editor readiness for a bounded period, including root
+    // replacement. A zero counter is valid only when there are no rows.
+    const readinessStarted=performance.now();
+    const ready=()=>{assertUnfilteredNativeEntries();const total=nativeEntryCountFromCounter(), current=findEntryRows();return total!==null&&(expectedCount===null||total===expectedCount)&&(total===0?current.length===0:current.length>0&&current.every(nativeEntryRowName))?{total,rows:current}:null;};
+    let mounted=ready();
+    if(!mounted){
+      progress?.({current:0,total:null,message:"Waiting for the native Lorebook entry list and count…"});
+      try{mounted=await awaitNativeCondition(ready,{timeout:30000,root:document.body,route,coalesceMs:100});}
+      catch(error){DS.diagEvent?.("lorebook-backup","editor-readiness",{outcome:"not-ready",durationMs:Math.round(performance.now()-readinessStarted),hasHeader:!!document.querySelector("[data-testid='EntriesListServer-Header']"),hasCount:nativeEntryCountFromCounter()!==null,rows:findEntryRows().length});throw error;}
+    }
+    let rows=mounted.rows, statedTotal=mounted.total;
+    DS.diagEvent?.("lorebook-backup","editor-readiness",{outcome:"ready",durationMs:Math.round(performance.now()-readinessStarted),rows:rows.length,total:statedTotal});
+    if (rows.length > statedTotal) {
+      throw new Error(`SpicyChat shows ${statedTotal} entries but ${rows.length} are loaded; the page changed during export.`);
+    }
+    if (rows.length !== statedTotal) rows = await loadAllNativeEntries(route, statedTotal, progress);
     const entries = [];
     const wasBusy = bulkBusy;
     bulkBusy = true;
     try {
+      const expectedNames = [];
+      const quickRows = [];
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        expectedNames.push(clean(row.querySelector("[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1")?.textContent, 50));
+        quickRows.push(readCompleteNativeListRow(row));
+        if ((i + 1) % 40 === 0) await sleep(0);
+      }
+      if (expectedNames.some(name => !name)) throw new Error("Lorebook contains an unreadable entry name. No backup was replaced.");
+      const quickIndices = quickRows.map((item, index) => item ? index : -1).filter(index => index !== -1);
+      let trustNativeList = quickIndices.length > 0;
+
+      async function readEditorRow(index) {
+        assertUnfilteredNativeEntries();
+        if (lorebookRoute()?.id !== route.id || lorebookRoute()?.page !== route.page) throw Error("Lorebook page changed during collection. No backup was replaced.");
+        // The native list is append-only; reuse its verified row reference
+        // when still attached. Re-query only after a React remount.
+        const row = rows[index]?.isConnected ? rows[index] : findEntryRows()[index];
+        if (!row || nativeEntryCountFromCounter() !== statedTotal || clean(row.querySelector("[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1")?.textContent, 50) !== expectedNames[index]) {
+          throw new Error("Lorebook entry list changed while exporting. No incomplete backup was accepted.");
+        }
+        const modal = await openRow(row);
+        let data;
+        try { data = modalData(modal); }
+        finally { await closeModal(modal); }
+        if (clean(data?.name, 50) !== expectedNames[index]) {
+          throw new Error("Lorebook entry editor changed during collection. No partial export was accepted.");
+        }
+        return data;
+      }
+
+      if (trustNativeList) {
+        // Spot-check the native full-text list before using it as a fast read.
+        // If SpicyChat changes how it renders summaries, fall back to reading
+        // all the entry editors rather than silently losing any content.
+        const sample = [...new Set([
+          quickIndices[0],
+          quickIndices[Math.floor(quickIndices.length / 2)],
+          quickIndices[quickIndices.length - 1],
+          quickIndices.reduce((best, idx) => quickRows[idx].content.length > quickRows[best].content.length ? idx : best, quickIndices[0])
+        ])];
+        progress?.({ current: 0, total: rows.length, message: `Checking ${sample.length} Lorebook entries against the editor…` });
+        for (const index of sample) {
+          const actual = await readEditorRow(index);
+          const summary = quickRows[index];
+          const normalized = unique(actual?.keywords || [], 12);
+          if (clean(actual?.content, 24000) !== summary.content ||
+              normalized.length !== summary.keywords.length ||
+              normalized.some((keyword, i) => keyword !== summary.keywords[i])) {
+            trustNativeList = false;
+            break;
+          }
+        }
+      }
+
+      if (!trustNativeList) {
+        progress?.({ current: 0, total: rows.length, message: "Native list needs full editor verification; reading entries individually…" });
+      } else {
+        progress?.({ current: 0, total: rows.length, message: `Using verified list data for ${quickIndices.length}/${rows.length} Lorebook entries…` });
+      }
+
       for (let index = 0; index < rows.length; index += 1) {
-        progress?.({ current: index + 1, total: rows.length, message: `Reading entry ${index + 1}/${rows.length}…` });
-        const data = await captureRow(rows[index]);
+        // The editor is only needed where native cards omit keywords/content,
+        // or where the spot-check found that summaries aren't complete.
+        const summary = trustNativeList ? quickRows[index] : null;
+        const data = summary || await readEditorRow(index);
         const name = clean(data?.name, 50);
-        if (!name) continue;
+        if (!name || name !== expectedNames[index]) {
+          throw new Error("Lorebook entry editor changed during collection. No partial export was accepted.");
+        }
+        if (!summary || index % 25 === 0 || index === rows.length - 1) {
+          progress?.({ current: index + 1, total: rows.length, message: `Reading entry ${index + 1}/${rows.length}…` });
+        }
+        if ((index + 1) % 40 === 0) await sleep(0);
+        analyzedEntries.set(name, data);
         entries.push({
           key: name.toLowerCase(),
           name,
@@ -1313,6 +2002,24 @@
           capturedAt: Date.now()
         });
       }
+      // A total that is still correct does not rule out cards changing order.
+      // Compare row identities once more before marking the capture complete.
+      assertUnfilteredNativeEntries();
+      if (lorebookRoute()?.id !== route.id || lorebookRoute()?.page !== route.page) throw Error("Lorebook page changed during collection. No backup was replaced.");
+      const closingRows = findEntryRows();
+      if (closingRows.length !== expectedNames.length || closingRows.some((row, index) =>
+        clean(row.querySelector("[data-tooltip-content] > p.text-label-md, p.text-label-md.line-clamp-1")?.textContent, 50) !== expectedNames[index])) {
+        throw new Error("Lorebook entry list changed during collection. No backup was replaced.");
+      }
+      if (entries.length !== rows.length) {
+        throw new Error(`Only ${entries.length} of ${rows.length} Lorebook editor entries were captured; refusing an incomplete export.`);
+      }
+      // The entry count can change while each native entry editor is opened.
+      // Revalidate the header before allowing a replacement backup.
+      const finalCount = nativeEntryCountFromCounter();
+      if (finalCount !== statedTotal || findEntryRows().length !== statedTotal) {
+        throw new Error("Lorebook entry list changed during export. No partial backup was accepted.");
+      }
       progress?.({ current: rows.length, total: rows.length, message: `Read ${entries.length} entr${entries.length === 1 ? "y" : "ies"} with complete keywords.` });
       return { id: route.id, entries, complete: true };
     } finally {
@@ -1321,6 +2028,8 @@
   };
 
   DS.applyLorebookWorkflowTools = async function applyLorebookWorkflowTools(){
+    if (DS.state?.lorebookNativeCaptureActive || DS.state?.lorebookImportActive) return;
+    ensureAnalysisForCurrentLorebook();
     if (document.documentElement.dataset.dsLorebookExportHelper === "1") {
       DS.removeLorebookWorkflowTools?.();
       return;
@@ -1333,3 +2042,5 @@
     await ensureChatMenuShortcut().catch(()=>{});
   };
 })();
+
+}

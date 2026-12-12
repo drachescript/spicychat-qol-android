@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
+import 'package:crypto/crypto.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -57,7 +60,7 @@ class AppLogService {
       for (final entry in queued) {
         await _append(entry);
       }
-      await _append(_line('INFO', 'AppLog', 'Persistent diagnostics log ready'), urgent: true);
+      await _append(_line('INFO', 'AppLog', 'Persistent diagnostics log ready; diagnosticSchema=2; retention=two-rotating-files; previous buffered events may be lost on abrupt exit'), urgent: true);
     } catch (e, stackTrace) {
       debugPrint('[AppLog] init failed: $e');
       debugPrintStack(stackTrace: stackTrace);
@@ -171,10 +174,62 @@ class AppLogService {
     if (await file.exists()) {
       parts.add(await file.readAsString());
     }
-    return _redactShareableLog(parts.join());
+    return redactAndroidLog(parts.join());
   }
 
-  String _redactShareableLog(String text) {
+  // The write chain is the snapshot fence: no rotation or append can modify
+  // either source during the streaming worker. No full log allocation.
+  Future<Map<String, dynamic>?> stageDiagnosticExport() async {
+    await init();
+    await flush();
+    final file = _file;
+    if (file == null) return null;
+    final cache = await getTemporaryDirectory();
+    final random = Random.secure();
+    final id = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+    final stage = '${cache.path}/qol-export-stream-$id.pending';
+    final result = Completer<Map<String, dynamic>?>();
+    _writeChain = _writeChain.then((_) async {
+      try {
+        result.complete(await compute(stageRedactedAndroidLog, <String,String>{'path':file.path,'stage':stage}));
+      } catch (error, stack) {
+        result.completeError(error, stack);
+      }
+    });
+    return result.future;
+  }
+
+  Future<void> clear() async {
+    await init();
+    await flush();
+
+    final file = _file;
+    if (file == null) return;
+    final rotated = File('${file.path}.1');
+
+    final cleared = Completer<void>();
+    _writeChain = _writeChain.then((_) async {
+      try {
+        if (await file.exists()) await file.delete();
+        if (await rotated.exists()) await rotated.delete();
+        _file = File(file.path);
+        cleared.complete();
+      } catch (error, stack) {
+        cleared.completeError(error, stack);
+      }
+    });
+    await cleared.future;
+    await _append(_line('INFO', 'AppLog', 'Diagnostics log cleared'));
+  }
+
+  Future<String?> filePath() async {
+    await init();
+    await flush();
+    return _file?.path;
+  }
+}
+
+String redactAndroidLog(String text) {
     var safe = text.replaceAllMapped(
       RegExp(r'https?://[^\s"<>]+', caseSensitive: false),
       (match) {
@@ -192,23 +247,53 @@ class AppLogService {
     return safe;
   }
 
-  Future<void> clear() async {
-    await init();
-    await flush();
 
-    final file = _file;
-    if (file == null) return;
-    final rotated = File('${file.path}.1');
 
-    if (await file.exists()) await file.delete();
-    if (await rotated.exists()) await rotated.delete();
-    _file = File(file.path);
-    await _append(_line('INFO', 'AppLog', 'Diagnostics log cleared'));
-  }
-
-  Future<String?> filePath() async {
-    await init();
-    await flush();
-    return _file?.path;
+Future<Map<String, dynamic>?> stageRedactedAndroidLog(Map<String, String> input) async {
+  final file = File(input['path']!);
+  final stage = File(input['stage']!);
+  final plain = File('${stage.path}.txt.tmp');
+  var finished = false;
+  try {
+    final sink = plain.openWrite();
+    try {
+      for (final source in [File('${file.path}.1'), file]) {
+        if (!await source.exists()) continue;
+        var pending = '';
+        await for (final chunk in source.openRead().transform(const Utf8Decoder(allowMalformed: true))) {
+          pending += chunk;
+          var start = 0;
+          var end = pending.indexOf('\n', start);
+          while (end >= 0) {
+            sink.write(redactAndroidLog(pending.substring(start, end)));
+            sink.write('\n');
+            start = end + 1;
+            end = pending.indexOf('\n', start);
+          }
+          pending = pending.substring(start);
+          await sink.flush();
+        }
+        if (pending.isNotEmpty) {
+          sink.write(redactAndroidLog(pending));
+        }
+      }
+    } finally {
+      await sink.close();
+    }
+    final size = await plain.length();
+    if (size == 0) return null;
+    final compressed = size >= 1024 * 1024;
+    if (compressed) {
+      await plain.openRead().transform(gzip.encoder).pipe(stage.openWrite());
+    } else {
+      await plain.rename(stage.path);
+    }
+    final digest = await sha256.bind(stage.openRead()).first;
+    finished = true;
+    return {'path':stage.path,'name':stage.uri.pathSegments.last,'bytes':await stage.length(),
+      'originalBytes':size,'gzip':compressed,'sha256':digest.toString()};
+  } finally {
+    if (await plain.exists()) await plain.delete();
+    if (!finished && await stage.exists()) await stage.delete();
   }
 }

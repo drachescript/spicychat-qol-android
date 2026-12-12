@@ -1,246 +1,620 @@
-## 0.2.27
-- Removed automatic performance-emergency page reloads. Severe lag can escalate QoL to Maximum rendering, but reload/navigation remains user initiated.
-- Added a short chat-startup quiet window so initial history rendering can settle before nonessential QoL message decoration and reconciliation resumes.
-- Reset recent Long Task pressure when changing chats so startup lag from one route cannot immediately trigger performance escalation on the next.
-- Dedicated QoL background workers are no longer paused by the normal hidden-tab pause preference.
-- Bot Status pacing now waits through the extension background process instead of relying on a hidden Options-page timer, reducing Chromium background timer throttling during long scans.
-- Bot Status worker liveness now uses request/result activity as well as heartbeat state, with a longer hidden/throttled grace period before a helper is considered dead.
+# SpicyChat QoL changelog
 
-## 0.2.26
-- Improved bot-name cleanup so generic labels and decorative wrapper text are less likely to replace a real character name in saved/discovered metadata.
-- Added a bounded browsed/discovered-bot index that can feed Bot Status Center from normal browsing without storing chat history.
-- Added an opt-in desktop-only **Less Like This after block** action, kept separate from the existing Dislike-on-block option.
-- Added adaptive large-chat performance escalation using mounted-message count, DOM size, heap usage when available, and recent Long Tasks so very heavy chats can move into the strongest performance tier sooner.
-- Changed large Settings/backup manager paging to start at 10 items at a time, with clearer Show more / first / all controls where applicable.
-- Added per-device Account Sync rules: two-way, upload/source-only, download/cloud-only, or manual, plus category/key selection and explicit Upload Settings / Download Settings actions.
-- New QoL accounts default to source/upload-only while newly linked devices default to cloud/download-only, reducing the chance that a fresh device overwrites existing cloud settings before its sync rules are chosen.
-- Strengthened Account Sync conflict handling, including revision observation before retrying and merge-aware handling for set-like block/filter lists.
+Current release series (v0.3 and newer). Older releases: [Legacy changelog](CHANGELOG-LEGACY.md).
 
-## 0.2.25
-- Added a shared device-capability registry for desktop browsers and the Android/WebView app so QoL can distinguish normal current-page tools from features that require real browser tabs, helper tabs, bulk operations or desktop background automation.
-- Android now treats second/helper-tab workflows and bulk tools as unavailable at runtime while preserving the user's actual saved preference. A desktop-only option can remain ON for desktop without Android syncing or saving a fake OFF value over it.
-- Kept styles, chat appearance, editing/creator tools, presets and normal current-page controls Android-capable by default; only features with a real platform requirement are made dormant.
-- Added Android Settings compatibility hints: unsupported controls stay visible but are dimmed/disabled with a Desktop only explanation, making it clear that the saved value is being preserved rather than deleted.
-- Added device filters and compatibility badges to the Features catalogue, including Works on this device, Desktop only, Android supported and Unavailable here views plus Partial on Android states for mixed features.
-- Connected the Account & Sync page to the live Cloudflare/D1 service at `syncqol.drache.uk`: create a QoL account, link another device with a one-use 10-minute code, sync automatically after linking, sync on demand, pause/resume, list devices and revoke other linked devices.
-- Device credentials stay local in a separate non-backup storage record; Cloudflare stores only the server-side token hash. Normal QoL backups continue to exclude account/device credentials.
-- Automatic sync sends only logical setting keys that changed instead of rebuilding/uploading the full settings document after every edit. Periodic/startup pulls use revisions so other devices' changes arrive without Android switching unsupported desktop preferences off.
-- Backup metadata now records the compatibility schema and source platform without including the local device/account identity, and diagnostics report the current platform plus how many saved preferences are dormant on this device.
-- Registered the new shared platform capability runtime in both the manifest and full-build module metadata so release verification includes it.
-- Made **Automatically use stronger performance mode on very large chats** default ON for new/unsaved settings.
-- Shrunk the floating large-chat folded-message control into a much lighter utility strip with smaller text, buttons, padding and shadow.
+## 0.3.23
+- Fixed an issue with chat backgrounds not saving or restoring correctly on Android.
+### Options & performance
+- Reorganized Options and added local layout profiles.
+- Simplified Quick diagnostics.
+- Added customizable chat keyboard shortcuts.
+- Reduced repeated listing and mobile chat work.
+- Added document and route-specific performance reporting.
 
-## 0.2.24
-- Renamed the old version-scoped `content/qol23-ui-fixes.js` runtime file to the permanent `content/ui-layout-fixes.js` name and updated build metadata so future releases do not carry a stale 0.2.23 filename.
-- Fixed stacked chat centering so the native composer bubble measures the current message lane and follows the same horizontal center/width instead of being pushed right by left-side composer controls; mobile keeps the native compact layout.
-- Settings now autosave by default: toggles/selects save almost immediately, text and number fields debounce briefly, pending edits flush on blur/page close, and **Save now** remains as an explicit force-and-verify safety action.
-- Live settings storage is now granular (`dsSettingV1:*`) instead of rewriting one large `settings` object for every option change. Normal autosave only serializes the setting(s) that changed; the full logical settings object is assembled only when existing backup/export/import/runtime code actually asks for it.
-- Added a tiny last-batch safety record for autosave and kept the old monolithic settings object as a migration fallback rather than destructively deleting it during the v0.2.24 transition.
-- Feature-catalogue collapsed categories are now a normal backed-up QoL preference using stable category IDs, so backup/export/import restores the layout and category label wording can change without losing the remembered state.
-- Feature catalogue categories remember whether you left each group expanded or collapsed, save through the same granular autosave path, survive immediate Settings closes, and are preserved across search/filter/sort rerenders; new categories still default to expanded.
-- Strengthened long-chat Performance Mode with safe DOM windowing: older message cards stay in SpicyChat's DOM but are folded out of layout/paint once a chat becomes large, while the newest 40-70 messages remain active depending on performance mode.
-- Added a small large-chat performance bar with Show older / Show all / Fold old controls so hidden history can be revealed in chunks without deleting or rewriting any messages.
-- Added a manual Refresh chat performance action that snapshots the current composer text to QoL-only session storage, reloads the chat, restores the draft only when the native composer is empty, and returns to the bottom. It refuses to refresh while a generation is still running.
-- Long chats now give SpicyChat's native message render/streaming a 0.95-1.4 second quiet period before nonessential QoL message decorators resume, with the resume scheduled through requestIdleCallback when available.
-- Windowed old messages are skipped by shared QoL message-enhancer scans, and visible older messages use stronger animation/transition/shadow/filter suppression while Performance Mode is active.
-- QoL deliberately does not intercept, debounce, or rewrite SpicyChat's own chatDraft sessionStorage writes; the separate refresh snapshot is only a safety net for the explicit performance reload button.
+### Settings
+- Grouped S.AI Toolkit and SC Creators compatibility in General.
+- Moved chat Lorebook tools to Personas & Memory and gave creator wording review its own section.
+- Clarified community wording warnings and fixed inconsistent warning lists.
 
-## 0.2.23
-- Reduced Bot Status stale-refresh finish stalls by persisting only touched availability/archive IDs through a service-worker merge, avoiding full-state re-normalization, skipping unchanged multi-megabyte archive rewrites, yielding between commits, and deferring heavy Saved-manager/storage-usage refreshes.
-- Suppressed duplicate Options-page storage-change reprocessing for Bot Status commits so the same large state is not normalized and rerendered again immediately after it was saved.
-- Unavailable-bot cleanup now writes and verifies a compact recovery ledger before removing active memberships; if recovery cannot be verified, cleanup is cancelled and no IDs are removed.
-- Confirmed-unavailable cleanup no longer erases completed Less Like / Dislike history or creator seen-history. Unfinished bulk queues are cleaned, while historical evidence is preserved.
-- Cleaned unavailable bots remain tracked through the recovery ledger even when no rich saved copy exists, and memberships are automatically restored if a later Bot Status check confirms the bot is available again.
-- Fixed Bot Status scan-speed labels to match the actual 600/450/350 ms Safe/Normal/Fast pacing values.
-- Kept bulk Stop recommending / Less Like on the validated dedicated API-only recommendation helper and made large jobs substantially faster without adding concurrency.
-- Replaced fixed Less Like pacing with centralized adaptive serial pacing: 750 ms default start, gradual success-based step-down to 350 ms, and immediate slowdown/backoff on 429, 5xx, network, or timeout signals.
-- Removed the apparent every-25-item stall by moving expensive full Less Like history compaction from every 25 successes to a 500-item / 5-minute checkpoint while retaining a crash-safe per-success journal.
-- Added bounded retry/backoff for explicitly retryable Less Like failures while never retrying successful 2xx responses or ambiguous POST failures that may already have reached Recombee.
-- Added durable bulk Less Like job checkpoints with job ID, queue position, totals, failures, pacing state, and resumable pending work; input IDs are deduplicated before execution.
-- Throttled Less Like progress UI and availability/job-state persistence so multi-thousand-bot jobs do not rebuild or rewrite large state after every success.
-- Added Less Like run statistics for attempted/succeeded/failed/retried/skipped/duplicates, elapsed time, ETA, current interval/state, recent median POST latency, 429/5xx counts, and queue position.
-- Reused the already-ready recommendation worker during a bulk run instead of repeatedly revalidating the same helper before every bot.
-- Fixed the public bot-profile Export button stretching across the whole profile column; it now stays a compact content-width control.
-- Fixed stacked chat layout to use one centered shared message lane with matching user/AI card widths, matching the older Stylist-style behavior instead of only aligning one edge.
-- Hid the Quick Panel entirely when the current route has no enabled/usable panel controls, so pages such as `/chats` no longer show an empty “SpicyChat QoL” shell.
+### Chat export
+- Fixed an issue with Chat Export using outdated messages after the conversation changed.
+- Added clearer warnings for incomplete exports.
 
-## 0.2.22
-- Fixed periodic freezes while SpicyChat's persona picker is open by putting QoL into a low-impact modal pass instead of repeatedly running the full chat runtime.
-- Persona Organizer no longer re-appends already correctly ordered picker rows or rebuilds unchanged local folder/note metadata on every pass.
-- Centered the optional stacked chat column inside SpicyChat's native message lane instead of leaving the stacked bubbles visually offset to the left.
-- “Show full bot descriptions on cards” now removes the native line clamp completely instead of stopping at five lines, so the full description is readable without hover.
-- Clarified the existing chat appearance controls: custom backgrounds, bubble/text colors, font families, global chat text size, and line spacing are already available under Appearance & Interface.
-- Fixed the Bot Status helper reload loop caused by treating `?dsQolBotStatusWorker=1` as permanent worker identity after SpicyChat's Home router removed the query marker.
-- Bot Status workers now keep durable background tab/session identity, send a 3-second heartbeat, tolerate the router URL rewrite, and only get replaced after an actual request/liveness timeout with restart backoff.
-- Added a dedicated `worker:bot-status` runtime plan so Bot Status helpers skip normal listing/UI processing; exact-message-count and generation-metadata bridges are also skipped on worker bootstrap.
-- Tuned serial Bot Status pacing to 600 ms Safe / 450 ms Normal / 350 ms Fast while retaining adaptive 429/5xx backoff.
-- Expanded diagnostic module fingerprints to include Options, Bot Status worker management, runtime-plan and background-worker coordinator code so future Inspector captures can identify which worker code actually changed.
-- Fixed the Changelog staying on “Loading changelog...” indefinitely in the Android app by using the native bundled-text bridge directly with bounded fallbacks.
-- Reverted QoL's mobile message-edit textarea resizing so SpicyChat controls the editor height again, fixing edited messages collapsing into a tiny scrollable text box on Android.
-- Kept the separate mobile send-button wrapper fix without changing message-editor sizing.
+### Personas
+- Added sorting by saved message counts and improved Persona usage statistics using Your Stats history. <!-- qol-setting:enablePersonaOrganizer -->
+- Added a folder manager for creating folders and organizing multiple Personas at once. <!-- qol-setting:enablePersonaOrganizer -->
 
-## 0.2.21
-- Added opt-in anonymous Bot Status Center contributions to the public SpicyChat Archive review queue. Public submissions go to `/api/submissions/bot-status` and never use or expose the private archive-import token.
-- Public Archive contributions send only saved bot snapshots plus a locally generated, one-way hashed random extension-install identifier for basic anti-spam/rate limiting; chats, personas, Favorites/Later membership, settings, account data, cookies, and SpicyChat login/session data are not included.
-- Public contributions remember per-bot fingerprints locally, send all saved copies on the first submission, default to new/changed copies afterwards, and retain the latest pending submission ID/status for the Bot Status Center UI.
-- Added direct Bot Status Center → SpicyChat Archive upload to `https://spicychat-archive-import.dragongraf.workers.dev/api/imports/bot-status`, with gzip, Bearer-token authentication, a Worker health test, a 60 MB safety limit, and automatic chunking for unusually large exports.
-- Archive import tokens are stored only in extension local storage and are never included in QoL backup/export/import payloads.
-- Archive upload remembers per-bot fingerprints, shows how many saved copies changed since the last upload, sends all copies on the first run, and defaults to new/changed copies afterwards; a full resend remains available and local Bot Status copies are never deleted after upload.
-- Added Refresh stale bots with configurable 1/7/14/30-day age, plus Safe/Normal/Fast serial Bot Status scan pacing and automatic backoff on HTTP 429/5xx responses.
-- HTTP-200 empty character objects are now unavailable candidates first and require a second independent empty-object result before becoming confirmed unavailable / cleanup-eligible.
-- Bot Status helper identity is hardened across router URL changes/reloads, and worker/run lifecycle telemetry now records opens, ready/lost/restart state, item outcomes, and completion.
-- Large Bot Status scans throttle Options-page progress repainting and avoid changing saved-copy timestamps when the bot snapshot itself did not change.
-- Added a Bot Status Center → SpicyChat Archive export for saved bot copies as compressed `.json.gz`.
-- The archive export uses a versioned schema, preserves snapshot timestamps and historical availability observations, and is designed for repeat/import-and-dedupe workflows by bot ID.
-- Exported unavailable/private/404-style results are explicitly historical observations only; the archive importer must still verify current status and keep its own repeated-404 deletion rule authoritative.
-- The export is conservative: it includes public/Bot Status snapshot fields and safe public revision history, but excludes manual creator/editor backups, local private notes, folder/tag organization, and other personal list metadata.
-- Large exports stream records directly into gzip so thousands of rich saved copies do not require a second giant uncompressed JSON string in memory.
+### Performance & compatibility
+- Reduced unnecessary startup work in Bulk Dislike helper tabs.
+- Improved Favorites collection migration recovery and saved Memory checks.
+- Added a private model metadata backup format with better account and source tracking.
+- Improved Persona backup verification and shared Android compatibility.
 
-## 0.2.20
-- Fixed Bot Status Center slow starts and scans getting stuck on a single bot.
-- Bulk status scans now use one background SpicyChat Home helper, continue past temporary API/auth problems, and avoid repeated large saves during a scan.
-- Added a Check unchecked bots option for finishing interrupted scans or checking newly discovered chats.
-- Made tracked status results, saved bot copies, and confirmed deleted-bot recovery clearly separate.
-- Improved Saved Bots & Lists performance and fixed missing bot pictures and false update notices caused by avatar/creator formatting differences.
-- Chat List Load all now stays API-only, keeps visible progress while it runs, and no longer silently falls back to native Load More.
-- After one complete chat import, Load all becomes an incremental Refresh chats that stops at already-known history; Full rescan remains available for repair.
-- Added lightweight background-job coordination so chat imports, Less Like, and Bot Status do not send their API requests at the same instant.
-- Reduced Stop recommending / Less Like per-bot storage churn, added detailed timing telemetry, and use a lighter /chats helper when a known-good Recombee token is already cached.
-- Fixed Refresh duplicate matches changing already-checked bot statuses to Unknown.
+## 0.3.22
 
-## 0.2.19
-- Added an optional stacked chat layout and fixed its missing Settings switch.
-- Improved Stop recommending / Less Like with one background helper, faster startup, reliable bulk processing, clearer progress, and fewer retries.
-- Less Like now skips invalid or unavailable bots and can clean confirmed deleted bots out of active saved lists.
-- Improved Bot Status Center with faster bot availability checks, better saved names/descriptions, and safer deleted/private detection.
-- Added a Deleted / Unavailable Saved Bots recovery view with saved bot details and old chat links when available.
-- Added Bot Recovery Assistant to planned features for rebuilding deleted bots from saved data and old chats.
-- Saved bot copies now refresh only when live bot data is still available.
-- Added cleanup for broken saved bot records without deleting archived/recovery copies.
-- Fixed expanded long descriptions in My Creations.
-- Added an automatic check for missing Settings switches.
+### Bulk Dislike and performance
+- Fixed an issue with Bulk Dislike only doing 1 bot at a time.
+- Improved Bulk Dislike performance and queue reliability.
+- Improved Settings loading and responsiveness.
 
-## 0.2.18
-- Fixed API-only Chat Export authentication on long chats by keeping the MAIN-world auth bridge available for Chat Export and starting it early enough to capture SpicyChat's authenticated message-history request.
-- Stopped Chat Export from blindly repeating the same unauthenticated 401 request and added a clearer auth-capture error.
+### Favorites, collections and Later
+- Updated Favorites, Later and Recovered to work with the new Favorites collections.
+- Added bulk copying of Favorites to Later and QoL folders without unfavoriting bots.
+- Keep and import older Favorites backups, even when bot details are missing.
+- Use saved Archive bot details to sort and filter Recovered Favorites.
+- Added an option to copy excess Favorites to Later.
+- Added bulk assignments to existing or new native collections, with pause and resume support (experimental).
+- Fixed empty spaces left by hidden cards in Favorites and improved Listing Refill. <!-- qol-setting:autoFillListings -->
+- Paused the old bulk unfavorite tools on the new Favorites layout. <!-- qol-setting:enableFavoritesRecovery -->
+- Added a separate scan for native Favorites and collection memberships. <!-- qol-setting:showFavoritesScanButton -->
+- Added two-way merging between native collections and QoL folders.
+- Automatically split Favorites into numbered collections, with a preview before applying changes.
+- Updated Recovered cards to match the native Favorites layout.
+- Improved Favorites scanning and partial scan reports.
+- Fixed missing tags in Recovered and added a Missing tags filter and metadata refresh.
+- Added collection suggestions based on saved bot tags and Archive data.
+- Added recovery for interrupted Favorites scans on desktop.
+- Recovered now combines native Favorites, collections and saved history without duplicates. Added filters for collections and membership status.
+- Removed QoL's 2,000-bot collection size limit. Actual native collection limits are still unknown.
+- Added rules to suggest collections for newly observed Favorites. Assignments require confirmation.
 
-## 0.2.17
-- Fixed Chat Export:
-  - Fixed Copy / Export controls not appearing where enabled.
-  - Fixed older messages not automatically loading before export.
-  - Fixed exports stopping early when SpicyChat took longer to load a history batch.
-  - Improved long-chat capture, progress/cancelling and available bot info.
-  - Exporting now pauses interfering QoL message tools while the chat history is loading.
-  - Confirmed working on a 600+ message chat.
-- Added an opt-in Mini Panel counter for messages currently shown in a chat.
-- Added separate font choices for normal text, actions and dialogue in AI/user chat bubbles.
-- Added an optional horizontal expander for cut-off bot names.
-- Added an optional page-number box above chatbot listings.
-- Improved mobile message editing and fixed the oversized mobile send-button wrapper.
-- Improved Quick Dislike helper reuse.
+### Personas
+- Added private QoL names for Personas without changing their actual names or AI context. Search names, notes and folders in the Persona list and picker.
+- Added ascending and descending name sorting, sorting by QoL name, observed chat usage and recent use. <!-- qol-setting:enablePersonaOrganizer -->
 
-## 0.2.16
-- Fixed Bot Organizer folders/status/notes and its organize button crowding native card titles and creator names.
-- Fixed Bot Organizer sometimes using the card description instead of the bot name.
-- Bot Organizer backups now include folder definitions and its organizer settings, including empty folders.
-- Fixed Listing Refill repeatedly opening later pages when the current listing has no next page.
-- Fixed bot creation dates getting cut off on some cards and stopped the date layout fix from being reapplied to the same cards over and over.
-- The `...` pagination control is now a page-number box. Type any page from 1 to 20,000 and press Enter.
-- Added an estimated last-page shortcut when SpicyChat reports more results than its normal pagination shows.
-- Reduced repeated card/listing work, notification state changes and profile-name rewrites found with the Diagnostic Extension.
-- Listing Refill now rejects obvious blocked/duplicate cards before building them, spaces out page loads more, and pauses after repeated very low-yield pages until you scroll farther.
-- Reduced more same-value button, grid and performance-class writes.
+### Community fixes
+- Improved protection against the native sidebar disappearing.
+- Improved startup and settings recovery on Chrome and Firefox.
+- Improved chat background and picture saving across tabs.
 
-## 0.2.15
-- Fixed bot names disappearing on Android/WebView when Bot Organizer was enabled.
-- Cleaned up Support Information so it only shows the normal QoL version and correctly detects Android/WebView when the page runtime does not answer.
+### Performance and diagnostics
+- Reduced unnecessary storage writes and card filtering during Favorites scans.
+- Protected saved Favorites and Later details from storage cleanup.
+- Improved diagnostics for paused tabs and tabs that need refreshing after an extension update.
 
-## 0.2.14
-- Quick Dislike now waits for normal SpicyChat inactivity. Using SpicyChat resets the timer, and an already-running dislike finishes before the queue waits again.
-- Quick Dislike jobs now survive restarts better, avoid repeating completed ratings, retry temporary failures, and clean up leftover helper tabs.
-- Listing Refill now keeps later pages cached for about 20 minutes and reuses unused cards from page 2, 3, 4, etc. before opening another helper page.
-- Listing Refill also handles filtered/duplicate-only pages better, waits for SpicyChat/Typesense retries, and cleans up helpers when they are no longer needed.
-- Added optional listing filter stats with a more detailed breakdown of what QoL filtered.
-- Pinned Memory reorder now supports drag & drop, keeps the scroll position while moving entries, and is more patient with SpicyChat's pin/unpin updates.
-- Added optional bot creation dates on cards and bot profiles.
-- Improved Language Filter for mixed-language cards where the title and description do not match.
-- Fixed expanded bot-card descriptions still being visually clipped.
-- Cleaned up Settings, Data & Backup, Help and the feature guide.
-- Reduced more repeated listing, chat-list, Lorebook, sidebar and Exact Message Count work found with Dragon's SpicyChat Diagnostic Extension.
+### Context and saved Memories
+- Added a customizable context meter with color-coded warnings. Shows captured context usage when available. <!-- qol-setting:contextWarningShowMeter -->
+- Added an optional saved Memory counter with manual refresh. <!-- qol-setting:showSavedMemoryIndicator -->
 
-## 0.2.13
-- Reworked Listing Refill so cards are checked against blocks, tags, words, creators, language rules, native filters, Smart Filters and duplicates before they are inserted.
-- Listing Refill now keeps walking later pages when a page has nothing usable instead of stopping early.
-- Improved Language Filter for short/non-English titles and improved case-insensitive blocked-word matching.
-- Added `kitten` to the optional Creator Moderation Warnings list.
-- Fixed full Lorebook export missing short entries and made the hidden export helper more reliable.
-- Improved Firefox/Opera file downloads for Lorebook exports, bot backups, chat exports, Memory exports and other QoL downloads.
-- Added automatic SpicyChat beta/experimental capability detection for Public Lorebooks and Story Mode.
-- Added safer route handling for beta Story Mode and public Lorebook pages.
-- Context Keeper keeps the new Remove all control and lets manually added details choose a category.
-- Reduced more repeated sidebar, Lorebook and message-edit work found with Dragon's SpicyChat Diagnostic Extension.
-- `features.md` is now the normal feature list instead of another version history.
+### Chat stability
+- Improved historical model display using saved generation details and S.AI Toolkit labels, when available. <!-- qol-setting:showGenerationModel -->
+- Improved automatic Persona assignment and Discovery Beta compatibility.
+- Added local Lorebook drafts for individual Group Chat participants (manual use only).
+- Group chats use manual image generation instead of automatic image queues.
+- Improved typing while the AI responds. Continue Queue stops during automatic image generation. <!-- qol-setting:allowTypingWhileAiResponding -->
 
-## 0.2.11
-- Added a SpicyChat beta-access setting for accounts that already have access to beta features.
-- Added one-click Windows build helpers and restored the Full modular build metadata used by release/dev builds.
-- Context Keeper got Remove all and a category selector for manually added details.
-- Lorebook JSON export now collects full Details + Entries data, including full keyword lists.
-- Improved Listing Refill on moving pagination windows and duplicate/filtered pages.
-- Added per-favorite-creator discovery overrides for Opened, Later, language and normal filter rules. Explicit blocks still win.
-- Added the built-in **Hard no-control + formatting** OOC preset.
-- Improved the option that keeps the message box usable while the AI is responding.
-- Cleaned Chrome/Firefox packages so repo/build-only files are not shipped.
-- Bulk Dislike now reuses one helper tab, retries temporary failures, and pauses while offline.
-- Reduced repeated chat/list/editor work and other no-op updates found with Dragon's SpicyChat Diagnostic Extension.
+## 0.3.21
 
-## 0.2.1
-- Added Persona group filtering/sorting inside the in-chat Persona picker.
-- Fixed the compact mobile/WebView model picker losing normal model rows.
-- Full-size bot images can animate even when normal animation reduction is enabled.
-- The popup can block a bot directly from its `/chatbot/<id>` profile page.
-- Improved Listing Refill protection against stale filters and native tag-filter changes.
-- Added proper Bot Version History for creator-controlled chatbot changes, with compare, rename, delete and safe restore.
-- Kept visibility/review/stats changes out of Bot Version History so they do not create junk versions.
-- Updated Help/GitHub links and started the internal Lite/custom build structure.
-- Reduced a few more repeated listing/message updates found with Dragon's SpicyChat Diagnostic Extension.
+### Automatic image generation
+- Added Auto Image Generation controls to generate images after replies, at a chosen interval, or with IMG now.
+- Added an experimental queue for 1–10 images. Group chats use the manual participant picker. <!-- qol-setting:showAutoImageInlineButton -->
 
-## 0.2.0
-First v0.2 release after the long 0.1.x development/testing cycle.
+### Smoother chatting and browsing
+- Reduced background work when the mobile Bot Organizer is disabled.
+- Improved chat background and custom picture performance. <!-- qol-setting:enableChatBackgrounds -->
+- Reduced unnecessary bot archive checks when opening chats.
+- Improved typing and scrolling performance in chats and bot listings.
+- Improved performance reports.
+- Improved Persona editor performance and fixed older avatar reads replacing new edits.
+- Improved chat list performance and fixed pop-out and rename shortcuts targeting the wrong chat.
+- Reduced memory usage of Chat Index and Chat Search. Old search highlights clear when switching chats. <!-- qol-setting:showChatSearch -->
+
+### Safer automatic tab cleanup
+- Improved Auto-AFK and duplicate-tab cleanup to protect active chats, drafts, pending edits and protected tabs.
+
+### Language filtering and Discovery
+- Expanded language filtering to 39 languages, including Malay and Indonesian. <!-- qol-setting:enableLanguageFilter -->
+- Improved language detection for Cyrillic, Arabic and Devanagari scripts. Uncertain matches stay visible.
+- Added optional historical language review using downloaded Archive metadata.
+- Added Discovery tag suggestions based on saved chat history.
+
+### Personas and Story Dashboard
+- Improved Persona sorting and picker performance for large collections. <!-- qol-setting:enablePersonaOrganizer -->
+- Improved Storydate and RP State Tracker saving across tabs.
+- Full Persona Backup now works independently of the Persona Organizer interface.
+- Reduced background work when Persona Organizer is disabled.
+- Preview automatic Persona rules for up to 100 previously observed bots, including conflicting rules. <!-- qol-setting:autoPersonaRules -->
+- Added manual Persona rotation suggestions based on saved chat usage. <!-- qol-setting:rememberLastPersonaPerBot -->
+- Restored adjustable Story Dashboard side panels, preferred gallery previews and conversation preference backups. <!-- qol-setting:enableStoryDashboard -->
+- Restored the Story Dashboard guard against unwanted QoL Persona switches. <!-- qol-setting:enableStoryDashboard -->
+
+### Custom Pictures
+- Picture Library now loads eight previews at a time. <!-- qol-setting:enableCustomPictureLibrary -->
+- Improved picture backups and preferred gallery portraits. Manual chat portraits take priority. <!-- qol-setting:enableCustomPictureLibrary -->
+- Improved picture saving across tabs and added in-page removal and reassignment confirmations.
+
+### Lorebooks, Memory and folders
+- Improved chat folder saving, renaming and deleting across tabs. <!-- qol-setting:enableChatOrganizer -->
+- Fixed outdated Context Keeper data after switching chats. Automatic local Lorebook Recall pauses in Group Chats. <!-- qol-setting:enableContextKeeper -->
+- Fixed Local Lorebook Recall when other reply tools are disabled.
+- Fixed bot backups and imports mixing up Title, Description, Personality and Scenario. Recreate affected older backups. <!-- qol-setting:botBackupToolsEnabled -->
+- Fixed Lorebook backup and import controls showing the wrong editor tab.
+- Improved Memory Pack editing and removal with non-blocking confirmations. <!-- qol-setting:enableBulkMemoryManager -->
+- Restored support for more than 10,000 Smart Folder assignments and more than ten folders per conversation. <!-- qol-setting:enableChatOrganizer -->
+
+### Chat Export and Your Stats
+- Improved historical model recovery in Chat Export using saved generation details. Unknown models are not guessed. <!-- qol-setting:chatExportIncludeGenerationDetails -->
+- Fixed zero message counts showing as unknown and clarified Research Export message counts.
+- Improved Full Research Export history retrieval and incomplete-history detection.
+- Clarified Fresh and incremental export options.
+- Added optional local engagement summaries with adjustable message thresholds.
+- Improved recovery of saved generation details after storage errors.
+
+### Storage and reliability
+- Reduced background checks when Chat Nudges and creator notifications are disabled.
+- Improved support reports for loaded and disabled features.
+- Improved Settings and Cloud Sync reliability across tabs and during storage errors.
+- Improved conversation preference, picture and Memory Pack recovery.
+- Replaced more blocking confirmations with in-page dialogs.
+
+## 0.3.20
+
+### Multi-tab performance (experimental)
+- Improved chat list and page update performance.
+- Added experimental multi-tab workload management. Active and protected chats keep priority. <!-- qol-setting:adaptiveTabLifecycle -->
+- Reduced unnecessary saved-list refreshes and memory usage.
+- Replaced blocking folder removal confirmations with in-page dialogs.
+- Improved multi-tab performance diagnostics.
+- Reduced unnecessary background timers and message updates while tabs are hidden.
+- Added optional adaptive background resource saving for desktop tabs with adjustable idle pacing. <!-- qol-setting:adaptiveTabLifecycle -->
+
+### Chat & startup reliability
+- Improved Keep my current chat position while typing on desktop and mobile. <!-- qol-setting:keepChatPositionWhileTyping -->
+- Improved extension update recovery and Firefox compatibility.
+- Prioritized recently used tabs when loading optional tools.
+
+### Browser startup & Research Export
+- Replaced Research Export's blocking confirmations with in-page dialogs, including Resume and Fresh. <!-- qol-setting:showBulkChatResearchExport -->
+- Improved startup performance with many tabs open. Update notices wait until a tab becomes visible.
+- Reduced optional background work during Research Export.
+
+### Runtime performance
+- Improved profile, card-filtering and chat-header performance.
+- Improved diagnostics for filtering, storage and API wait times.
+
+### Chat interface
+- Fixed extra blank space below replies when typing on mobile with the native chat header kept visible.
+- Added a separate option to hide the rating star under AI replies. <!-- qol-setting:hideChatReplyRatingButton -->
+
+### Personas & historical metadata
+- Added optional saved Persona usage history and bot-specific Persona suggestions, including Android. <!-- qol-setting:rememberLastPersonaPerBot -->
+- Fixed historical model recovery in Chat Export using matching saved message details.
+- Improved Archive-assisted Persona suggestions and conflicting-tag warnings. <!-- qol-setting:autoPersonaRules -->
+
+## 0.3.19
+
+### Chat composer fixes
+- Moved formatting shortcuts above the native message box to prevent overlapping text and buttons. <!-- qol-setting:showFormattingToolbar --> <!-- qol-setting:allowTypingWhileAiResponding -->
+
+### Chat folders
+- Improved chat folder saving across tabs and removed old Smart Folder assignment limits. <!-- qol-setting:enableChatOrganizer --> <!-- qol-setting:enableChatSmartFolders -->
+
+### Storage & recovery
+- Improved settings, folder and Cloud Sync recovery when saved data cannot be read correctly.
+- Added local recovery for generation details that fail to save.
 
 ### Chat & roleplay
-- Added Context Keeper, Storydate/Internal Day Tracker, RP State Tracker, RP Format Repair, chat search/bookmarks, message tools, formatting helpers and better chat exports.
-- Improved long-chat behavior and reduced repeated full-history work.
+- Added the Active NPC Control OOC preset. Existing users can add missing defaults without replacing custom presets. <!-- qol-setting:addDefaultOocTemplates -->
+- Reworked Auto IMG with Start/Stop controls, a reply interval and IMG now. Works even when QoL hides the native image button; normal image limits apply. <!-- qol-setting:showAutoImageInlineButton --> <!-- qol-setting:autoImageEveryReply -->
+- Added optional desktop Story Dashboard side panels and a guard against unwanted QoL Persona switches. <!-- qol-setting:enableStoryDashboard -->
+- Added local conversation-specific style and Persona preference backup and import. <!-- qol-setting:enableConversationStyleProfiles -->
+- Added preferred character gallery images as fallback portraits and improved picture backup handling. <!-- qol-setting:enableCustomPictureLibrary -->
 
-### Memory, Personas & Lorebooks
-- Added bulk Memory tools, Memory export/import, Persona organization/backups and the Local Persona Library.
-- Added Lorebook entry management, backups/history, multi-entry editing and Wiki/Web importing.
+### Chat export & performance
+- Improved Chat Export recovery of historical model details from local saved data. <!-- qol-setting:chatExportIncludeGenerationDetails -->
+- Improved chat folder performance.
 
-### Creator tools
-- Added chatbot backups/history, Draft History, Save & Stay / Save & Chat, Creation Audit, My Creations tools and creator helpers.
-- Backup restores fill the normal SpicyChat editor for review instead of silently saving/publishing.
+## 0.3.18
 
-### Discovery, saved bots & blocking
-- Added Saved Bots Hub, Bot Organizer, Recently Seen, Favorite/Later/Opened tools, Smart Filters, language filtering, exact message counts and more listing controls.
-- Blocking and dislike tools were expanded, with dislike-on-block kept opt-in.
+### Generation metadata & performance
+- Fixed delayed or failed generations being incorrectly attributed in model details and quota tracking.
+- Reduced unnecessary generation detail and context meter updates.
 
-### Performance, compatibility & backup
-- Reduced repeated DOM/listing/chat work, especially on large pages and long chats.
-- Added Firefox/Opera/Android/WebView compatibility fixes and optional Dragon's SpicyChat Diagnostic Extension support.
-- Expanded backup/import, local data-health checks and support/performance reports.
+### Settings & documentation
+- Changelog entries can now open and highlight their related Settings option.
 
-## Older 0.1.x development history
-The 0.1.x builds were rapid development/test builds before v0.2, so the old per-build wall of notes has been condensed here.
+## 0.3.17
 
-- Started with the basic QoL toggle, premium cleanup, opened-chat tracking, card hiding/blocking and early OOC/chat-list tools.
-- Added Later/Favorites/creator favorites, saved-list managers, bot/card filters, language filtering and Listing Refill.
-- Added Persona quick switching, Persona Manager/Local Persona Library and more mobile/Android support.
-- Added Memory Manager, Context Keeper, Storydate, RP State Tracker and more chat tools.
-- Added Bot Organizer, Saved Bots Hub, Bot Status Center, bot/profile backups and creator workflow tools.
-- Added Lorebook tools, backups, entry management, exports and Wiki/Web import.
-- Added chat search/bookmarks/export, message quick actions, formatting helpers, custom chat appearance and Soundscapes.
-- Added Smart Filters, My Creations filters/audits, recommendation helpers and creator-follow tools.
-- Added performance modes, route-aware scheduling, hidden-tab pausing and a large number of no-op/repeated-work reductions.
-- Added Firefox/Opera compatibility work, safer package/download handling and AMO-safe DOM rendering.
-- Added selective backup/import, recovery snapshots, data-health checks and support diagnostics.
-- Added modular Full/Lite build preparation and the release/dev build tooling used by the current v0.2 branch.
+### Performance & reliability
+- Improved Android settings refresh and saved-list recovery.
+- Improved card filtering performance, especially on Android.
+- Improved browser Cloud Sync to prevent saved lists being cleared by incomplete data.
+
+### Chat & roleplay
+- Added Casual Text Chat Mode as a built-in OOC preset and optional per-chat style profiles for manual or Send-time guidance. <!-- qol-setting:addDefaultOocTemplates --> <!-- qol-setting:enableConversationStyleProfiles -->
+- Added an optional Story Dashboard with Memories, read-only Rulebook meters, Persona references and shortcuts to story tools. <!-- qol-setting:enableStoryDashboard -->
+- Added character assignments, expression labels, filters and preferred images to Picture Library. <!-- qol-setting:enableCustomPictureLibrary -->
+- Added an option to automatically request an image after each new AI reply, with per-chat overrides. <!-- qol-setting:autoImageEveryReply -->
+- Added an optional 1–10 Continue queue with cancellation, hidden-tab pause and resume, and compact chat controls. Normal generation limits apply. <!-- qol-setting:enableContinueQueue -->
+
+### Chat export
+- Added optional native Memories to normal Chat Export. Censored exports omit Memory content. <!-- qol-setting:chatExportIncludeNativeMemories -->
+- Fixed complete chat exports being marked incomplete due to differences in the native message count.
+- Improved repeat exports by refreshing short histories or appending new messages to longer verified captures.
+
+## 0.3.16
+
+### Settings & documentation
+- Reorganized the changelog into current and legacy release histories, with clearer language and grouped changes.
+- Every release and category can be expanded or collapsed. Search release notes locally, and open older releases only when needed.
+- Expanded collapsible Settings sections, including Help, Features, Changelog and named groups inside Settings cards.
+
+### Performance & reliability
+- Reduced repeated settings reads and tab activity saves when many tabs open.
+- Reduced repeated beta capability checks and unnecessary idle Stats scans.
+- Reduced duplicate generation-detail saves and improved export performance reports.
+
+### Cloud Sync
+- Reduced unnecessary Cloud Sync checks and added separate upload delays for settings and saved lists.
+- Added adjustable sync check intervals and manual refresh. Local changes remain saved when service limits are reached.
+- Improved saved-list sync and linked-device loading.
+
+### Cards & listings
+- Restored optional bot rating percentages where native scores are missing, including Favorites.
+
+### Lorebooks & creator tools
+- Improved bulk Lorebook backups and imports on the native entry layout, including delayed and short entries.
+
+### Loading & resource saving
+- Reduced startup work by loading optional creator and Story Mode tools only when needed.
+- Added per-bot and per-chat system font and performance preferences.
+- Improved diagnostics and reduced unnecessary generation detail refreshes.
+
+## 0.3.15
+
+### Chat & roleplay
+- Added automatic Persona selection for new chats using your rules, including inactive desktop tabs. Existing chats and manual choices are protected. <!-- qol-setting:enableAutoPersonaAssignment -->
+- Improved manual Persona switching and rule matching, priorities, exceptions and suggestions from saved chat history and Archive data.
+- Improved Archive-assisted Persona suggestions and short tag matching, including GL and BL.
+- Added an experimental Negative Rules manager for unwanted phrases, with exceptions, testing, previews and import/export.
+- Added private Negative Rules collections that can be manually added to Reply Instructions.
+- Added optional last-speaker-first sorting in the Group Chat picker.
+- Fixed bubble opacity and custom backgrounds with native Appearance and Toolkit colors.
+- Improved access to per-chat Character Pictures and avatar replacement.
+- Made the OOC popup scrollable and fixed outdated synced presets.
+
+### Discovery & chat organization
+- Improved Discovery Beta support, including blocked tags and repeated bots. Added a blocked-tag settings shortcut.
+- Improved Discovery card loading and filtering performance.
+- Improved manual chat folders, including bulk assignment and localized chat links. <!-- qol-setting:enableChatOrganizer -->
+- Improved Smart Folder scans with saved progress, manual exclusions and account-safe resume.
+- Improved manual folder saving across tabs.
+- Separated Dislike and Stop recommending counts and improved queue recovery and helper-tab reuse.
+- Temporarily disabled QoL's extra rating percentages because SpicyChat restored native ratings.
+
+### Lorebooks & creator tools
+- Added a shortcut to make a private copy of your own Lorebook.
+- Added Lorebook entry search, sorting, duplicate checks and estimated token costs.
+- Added folders, tags and notes for local Lorebook drafts, plus keyword and duplicate comparisons for saved Lorebooks.
+
+### Generation details & Your Stats
+- Moved generation usage into a compact header icon.
+- Improved generation detail saving, including when Toolkit displays the badges or cosmetic tools are paused.
+- Added local model evidence backup and import of matching S.AI Toolkit data.
+- Improved model comparisons in Your Stats, with separate requested models, engines and confirmed actual models.
+- Added a local per-chat model timeline with available timing, token and reply version details.
+- Improved generation storage diagnostics.
+
+### Android & sync
+- Improved Android Report Link Collector storage, touch controls and Copy/Clear options.
+- Improved interrupted automatic Persona assignment recovery on Android.
+- Added sync shortcuts for text rules, writing presets and automatic Persona settings. Fixed OOC preset syncing.
+
+### Settings & reliability
+- Added goal-based Quick Setup previews and improved Settings search.
+- Added feature timing details and checks for missing rules or settings.
+- Fixed Your Stats trying to start while QoL is paused or still loading.
+
+## 0.3.14
+
+### Creator tools & native compatibility
+- Fixed Lorebook entry expansion on the new native entry layout.
+- Prefer native generation presets, formatting buttons and excluded-tag grouping where available. Older QoL profiles can still be exported.
+- Native chat appearance takes priority by default. Optional QoL bubble styling and color overrides remain available.
+- Improved native Memory selection and added highlighting for incorrectly rated Memories.
+- Added support for native Story Clocks and Story Moments in chat tools and exports.
+- Added manual JSON exports of native creator performance metrics.
+
+### Your Stats, exports & organization
+- Improved generation detail saving across tabs, even with message badges hidden.
+- Expanded Your Stats recovery of tags, creators, languages, Memories, reply versions and model details from exports.
+- Organize loaded native Memories into local folders, and create custom Context Keeper folders independently.
+- Added narrative perspective presets in Reply Instructions, optional native sidebar sign-out confirmation, and safe shortcuts for pinned chat tools.
+- Added Command Palette shortcuts to export Performance Metrics, compare replies and save or restore listing positions.
+- Added an option to hide the NSFW switch status in the extension popup and moved Community & Feedback above Open settings.
+- Reorganized Your Stats into seven sections with shared account and date controls.
+- Improved Stats imports and scans to avoid duplicates or overwriting newer data. Restored saved generation and action details in Research Export.
+- Fixed statistics scans rejecting larger native history pages.
+
+### Reliability & community feedback
+- Expanded Your Stats with imported model comparisons, OOC counts, Memory, story and character summaries.
+- Fresh Speed exports no longer clear the historical character information saved by full Research Export.
+- Added optional community feedback reminders, review links and a community survey in Help.
+- Improved Research Export completion and download diagnostics.
+- Fresh Research Export keeps previously verified character data as a fallback.
+- Fixed Context Keeper saving on localized pages and across tabs. Added clearer messages for unsaved chats.
+- Added six OOC presets for continuity, corrections, character knowledge, repetition, independent characters and pacing.
+
+### Chat & memory improvements
+- Clarified that Context Keeper can be used independently of native Memory Manager or alongside it.
+- Fixed Context Keeper skipping distinct facts with similar words or dropping pinned facts.
+- Keep selected Memories now preserves pins and marks Memories that exceed native import limits.
+- Explicit OOC and /cmd instructions are no longer treated as automatic story facts.
+- Full Research Export includes available local generation, model and action details. Speed remains messages-only.
+
+### Export, backup & support fixes
+- Fixed chatbot folder controls appearing on app download pages.
+- Improved Your Stats import recovery after a SpicyChat tab disconnects.
+- Improved Research Export timing reports.
+- Improved empty character record detection and preservation of earlier saved character information.
+- Improved support reports for disconnected tabs and connection errors.
+- Improved Token Optimizer comparisons when Lorebook dates or entry IDs cannot be verified.
+
+## 0.3.13
+
+### Automatic Persona assignment
+- Added optional automatic Persona selection for new chats using SpicyChat's Persona picker. Existing chats and manual choices are left alone.
+- Choose Personas by bot tags, names, titles, descriptions or IDs, with combined rules, exceptions and previews.
+- Added whole-word, exact and partial matching for Persona rules, including short labels like GL.
+- Added a chatbot tag picker and helpful warnings for unknown tags when creating Persona rules.
+- Added text import for up to 2,000 Persona rules with duplicate and conflict checks.
+- Optionally reuse the last known Persona from your saved chat history. Your Stats can also suggest rules for you to review.
+- Prevented automatic Persona selection from repeating when the picker refreshes or you manually switch Personas.
+- Removed Show more buttons from chat Persona selection to make the selection buttons easier to use. Expandable descriptions remain on My Personas.
+
+### Discovery & conversation history
+- Opening a bot temporarily hides it from Discovery until you interact or close its last chat tab.
+- Mark bots as Opened after sending a message, saving a greeting edit, finding past activity or manually marking them as seen.
+- Saved greeting edits no longer count as user messages when recording confirmed Opened activity.
+- Added a review in Your Stats to find bots you've actually chatted with.
+- Improved chat tags at the start of conversations, including when switching Personas or when bot information takes longer to load.
+- Moved bot tags and group-chat selection options into Chat Settings.
+- Fixed Settings search sometimes taking you to the wrong option.
+- Changed public bot rating scores from decimals to percentages.
+- Removed the duplicate Has Lorebook discovery filter because SpicyChat now offers its own. Public Personality and My Creations filters remain available.
+
+### Chat and creator tools
+- Removed duplicate formatting shortcuts when native controls are available.
+- Fixed formatting buttons moving around near the message box.
+- Fixed duplicate Review writing buttons, overlapping writing tools and typing-cursor issues in editors.
+- Added picture imports from supported image links and a temporary "Change Me" cover for Chatbots and Lorebooks.
+- Improved Persona Lorebook backup and restore guidance.
+- Improved Lorebook backups to retain entry IDs, dates and order when available.
+
+### Lorebooks, SCT & performance
+- Fixed Lorebook imports targeting the wrong entry when names are identical.
+- Token Optimizer can compare estimated Persona and Chatbot Lorebook usage, including duplicates, token limits and entry order.
+- Added exports of selected Lorebook entry information without private entry text or chat messages.
+- Added manual SCT project linking using a one-time approval code.
+- Improved Lorebook, saved-list and Archive transfer performance.
+- Improved Opened tracking and reduced unnecessary background work in Custom Lite builds.
+- Improved support reports for Opened history and missing bot ratings.
+- Added Macgyver16502 to the tester credits as a Top 2 Bug Hunter.
+
+## 0.3.12
+
+### Organization & creator tools
+- Added shortcuts to manage creations in SCT or save public reference resources.
+- Added private star ratings and written reviews for bots, Lorebooks and Rulebooks, separate from public scores and native votes.
+- Added Later, folders, tags and notes for Lorebooks and Rulebooks.
+- Expanded Your Stats with private review statistics, preference suggestions and conversation statuses.
+- Added Quick Bot Preview to inspect public bot details and greetings without starting a chat.
+- Improved compatibility with SC Creators so QoL card actions stay separate from its overlay.
+
+### Chat & bot cards
+- Added an option to show bot tags at the start of a chat again.
+- Added an option to display group-chat bot choices across multiple rows instead of scrolling sideways.
+- Fixed ad hiding sometimes removing the group-chat bot selector and chat introduction.
+- Added available native bot rating scores to cards, including My Creations.
+- Added rating score sorting and filters in My Creations, plus locally recorded rating changes in Your Stats.
+
+### Interface & performance
+- Fixed Create and My Creations opening incorrectly from the mini sidebar, with smoother transitions.
+- Fixed clipped mini-sidebar shortcuts and badges; Your Stats and Later now use icons when collapsed.
+- Made hidden sidebar and top-bar items stay hidden when the website refreshes its interface.
+- Improved large bot listing, Bot Organizer, creator filtering and tag alias performance.
+- Improved long-chat, animated image, composer and draft recovery performance.
+- Reduced unnecessary background checks, especially in inactive tabs and on Android.
+- Fixed interrupted card filtering so it can resume safely after switching tabs.
+- Improved troubleshooting for chat loading, tab cleanup, Persona backups, Creation Audit and Lorebook imports.
+- Improved Speed Export ZIP verification and completion diagnostics.
+
+## 0.3.11
+
+### Creator tools & organization
+- Improved Persona backup checks for Lorebook and Rulebook attachments.
+- Added a direct folder button on conversation cards to add or remove local folder assignments without entering bulk selection.
+- Fixed Creation Audit and My Creations filters treating unchecked Lorebook attachments as missing.
+- Improved plain Lorebook JSON merge review directly on the Entries tab.
+- Improved language filtering for explicit labels like [FR].
+- Added an option to hide Playing as Persona without disabling Persona detection or switching.
+
+### Export, Android & generation tracking
+- Improved Research Export Resume, conversation discovery and ZIP completion reports.
+- Fixed Android tabs restoring deleted data, including Persona settings.
+- Aligned Speed and normal Research Export archive size limits.
+- Improved Persona backups, including avatar fallback, 2,000-character Highlights and attachment information.
+- Improved interrupted generation tracking without double-counting replies or guessing subscription tiers.
+- Your Stats now separates directly confirmed, recovered, interrupted and unknown-tier generations.
+- Improved Research Export timing reports and cancellation during startup.
+
+### Tab protection & import fixes
+- Added persistent protected conversations to prevent QoL tab cleanup, discarding and closing without pinning tabs.
+- Improved plain Lorebook JSON import, entry-limit checks and cover selection.
+- Automatically load more chats when filters leave fewer than 25 visible, with stop controls.
+
+## 0.3.10
+- Fixed Speed Export stopping when a history page contains more messages than requested.
+- Improved Speed Export retries, resume, ZIP checks and error reports.
+- Increased Speed Export parts to up to 500 conversations, within file size limits.
+- Fixed empty spaces left by hidden Rulebook cards in Explore.
+- Fixed the Token Optimizer button overlapping editor text.
+- Improved Android tab performance and shared saved-data recovery.
+- Fixed Your Stats imports of conversations split across multiple Research Export ZIPs.
+- Improved Research Export Resume by reusing saved conversation lists.
+- Speed Export saves downloaded messages before creating ZIPs to improve recovery.
+- Protected Research Export and idle scanning from automatic tab cleanup.
+- Your Stats idle scanning now gives Research Export priority and resumes on later idle checks.
+- Bulk Dislike now skips bots without native rating controls instead of counting them as failed ratings. They can be checked again later.
+
+## 0.3.9
+
+### Chat, Persona & export tools
+- Added messages-only Speed mode for Research Export, with independent resume support.
+- Fixed reply version navigation overlapping when many replies exist.
+- Updated Persona switching for the new Playing as button, including groups, favorites, notes and sorting.
+- Added the visible Persona to JSON chat exports without changing older speaker names.
+- Improved native feature and premium popup dismissal.
+- Added readable Research Export copies for private GitHub backups, separate from encrypted backups.
+- Generation counter stays hidden until 90% of a known limit or a native restriction. Detailed counts can remain visible in Settings.
+- Improved Research Export speed and recovery in background tabs.
+
+### Export and browser fixes
+- Improved Research Export progress and reduced repeated character and Lorebook downloads.
+- Fixed a character-data issue when sending saved Research Export data to GitHub.
+- Clarified that the recent-bot export count is a maximum, not a requirement.
+- Improved Firefox Chat Export and Research Export compatibility and history retrieval fallback.
+- Fixed the Firefox popup sizing and horizontal scrolling. Chrome keeps its existing layout.
+- Improved compatibility with SpicyChat's native PNG character card importer.
+- Added Copy and Export buttons to Group Chat headers and improved Group Chat profile links.
+
+### Group chats, sync & performance
+- Added Group Chat profile exports with member information and improved speaker detection in chat exports.
+- Improved linked-device loading and error messages in Account & Sync.
+- Improved generation counter reliability across accounts, tabs and storage errors.
+- Improved My Creations filtering, sorting and restoration of native order.
+- Improved card filtering and reduced unnecessary work when changing pages or disabling features.
+- Improved diagnostics for Research Export, generation tracking and performance testing.
+
+## 0.3.8
+- Expanded Your Stats with bot variety, conversation length and observed Rulebook attachments.
+- Improved Token Optimizer accuracy, separating native counts from estimates and removing the assumed shared Lorebook limit.
+- Context Keeper automatic capture is off when no choice has been saved. Existing choices are preserved.
+- Fixed custom text size and line spacing being applied twice inside chat bubbles.
+- Fixed creator moderation warnings overlapping editor text. Warnings stay associated with their own fields.
+- Improved listing performance and fixed hidden cards reappearing after native updates.
+- Made Settings start faster by avoiding repeated setup and saved-setting lookups.
+- Improved older Research Export data upgrades and saved progress handling.
+- Fixed queued creator backup checks continuing after stopping or leaving My Creations.
+- Improved manual rating verification and missing rating control detection.
+- Reduced listing lag during filtering and text updates.
+- Reduced repeated card-button and premium-selector lookup work.
+- Combined simultaneous Android Settings reads without keeping outdated copies.
+- Improved slowdown warnings and performance diagnostics.
+- Keep Android support history after downloading reports.
+
+## 0.3.7
+- Expanded Your Stats with writing, sessions, personal records, date filters, model comparisons, testing-bot exclusions and native actions.
+- Improved history deduplication and separated recovered history, local actions and generation usage.
+- Added bot titles, ranking metadata refresh, screenshot privacy mode and Research Export shortcuts to Your Stats.
+- Added offline generation records and counts by generation type. Generation tracking starts enabled for new settings.
+- Added shared Report Link Collector copy, clear and refresh controls in Advanced Settings for mobile and desktop.
+- Fixed the Bot Organizer folder button flickering and shifting the chat header, especially on mobile.
+- Added Your Stats with account-specific imports, resumable chat scans, activity, milestones, word estimates, bot rankings and exports.
+- Added a Your Stats sidebar shortcut
+- Expanded Your Stats with character details, Persona activity, calendars, milestones and activity recaps.
+- Added optional idle chat history scans and daily Favorites backups, with resume support.
+- Improved idle scanning to use an existing authenticated SpicyChat tab and respect enabled Favorites features.
+
+## 0.3.6
+- Updated Auto Voice for the native chat interface, including reply queues and voice controls.
+- Improved generated-image links, image-only message capture and image metadata in Chat Export.
+- Made Auto Voice and TTS controls easier to find in Settings.
+- Improved voice controls and fixed Skip not advancing to the next reply.
+- Moved Saved Rulebooks to Saved Bots & Lists and improved the Later buttons on public Rulebook cards.
+- Fixed Saved Rulebooks setting persistence, added profile Later buttons, and grouped saved Rulebooks with status and history.
+- Added local Rulebook observation history and bulk selection for public Lorebooks and Rulebooks.
+- Improved detection of short Portuguese and Spanish descriptions across creation listings.
+- Placed Rulebook Status & History directly below Lorebook Status & History in Settings.
+- Improved Creator Tools connection recovery after browser background services restart.
+- Limited automatic Creator Tools connection retries and combined simultaneous checks.
+- Added an optional Creator Tools bulk-import index to My Creations backups.
+
+## 0.3.5
+- Changed redesigned navigation settings to start disabled and improved dependent controls.
+- Fixed Lorebooks incorrectly disappearing from Persona attachment pickers.
+- Improved Persona editor and backup support for Lorebook attachments.
+- Improved Token Optimizer with native counts, Example Dialogue, Persona support and editable previews.
+- Added Archive optimization guides, JSON import, saved recommendations and review hints.
+- Added Saved Rulebooks with search and JSON backup support.
+- Improved language filtering for public Lorebooks and Rulebooks.
+- Improved blocking and Archive preset matching across creation types.
+- Updated default protections, performance settings, Creator Setup and Creator Tools setup.
+- Improved preset previews and support reports to distinguish enabled and inactive settings.
+- Improved Creator Tools connection reliability and saved login protection.
+- Improved Creator Tools connection checks when the server changes its status reporting.
+- Reduced unnecessary QoL startup work in chatbot backup helpers and improved helper cleanup.
+- Improved Group Chat member and first-speaker comparisons, text review and Persona Lorebook backups.
+
+## 0.3.4
+- Made Lorebook backups smaller and improved checks for conflicting entries in older backups.
+- Improved Chatbot, Lorebook, Rulebook and Group Chat editor support.
+- Added Creator Tools connection management
+- Added multi-message selection and memory draft preparation in Memory Manager.
+- Added a way to combine selected memories into shorter, reviewable drafts while keeping the originals.
+- Improved Memory Manager compatibility with native selection, editing and longer existing memories.
+- Added memory import checks to protect unfinished drafts and respect character limits.
+- Improved Research Export layout on smaller screens and kept export results visible during GitHub uploads.
+- Improved Research Export memory refreshes and incomplete-download handling.
+- Added separate GitHub Research upload progress, time estimates and a resume button.
+- Improved GitHub upload verification and retries
+- Improved Context Keeper duplicate checks for changed or conflicting facts, and made reading saved facts faster.
+
+## 0.3.3
+- Improved mobile Memory JSON imports with better layout, progress, errors and duplicate protection.
+- Improved Generation Quota Tracker reliability across reloads, tabs and accounts.
+- Fixed estimated quota cycles and partial recovery. Added separate usage reset and history clearing controls.
+- Improved generation limit and storage diagnostics, including Inspector support.
+
+## 0.3.2
+- Expanded sidebar customization with menu ordering, grouped shortcuts and a creation chooser.
+- Improved generation usage tracking and estimated restriction recovery times.
+- Improved Android navigation, archive storage, animation memory usage, card selection and support reports.
+- Bot Status automatically skips blocked bots without removing blocks or saved history.
+- Improved custom chat backgrounds, saved picture loading and native Appearance compatibility.
+- Improved Creator Tools troubleshooting and Inspector diagnostics. Automated publishing remains disabled.
+
+## 0.3.01
+- Added a redesigned sidebar with grouped shortcuts, a Create chooser, configurable landing page and remembered menus.
+- Added Creator Tools integration for local bot and Lorebook packages, project linking, version comparisons and release previews.
+- Improved chat-to-listing navigation and protection against accidentally hidden pages.
+- Improved Bot Status reports when SpicyChat returns character information that cannot be verified.
+- Improved support report compression and diagnostic wording.
+- Reduced unnecessary animation checks for static images.
+- Fixed Later and Recovered Favorites not opening after SpicyChat updated its Favorites layout on desktop and mobile.
+- Improved generation usage tracking, subscription detection, estimated recovery countdowns, daily-limit warnings and restriction history.
+- Improved large Lorebook import recovery after editor refreshes or background tab delays.
+- Fixed Lorebook backups stopping after 100 entries and improved bulk backup recovery and progress.
+- Improved chatbot JSON imports to recognize more card formats and editor fields.
+- Improved chat background compatibility with native appearance settings.
+- Added a collapsible Memory Manager menu, especially useful on mobile.
+- Improved Bot Status resume and handling of excluded bots and changed saved lists.
+- Improved loading and retry messages for Bot Status maintenance tools.
+
+## 0.3.0
+
+### Settings & navigation
+- Improved Settings search to find features by name, description and related terms.
+- Added Enabled, Recently changed, What's new and Pinned views, a simpler Basic view, and the ability to undo recent setting changes.
+- Expanded Quick setup with presets for performance, mobile, recovery, research, roleplay and local controls. Preview changes without replacing existing preferences.
+- Improved Settings navigation with numbered layouts, layout previews, shareable appearance presets and a quick return to Classic.
+- Added individual Settings section resets and made related settings easier to find.
+- Added a Performance Center to review extension performance directly in Settings.
+
+### Export & sync
+- Added a dedicated Bot Status scan workspace with clearer progress, scan scope, unchecked bots and retry controls.
+- Improved large Chat Exports with saved progress, resume, time estimates, pause and partial exports.
+- Added compressed JSON.GZ exports and removed the previous history page limit.
+- Improved repeat exports by downloading new messages instead of the entire chat again.
+- Improved export completeness checks, progress, timings and added Clear all saved exports.
+
+### Discovery, compatibility & performance
+- Added a three-hour automatic sync interval for linked devices.
+- Improved Dislike and Less Like reliability, including duplicate prevention and bulk actions.
+- Extended the Report Link Collector to public creator pages.
+- Improved S.AI Toolkit compatibility for message statistics, appearance, overlapping tools and recovery. Added a Settings compatibility check.
+- Fixed Lorebook and Rulebook attachment choices being affected by QoL features in the chatbot editor.
+- Fixed support history access and clearing from Settings opened in a browser tab.
+- Improved Settings, Bot Status and chat performance.
+- Improved individual and bulk Lorebook backups, including large Lorebooks and exports without tag expansion.
+- Improved large Lorebook imports with saved progress, pause, resume and recovery.

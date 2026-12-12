@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -30,6 +31,30 @@
     "sidebar-below-blocked-creators"
   ]);
 
+  // Panels have document/window listeners for dragging and composer layout.
+  // Removing their DOM without aborting those listeners leaves callbacks holding
+  // detached panels; a later focus/input/resize can otherwise reattach them.
+  const panelListeners = new WeakMap();
+
+  function disposePanel(panel) {
+    if (!panel) return;
+    const controller = panelListeners.get(panel);
+    if (controller) {
+      controller.abort();
+      panelListeners.delete(panel);
+    }
+  }
+
+  function panelMayMove(panel) {
+    return !!(
+      panel?.isConnected &&
+      DS.state?.settings?.enabled &&
+      DS.state?.settings?.showQuickPanel &&
+      DS.isQuickPanelEnabledForTab?.() &&
+      !window.__DSQ_TAB_GATE__?.paused
+    );
+  }
+
   function getSingleQuickPanel() {
     const panels = [...document.querySelectorAll("#ds-qol-panel")];
     if (!panels.length) return null;
@@ -39,14 +64,20 @@
       panels[0];
 
     panels.forEach(panel => {
-      if (panel !== primary) panel.remove();
+      if (panel !== primary) {
+        disposePanel(panel);
+        panel.remove();
+      }
     });
 
     return primary;
   }
 
   function removeAllQuickPanels() {
-    document.querySelectorAll("#ds-qol-panel").forEach(panel => panel.remove());
+    document.querySelectorAll("#ds-qol-panel").forEach(panel => {
+      disposePanel(panel);
+      panel.remove();
+    });
     removeEmptyDockHosts();
   }
 
@@ -90,7 +121,9 @@
   }
 
   function defaultTabPanelEnabled() {
-    return DS.state?.settings?.quickPanelEnabledByDefaultInTab !== false;
+    // False is the shipped default. An uninitialized setting must not briefly
+    // turn the panel on while settings are loading or being imported.
+    return DS.state?.settings?.quickPanelEnabledByDefaultInTab === true;
   }
 
   function readTabPanelEnabledOverride() {
@@ -111,27 +144,25 @@
 
   function writeTabPanelEnabledOverride(enabled) {
     try {
-      const next = !!enabled;
-
-      // Matching the configured default does not need a permanent tab override.
-      // This lets later settings changes apply instead of the popup state winning forever.
-      if (next === defaultTabPanelEnabled()) {
-        sessionStorage.removeItem(TAB_ENABLED_KEY);
-        return;
-      }
-
-      sessionStorage.setItem(TAB_ENABLED_KEY, next ? "1" : "0");
-    } catch {}
+      // A deliberate per-tab choice must win over future global default
+      // changes (including settings imports/presets) for the life of this tab.
+      // This also prevents an explicit OFF from being silently forgotten just
+      // because the default happened to be OFF at the time of the click.
+      sessionStorage.setItem(TAB_ENABLED_KEY, enabled ? "1" : "0");
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   DS.isQuickPanelEnabledForTab = function isQuickPanelEnabledForTab() {
     const override = readTabPanelEnabledOverride();
     if (override !== null) return override;
-    return DS.state?.settings?.quickPanelEnabledByDefaultInTab !== false;
+    return defaultTabPanelEnabled();
   };
 
   DS.setQuickPanelEnabledForTab = function setQuickPanelEnabledForTab(enabled) {
-    writeTabPanelEnabledOverride(!!enabled);
+    if (!writeTabPanelEnabledOverride(!!enabled)) return false;
 
     if (!enabled) {
       removeAllQuickPanels();
@@ -139,6 +170,7 @@
       DS.createQuickPanel?.();
       DS.updateQuickPanel?.();
     }
+    return true;
   };
 
   function readTabPanelPosition() {
@@ -300,7 +332,7 @@
   }
 
   function movePanelToDocument(panel) {
-    if (!panel || panel.parentElement === document.documentElement) return;
+    if (!panelMayMove(panel) || panel.parentElement === document.documentElement) return;
     document.documentElement.appendChild(panel);
   }
 
@@ -327,6 +359,7 @@
   }
 
   function dockPanel(panel, placement) {
+    if (!panelMayMove(panel)) return false;
     if (placement === "sidebar-below-blocked-creators") {
       const target = findSidebarBlockedCreatorsTarget();
       if (!target) return false;
@@ -342,6 +375,7 @@
   }
 
   function makePanelFixedAtCurrentSpot(panel) {
+    if (!panelMayMove(panel)) return;
     const rect = panel.getBoundingClientRect();
     movePanelToDocument(panel);
 
@@ -493,7 +527,7 @@
   }
 
   function applyQuickPanelPosition(panel) {
-    if (!panel || panel.classList.contains("ds-qol-dragging")) return;
+    if (!panelMayMove(panel) || panel.classList.contains("ds-qol-dragging")) return;
 
     const settings = DS.state?.settings || {};
     const placement = getPlacement();
@@ -639,10 +673,19 @@
     const head = panel.querySelector(".ds-qol-head");
     if (!head) return;
 
+    // Abort all document/window listeners as soon as the panel is removed.
+    // This also prevents repeated panel rebuilds from accumulating handlers.
+    const listenerController = new AbortController();
+    panelListeners.set(panel, listenerController);
+    const listenerOptions = { capture: true, signal: listenerController.signal };
     let dragging = null;
 
     const stopDragging = event => {
       if (!dragging) return;
+      if (!panelMayMove(panel)) {
+        dragging = null;
+        return;
+      }
 
       try {
         event?.preventDefault?.();
@@ -656,7 +699,7 @@
     };
 
     const moveDragging = event => {
-      if (!dragging) return;
+      if (!dragging || !panelMayMove(panel)) return;
 
       const size = panelSize(panel);
       const maxX = Math.max(PANEL_MARGIN, window.innerWidth - size.width - PANEL_MARGIN);
@@ -677,6 +720,7 @@
     };
 
     head.addEventListener("pointerdown", event => {
+      if (!panelMayMove(panel)) return;
       const settings = DS.state?.settings || {};
       if (!settings.quickPanelDraggable) return;
       if (event.button !== 0) return;
@@ -695,28 +739,31 @@
       event.preventDefault();
     });
 
-    document.addEventListener("pointermove", moveDragging, true);
-    document.addEventListener("pointerup", stopDragging, true);
-    document.addEventListener("pointercancel", stopDragging, true);
+    document.addEventListener("pointermove", moveDragging, listenerOptions);
+    document.addEventListener("pointerup", stopDragging, listenerOptions);
+    document.addEventListener("pointercancel", stopDragging, listenerOptions);
 
     const refreshForComposer = event => {
+      if (!panelMayMove(panel) || DS.deferAdaptivePresentation?.()) return;
       const target = event?.target;
       if (!target || target.closest?.("#ds-qol-panel")) return;
       if (!target.matches?.("textarea, input[placeholder*='Message'], [contenteditable='true']")) return;
 
       requestAnimationFrame(() => {
+        if (!panelMayMove(panel)) return;
         applyQuickPanelPosition(panel);
         fitPanelToVisibleContent(panel);
       });
     };
 
-    document.addEventListener("input", refreshForComposer, true);
-    document.addEventListener("focusin", refreshForComposer, true);
+    document.addEventListener("input", refreshForComposer, listenerOptions);
+    document.addEventListener("focusin", refreshForComposer, listenerOptions);
 
     window.addEventListener("resize", () => {
+      if (!panelMayMove(panel) || DS.deferAdaptivePresentation?.()) return;
       applyQuickPanelPosition(panel);
       fitPanelToVisibleContent(panel);
-    });
+    }, { signal: listenerController.signal });
   }
 
   DS.setQuickStatus = function setQuickStatus(text, sticky = false) {
@@ -736,17 +783,36 @@
     }
   };
 
+  DS.cancelHiddenQuickPanelUpdates = function cancelHiddenQuickPanelUpdates() {
+    if (!DS.deferAdaptivePresentation?.()) return;
+    const perf = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+    for (const key of ["quickPanelRenderQuietTimer", "quickPanelTrailingUpdateTimer"]) {
+      if (!DS.state[key]) continue;
+      clearTimeout(DS.state[key]); DS.state[key] = 0;
+      perf.adaptiveLifecyclePanelTimersCancelled = (perf.adaptiveLifecyclePanelTimersCancelled || 0) + 1;
+    }
+  };
+  function deferHiddenPanel() {
+    if (!DS.deferAdaptivePresentation?.()) return false;
+    const perf = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+    perf.adaptiveLifecyclePanelDeferrals = (perf.adaptiveLifecyclePanelDeferrals || 0) + 1;
+    DS.cancelHiddenQuickPanelUpdates();
+    return true;
+  }
+
   DS.createQuickPanel = function createQuickPanel() {
     const { settings } = DS.state;
 
     if (
-      !settings.showQuickPanel ||
+      !settings?.enabled ||
+      !settings?.showQuickPanel ||
       !DS.isQuickPanelEnabledForTab?.()
     ) {
       removeAllQuickPanels();
       return;
     }
 
+    if (deferHiddenPanel()) return;
     const existing = getSingleQuickPanel();
     if (existing) {
       if (existing.dataset.dsPanelReady === "1") {
@@ -754,6 +820,7 @@
         return;
       }
 
+      disposePanel(existing);
       existing.remove();
     }
 
@@ -780,9 +847,11 @@
             <input
               id="ds-qol-chat-search"
               type="text"
-              placeholder="Search chats, descriptions, messages..."
+              placeholder="Search loaded and imported chat names..."
             >
           </div>
+
+          <div id="ds-qol-imported-chat-results" class="ds-qol-imported-chat-results" role="region" aria-label="Locally imported chat search matches" hidden></div>
 
           <div id="ds-qol-chat-sort-wrap">
             <select id="ds-qol-chat-sort">
@@ -795,11 +864,6 @@
           </div>
 
           <div id="ds-qol-chat-filter-wrap">
-            <select id="ds-qol-chat-opened-filter" aria-label="Filter chats by opened state">
-              <option value="all">All chats</option>
-              <option value="opened">Opened/known only</option>
-              <option value="unopened">Unopened only</option>
-            </select>
             <select id="ds-qol-chat-message-filter" aria-label="Filter chats by message count">
               <option value="all">All message counts</option>
               <option value="0">0 messages</option>
@@ -828,8 +892,15 @@
 
           <div class="ds-qol-row" id="ds-qol-chat-list-buttons">
             <button id="ds-qol-scan-visible" type="button">Scan visible</button>
-            <button id="ds-qol-load-all-chats" type="button">Load all</button>
-            <button id="ds-qol-full-rescan-chats" type="button" style="display:none;">Full rescan</button>
+            <button id="ds-qol-load-all-chats" type="button">Import via API</button>
+            <button id="ds-qol-full-rescan-chats" type="button" style="display:none;">Rescan API</button>
+            <select id="ds-qol-native-load-pages" aria-label="Native Load More pages per click" title="Limit native Load More clicks to prevent page slowdowns">
+              <option value="1">1 native page</option>
+              <option value="5">5 native pages</option>
+              <option value="20">20 native pages</option>
+            </select>
+            <button id="ds-qol-load-native-chats" type="button" title="Manually click SpicyChat's native Load More, in bounded batches. This adds actual page cards and can slow large chat lists.">Load native cards</button>
+            <button id="ds-qol-chat-message-index" type="button" title="Search previously indexed message text. Indexing starts only when requested.">Search messages</button>
           </div>
           <div id="ds-qol-load-all-status" class="ds-qol-small-note" role="status" aria-live="polite" style="display:none;"></div>
         </div>
@@ -875,6 +946,22 @@
           <button id="ds-qol-saved-snippets" type="button">Saved snippets</button>
         </div>
 
+        <div class="ds-qol-row" id="ds-qol-custom-pictures-row">
+          <button id="ds-qol-custom-pictures" type="button">Custom Pictures</button>
+        </div>
+
+        <div class="ds-qol-row" id="ds-qol-creator-trigger-row">
+          <button id="ds-qol-creator-trigger" type="button">Creator trigger preview</button>
+        </div>
+
+        <div class="ds-qol-row" id="ds-qol-image-gen-row">
+          <button id="ds-qol-image-gen" type="button">Image generator</button>
+        </div>
+
+        <div class="ds-qol-row" id="ds-qol-rulebook-diag-row">
+          <button id="ds-qol-rulebook-diag" type="button">Rulebook diagnostics</button>
+        </div>
+
         <div class="ds-qol-row" id="ds-qol-context-keeper-row">
           <button id="ds-qol-context-keeper" type="button">Context keeper</button>
         </div>
@@ -889,6 +976,7 @@
 
         <div class="ds-qol-row" id="ds-qol-auto-voice-row">
           <button id="ds-qol-auto-voice" type="button">Auto voice: Off</button>
+          <button id="ds-qol-voice-controls" type="button" title="Open voice controls without enabling automatic playback">Voice controls</button>
         </div>
 
         <div class="ds-qol-row" id="ds-qol-auto-asterisk-row">
@@ -905,6 +993,7 @@
           <button id="ds-qol-soundscape-toggle" type="button">Play</button>
         </div>
 
+        <div class="ds-qol-row" id="ds-qol-opened-manual-row" style="display:none"><button id="ds-qol-mark-opened" type="button">Mark as seen permanently</button></div>
         <div class="ds-qol-row" id="ds-qol-chat-row">
           <button id="ds-qol-copy-chat" type="button">Copy chat</button>
           <button id="ds-qol-export-chat" type="button">Export chat</button>
@@ -925,12 +1014,17 @@
       else delete panel.dataset.dsManualPanelOpen;
 
       requestAnimationFrame(() => {
+        if (!panelMayMove(panel)) return;
         applyQuickPanelPosition(panel);
         fitPanelToVisibleContent(panel);
       });
     });
 
     panel.querySelector("#ds-qol-options")?.addEventListener("click", openOptionsPage);
+    panel.querySelector("#ds-qol-mark-opened")?.addEventListener("click", async event=>{
+      const btn=event.currentTarget;btn.disabled=true;
+      try {const ok=await DS.confirmCurrentOpened?.('manual');DS.setQuickStatus?.(ok?'Marked as seen.':'Could not mark this chat.');}catch{DS.setQuickStatus?.('Could not mark this chat.');}finally{btn.disabled=false;DS.updateQuickPanel?.({bypassThrottle:true});}
+    });
 
     panel.querySelector("#ds-qol-fill-listing")?.addEventListener("click", async () => {
       if (DS.state.autoFillRunning) {
@@ -954,12 +1048,20 @@
     panel.querySelector("#ds-qol-full-rescan-chats")?.addEventListener("click", async () => {
       await DS.manualFullRescanChatsAndImport?.();
     });
+    panel.querySelector("#ds-qol-load-native-chats")?.addEventListener("click", async () => {
+      await DS.manualNativeLoadChats?.();
+    });
+    panel.querySelector("#ds-qol-chat-message-index")?.addEventListener("click", async () => {
+      await DS.openChatIndexMessages?.();
+    });
 
     panel.querySelector("#ds-qol-auto-voice")?.addEventListener("click", () => {
       DS.toggleAutoVoice?.();
       DS.applyAutoVoice?.();
       DS.updateQuickPanel?.();
     });
+
+    panel.querySelector("#ds-qol-voice-controls")?.addEventListener("click", () => DS.openVoiceControls?.());
 
     panel.querySelector("#ds-qol-auto-asterisk")?.addEventListener("click", async () => {
       await DS.toggleAutoPairAsterisks?.();
@@ -1005,6 +1107,7 @@
 
     panel.querySelector("#ds-qol-chat-search")?.addEventListener("input", () => {
       DS.applyChatListTools?.();
+      DS.scheduleImportedChatMatches?.();
     });
 
     panel.querySelector("#ds-qol-chat-sort")?.addEventListener("change", async event => {
@@ -1012,10 +1115,6 @@
       DS.applyChatListTools?.();
     });
 
-    panel.querySelector("#ds-qol-chat-opened-filter")?.addEventListener("change", async event => {
-      await DS.saveSettingsPatch?.({ chatListOpenedFilter: event.target.value });
-      DS.applyChatListTools?.();
-    });
 
     panel.querySelector("#ds-qol-chat-message-filter")?.addEventListener("change", async event => {
       await DS.saveSettingsPatch?.({ chatListMessageFilter: event.target.value });
@@ -1044,6 +1143,16 @@
 
     panel.querySelector("#ds-qol-saved-snippets")?.addEventListener("click", () => {
       DS.openSavedSnippets?.();
+    });
+
+    panel.querySelector("#ds-qol-custom-pictures")?.addEventListener("click", () => DS.openCustomPicturesMenu?.());
+    panel.querySelector("#ds-qol-creator-trigger")?.addEventListener("click", () => DS.openCreatorTriggerPreview?.());
+    panel.querySelector("#ds-qol-image-gen")?.addEventListener("click", () => DS.openAutoImageSettings?.());
+    panel.querySelector("#ds-qol-rulebook-diag")?.addEventListener("click", () => {
+      const el = document.getElementById("ds-rulebook-diagnostics");
+      if (!el) return;
+      const trigger = el.querySelector("button[aria-expanded],button[aria-controls],button");
+      trigger?.click();
     });
 
     panel.querySelector("#ds-qol-context-keeper")?.addEventListener("click", () => {
@@ -1103,11 +1212,11 @@
 
   const PANEL_SIGNATURE_SETTINGS = [
     "quickPanelShowStatus", "quickPanelShowLoadedMessageCount", "quickPanelShowFeatureSummary", "quickPanelStatusShowOpened", "quickPanelStatusShowBlocked",
-    "quickPanelShowOptions", "quickPanelShowFillNow", "showChatListTools", "quickPanelShowChatSearch", "quickPanelShowChatSort",
+    "quickPanelShowOptions", "quickPanelShowFillNow", "showChatListTools", "quickPanelShowChatSearch", "quickPanelShowChatMessageSearch", "quickPanelShowChatSort",
     "quickPanelShowScanVisible", "quickPanelShowLoadAll", "showChatSearch", "chatSearchShowPanel", "enableFocusMode",
     "enableCharacterQolProfiles", "enableSavedTextSnippets", "enableContextKeeper", "enableStoryDayTracker", "storyDayTrackerShowQuickPanel", "enableRpStateTracker", "rpStateShowQuickPanel", "quickPanelShowAutoVoice", "autoPairAsterisks",
     "quickPanelShowAutoAsterisk", "enableTranslation", "quickPanelShowTranslation", "translationAutoAi", "enableSoundscapes",
-    "quickPanelShowSoundscapes", "showChatExportButton", "quickPanelShowExport", "chatListSortMode", "chatListOpenedFilter",
+    "quickPanelShowSoundscapes", "quickPanelShowContextKeeper", "quickPanelShowFocusMode", "quickPanelShowCharacterProfile", "quickPanelShowSavedSnippets", "quickPanelShowCustomPictures", "quickPanelShowCreatorPreview", "quickPanelShowImageGenerator", "quickPanelShowRulebookDiagnostics", "showChatExportButton", "quickPanelShowExport", "chatListSortMode", "chatListOpenedFilter",
     "chatListMessageFilter", "chatListSavedFilter", "chatListBlockedFilter", "chatPerformanceMode", "enableSmartFilterPresets",
     "quickPanelShowSmartFilterPins", "quickPanelWidth", "quickPanelUiScale", "qolInterfaceScale", "quickPanelMaxHeightPercent",
     "quickPanelPlacement", "quickPanelCustomXPercent", "quickPanelCustomYPercent", "quickPanelDraggable"
@@ -1116,11 +1225,24 @@
   function quickPanelStateSignature(panel, settings, onChatListPage, onSingleChatPage) {
     const page = DS.getPageState?.() || {};
     const refill = !onSingleChatPage && !onChatListPage ? (DS.getListingAutoFillStatus?.() || {}) : {};
-    const sound = DS.getSoundscapePanelState?.() || {};
-    const story = DS.getStoryDaySnapshot?.() || {};
-    const rpState = DS.getRpStateSnapshot?.() || {};
+
+    // Do not ask disabled panel features for snapshots on every scheduler pass.
+    // Some of those helpers inspect native chat UI or normalize larger stores;
+    // they used to run even when their Mini Panel rows were hidden.
+    const wantsSound = !!(settings?.enableSoundscapes && settings?.quickPanelShowSoundscapes);
+    const wantsStory = !!(onSingleChatPage && settings?.enableStoryDayTracker && settings?.storyDayTrackerShowQuickPanel === true);
+    const wantsRpState = !!(onSingleChatPage && settings?.enableRpStateTracker && settings?.rpStateShowQuickPanel === true);
+    const wantsCharacterProfile = !!(onSingleChatPage && settings?.enableCharacterQolProfiles && settings?.quickPanelShowCharacterProfile === true);
+    const wantsAutoVoice = !!(onSingleChatPage && settings?.quickPanelShowAutoVoice === true);
+
+    const sound = wantsSound ? (DS.getSoundscapePanelState?.() || {}) : {};
+    const story = wantsStory ? (DS.getStoryDaySnapshot?.() || {}) : {};
+    const rpState = wantsRpState ? (DS.getRpStateSnapshot?.() || {}) : {};
+    const autoVoiceEnabled = wantsAutoVoice ? !!DS.isAutoVoiceEnabled?.() : false;
+    const nativeVoiceAvailable = wantsAutoVoice ? !!DS.isNativeVoiceAvailable?.() : false;
+
     const settingsPart = PANEL_SIGNATURE_SETTINGS.map(key => `${key}:${String(settings?.[key] ?? "")}`).join("|");
-    const visibleChats = onChatListPage && settings.quickPanelShowStatus !== false
+    const visibleChats = onChatListPage && settings.quickPanelShowStatus === true
       ? (document.querySelectorAll("a[href*='/chat/']")?.length || 0)
       : 0;
     const loadedMessages = onSingleChatPage && settings.quickPanelShowLoadedMessageCount
@@ -1134,12 +1256,13 @@
       (DS.state.blockedBots?.ids?.length || 0) + (DS.state.blockedBots?.names?.length || 0),
       DS.state.savedPersonas?.length || 0,
       DS.state.manualImportRunning ? 1 : 0,
-      onSingleChatPage ? (DS.isFocusModeActive?.() ? 1 : 0) : 0,
-      onSingleChatPage ? (DS.hasCurrentCharacterQolProfile?.() ? 1 : 0) : 0,
-      onSingleChatPage ? (DS.isAutoVoiceEnabled?.() ? 1 : 0) : 0,
-      onSingleChatPage ? (DS.isNativeVoiceAvailable?.() ? 1 : 0) : 0,
+      onSingleChatPage && settings?.enableFocusMode ? (DS.isFocusModeActive?.() ? 1 : 0) : 0,
+      wantsCharacterProfile ? (DS.hasCurrentCharacterQolProfile?.() ? 1 : 0) : 0,
+      autoVoiceEnabled ? 1 : 0,
+      nativeVoiceAvailable ? 1 : 0,
+      onSingleChatPage && settings.quickPanelShowImageGenerator ? (document.querySelector('[data-testid="ChatV2MessageBox"] button[data-testid="ChatV2MessageBox-ImageGenerationButton"][aria-label="generate-image"]') ? 1 : 0) : 0,
       `${sound.playing ? 1 : 0}:${sound.activeId || ""}:${(sound.scenes || []).map(scene => `${scene.id}:${scene.name}`).join(",")}`,
-      `${story.code || ""}:${story.pending || 0}`,
+      `${story.code || ""}:${story.pending || 0}:${wantsStory ? DS.getMountedNativeStoryClock?.()?.label || '' : ''}`,
       `${rpState.count || 0}:${rpState.pending || 0}:${(rpState.items || []).map(item => `${item.id || item.key}:${item.updatedAt || 0}:${item.includeInContext === false ? 0 : 1}`).join(",")}`,
       `${refill.running ? 1 : 0}:${refill.stopping ? 1 : 0}:${refill.visible || 0}:${refill.hidden || 0}:${refill.pagesLoaded || 0}:${refill.lastError || ""}`,
       visibleChats,
@@ -1161,6 +1284,10 @@
     const characterProfileRow = document.getElementById("ds-qol-character-profile-row");
     const savedSnippetsRow = document.getElementById("ds-qol-saved-snippets-row");
     const contextKeeperRow = document.getElementById("ds-qol-context-keeper-row");
+    const customPicturesRow = document.getElementById("ds-qol-custom-pictures-row");
+    const creatorPreviewRow = document.getElementById("ds-qol-creator-trigger-row");
+    const imageGeneratorRow = document.getElementById("ds-qol-image-gen-row");
+    const rulebookDiagnosticsRow = document.getElementById("ds-qol-rulebook-diag-row");
     const storyDayRow = document.getElementById("ds-qol-story-day-row");
     const oocRow = document.getElementById("ds-qol-ooc-row");
     const personaRow = document.getElementById("ds-qol-persona-row");
@@ -1179,6 +1306,10 @@
         focusRow,
         characterProfileRow,
         savedSnippetsRow,
+        customPicturesRow,
+        creatorPreviewRow,
+        imageGeneratorRow,
+        rulebookDiagnosticsRow,
         contextKeeperRow,
         storyDayRow,
         oocRow,
@@ -1243,7 +1374,6 @@
       "showPerCharacterChatHistory",
       "showQuickNewChatButton",
       "enableBulkMemoryManager",
-      "showAsteriskButton",
       "autoPairAsterisks",
       "showFormattingToolbar",
       "showChatSearch",
@@ -1314,6 +1444,7 @@
       const quickActionsEnabled = !!(
         settings?.messageQuickActionCopy ||
         settings?.messageQuickActionEdit ||
+        settings?.messageQuickActionDelete ||
         settings?.messageQuickActionRemoveImage ||
         settings?.messageQuickActionResend ||
         settings?.messageQuickActionReport
@@ -1364,10 +1495,53 @@
     setShown(row, show && pinned.length > 0, "block");
   }
 
+  function shortcutAvailable(feature, enabled = true, launcher = true) {
+    return !!(enabled && launcher && DS.featureBuildProfile?.isInstalled?.(feature) !== false);
+  }
+
   DS.updateQuickPanel = function updateQuickPanel({ forceLayout = false, bypassThrottle = false } = {}) {
+    // Pending/throttled updates must never resurrect or keep a panel whose
+    // master setting or per-tab switch has since been turned off.
+    if (!DS.state?.settings?.enabled || !DS.state?.settings?.showQuickPanel || !DS.isQuickPanelEnabledForTab?.()) {
+      removeAllQuickPanels();
+      return false;
+    }
+    if (deferHiddenPanel()) return false;
     const panel = getSingleQuickPanel();
-    if (!panel) return;
-    if (panelInteractionActive(panel)) return;
+    if (!panel) {
+      // React can remove the panel with a larger native subtree on navigation.
+      // Repair it at most once per second, never while the per-tab switch is
+      // disabled. createQuickPanel performs the normal initial render itself.
+      const now = Date.now();
+      if (now - Number(DS.state.quickPanelMissingRecoverAt || 0) >= 1200) {
+        DS.state.quickPanelMissingRecoverAt = now;
+        DS.createQuickPanel?.();
+      }
+      return false;
+    }
+    if (panelInteractionActive(panel)) return false;
+
+    // Never make the Mini Panel compete with SpicyChat while a chat is mounting
+    // history or painting a fresh reply. One trailing refresh is enough once the
+    // native render quiet window ends.
+    if (!forceLayout && DS.isSingleChatPage?.()) {
+      const now = Date.now();
+      const quietUntil = Math.max(
+        Number(DS.state?.chatStartupQuietUntil || 0),
+        Number(DS.state?.chatReplyRenderQuietUntil || 0),
+        Number(DS.state?.chatEnhancerQuietUntil || 0)
+      );
+      if (quietUntil > now) {
+        const counters = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+        counters.quickPanelRenderQuietDeferrals = Number(counters.quickPanelRenderQuietDeferrals || 0) + 1;
+        clearTimeout(DS.state.quickPanelRenderQuietTimer);
+        DS.state.quickPanelRenderQuietTimer = setTimeout(() => {
+          DS.state.quickPanelRenderQuietTimer = 0;
+          DS.updateQuickPanel?.({ bypassThrottle: true });
+        }, Math.min(2200, Math.max(50, quietUntil - now + 30)));
+        return false;
+      }
+    }
 
     // Busy chat pages can ask the panel to refresh several times during one React
     // burst. Keep forced layout work immediate, but fold ordinary refreshes into a
@@ -1386,7 +1560,7 @@
             DS.updateQuickPanel?.({ bypassThrottle: true });
           }, Math.max(16, minGap - elapsed));
         }
-        return;
+        return false;
       }
       DS.state.quickPanelLastUpdateAt = now;
     } else {
@@ -1411,7 +1585,7 @@
     if (!forceLayout && panel.dataset.dsStateSignature === stateSignature) {
       const counters = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
       counters.quickPanelStateSkips = Number(counters.quickPanelStateSkips || 0) + 1;
-      return;
+      return false;
     }
     panel.dataset.dsStateSignature = stateSignature;
 
@@ -1424,7 +1598,7 @@
     renderQuickPanelSmartFilterPins(panel, settings, onChatListPage, onSingleChatPage);
 
     const status = document.getElementById("ds-qol-status");
-    setShown(status, settings.quickPanelShowStatus !== false || !!settings.quickPanelShowFeatureSummary);
+    setShown(status, settings.quickPanelShowStatus === true || !!settings.quickPanelShowFeatureSummary);
 
     const loadedMessageCount = document.getElementById("ds-qol-loaded-message-count");
     const showLoadedMessageCount = !!(onSingleChatPage && settings.quickPanelShowLoadedMessageCount);
@@ -1438,14 +1612,20 @@
     const fillButton = document.getElementById("ds-qol-fill-listing");
     const showOptions = settings.quickPanelShowOptions !== false;
     const showFill = !!(
-      settings.quickPanelShowFillNow !== false &&
+      settings.quickPanelShowFillNow === true &&
+      settings.autoFillListings === true &&
+      shortcutAvailable("list-fill", true, typeof DS.getListingAutoFillStatus === "function") &&
       !onSingleChatPage &&
       !onChatListPage
     );
 
     setShown(optionsButton, showOptions);
     setShown(fillButton, showFill);
-    if (fillButton) {
+    // A hidden Fill now button still exists on chat pages. Never calculate
+    // listing statistics unless the listing action is actually available:
+    // getListingAutoFillStatus used to collect every /chat/ link twice even
+    // during a pure storage-change Mini Panel refresh.
+    if (fillButton && showFill) {
       const refill = DS.getListingAutoFillStatus?.() || {};
       if (refill.running) {
         setText(fillButton, refill.stopping ? "Stopping..." : "Stop refill");
@@ -1457,28 +1637,39 @@
     }
     setShown(document.getElementById("ds-qol-normal-row"), showOptions || showFill, "flex");
 
-    const showChatTools = !!(onChatListPage && settings.showChatListTools);
-    const showSearch = showChatTools && settings.quickPanelShowChatSearch !== false;
-    const showSort = showChatTools && settings.quickPanelShowChatSort !== false;
-    const showScan = showChatTools && settings.quickPanelShowScanVisible !== false;
-    const showLoadAll = showChatTools && settings.quickPanelShowLoadAll !== false;
+    // Available independently of normal chat-list tools, but always opt-in.
+    const showChatTools = !!(onChatListPage && settings.showChatListTools && shortcutAvailable("chat-list"));
+    const showSearch = showChatTools && settings.quickPanelShowChatSearch === true;
+    const showSort = showChatTools && settings.quickPanelShowChatSort === true;
+    const showScan = showChatTools && settings.quickPanelShowScanVisible === true;
+    const showLoadAll = showChatTools && settings.quickPanelShowLoadAll === true;
+    const showMessages = showChatTools && settings.enableChatIndex === true
+      && settings.quickPanelShowChatMessageSearch === true
+      && shortcutAvailable("chat-index", true, typeof DS.openChatIndexMessages === "function");
 
     setShown(document.getElementById("ds-qol-chat-search-wrap"), showSearch);
     setShown(document.getElementById("ds-qol-chat-sort-wrap"), showSort);
     setShown(document.getElementById("ds-qol-scan-visible"), showScan);
     setShown(document.getElementById("ds-qol-load-all-chats"), showLoadAll);
     setShown(document.getElementById("ds-qol-full-rescan-chats"), showLoadAll && !!DS.state.chatImportBaselineReady && !DS.state.loadAllChats?.running);
-    setShown(document.getElementById("ds-qol-chat-list-buttons"), showScan || showLoadAll, "flex");
+    setShown(document.getElementById("ds-qol-load-native-chats"), showLoadAll && typeof DS.manualNativeLoadChats === "function");
+    setShown(document.getElementById("ds-qol-native-load-pages"), showLoadAll && typeof DS.manualNativeLoadChats === "function");
+    setShown(document.getElementById("ds-qol-chat-message-index"), showMessages);
+    setShown(document.getElementById("ds-qol-chat-list-buttons"), showScan || showLoadAll || showMessages, "flex");
+    if (!showSearch) {
+      const imported = document.getElementById("ds-qol-imported-chat-results");
+      if (imported) { imported.hidden = true; imported.replaceChildren(); }
+    } else DS.scheduleImportedChatMatches?.();
     setShown(
       document.getElementById("ds-qol-chat-list-tools"),
-      showChatTools && (showSearch || showSort || showScan || showLoadAll),
+      showChatTools && (showSearch || showSort || showScan || showLoadAll || showMessages),
       "block"
     );
 
     const showCurrentChatSearch = !!(
       onSingleChatPage &&
-      settings.showChatSearch &&
-      settings.chatSearchShowPanel !== false
+      settings.showChatSearch && shortcutAvailable("chat-search") &&
+      settings.chatSearchShowPanel === true
     );
     setShown(
       document.getElementById("ds-qol-current-chat-search-tools"),
@@ -1489,14 +1680,14 @@
       DS.bindChatSearchQuickPanel?.();
     }
 
-    const showFocusMode = !!(onSingleChatPage && settings.enableFocusMode);
+    const showFocusMode = !!(onSingleChatPage && shortcutAvailable("focus-mode", settings.enableFocusMode && settings.quickPanelShowFocusMode === true, typeof DS.toggleFocusMode === "function"));
     setShown(document.getElementById("ds-qol-focus-row"), showFocusMode, "flex");
     const focusButton = document.getElementById("ds-qol-focus-mode");
     if (focusButton) {
       setText(focusButton, DS.isFocusModeActive?.() ? "Exit focus" : "Focus mode");
     }
 
-    const showCharacterProfile = !!(onSingleChatPage && settings.enableCharacterQolProfiles);
+    const showCharacterProfile = !!(onSingleChatPage && shortcutAvailable("character-qol-profiles", settings.enableCharacterQolProfiles && settings.quickPanelShowCharacterProfile === true, typeof DS.openCharacterQolProfile === "function"));
     const characterProfileButton = document.getElementById("ds-qol-character-profile");
     if (characterProfileButton) {
       const custom = !!DS.hasCurrentCharacterQolProfile?.();
@@ -1508,22 +1699,39 @@
     setShown(characterProfileButton, showCharacterProfile);
     setShown(document.getElementById("ds-qol-character-profile-row"), showCharacterProfile, "flex");
 
-    const showSavedSnippets = !!(onSingleChatPage && settings.enableSavedTextSnippets);
+    const showSavedSnippets = !!(onSingleChatPage && shortcutAvailable("saved-snippets", settings.enableSavedTextSnippets && settings.quickPanelShowSavedSnippets === true, typeof DS.openSavedSnippets === "function"));
     setShown(document.getElementById("ds-qol-saved-snippets-row"), showSavedSnippets, "flex");
 
-    const showContextKeeper = !!(onSingleChatPage && settings.enableContextKeeper);
+    const showCustomPictures = onSingleChatPage && settings.quickPanelShowCustomPictures === true &&
+      (!!DS.hasCustomPictures?.() && typeof DS.openCustomPicturesMenu === "function");
+    setShown(document.getElementById("ds-qol-custom-pictures-row"), showCustomPictures, "flex");
+    const showCreatorPreview = onSingleChatPage && settings.quickPanelShowCreatorPreview === true &&
+      shortcutAvailable("lorebook-consistency", !!settings.enableCreatorTriggerPreview, typeof DS.openCreatorTriggerPreview === "function");
+    setShown(document.getElementById("ds-qol-creator-trigger-row"), showCreatorPreview, "flex");
+    const showImageGen = onSingleChatPage && settings.quickPanelShowImageGenerator === true &&
+      shortcutAvailable("auto-images", true, typeof DS.openAutoImageSettings === "function") &&
+      !!document.querySelector('[data-testid="ChatV2MessageBox"] button[data-testid="ChatV2MessageBox-ImageGenerationButton"][aria-label="generate-image"]');
+    setShown(document.getElementById("ds-qol-image-gen-row"), showImageGen, "flex");
+    const showRulebook = onSingleChatPage && settings.quickPanelShowRulebookDiagnostics === true &&
+      shortcutAvailable("chat-rulebook-metadata", !!settings.enableRulebookDiagnostics, typeof DS.applyRulebookDiagnostics === "function") &&
+      !!document.getElementById("ds-rulebook-diagnostics");
+    setShown(document.getElementById("ds-qol-rulebook-diag-row"), showRulebook, "flex");
+
+    const showContextKeeper = !!(onSingleChatPage && settings.enableContextKeeper &&
+      shortcutAvailable("context-keeper", settings.quickPanelShowContextKeeper === true, typeof DS.openContextKeeper === "function"));
     setShown(document.getElementById("ds-qol-context-keeper-row"), showContextKeeper, "flex");
 
-    const showStoryDay = !!(onSingleChatPage && settings.enableStoryDayTracker && settings.storyDayTrackerShowQuickPanel !== false);
+    const showStoryDay = !!(onSingleChatPage && shortcutAvailable("story-day-tracker", settings.enableStoryDayTracker && settings.storyDayTrackerShowQuickPanel === true, typeof DS.openStoryDayTracker === "function"));
     const storyDayButton = document.getElementById("ds-qol-story-day");
     if (storyDayButton) {
       const snap = DS.getStoryDaySnapshot?.();
-      setText(storyDayButton, snap ? `Storydate ${snap.code}` : "Storydate");
-      storyDayButton.title = snap ? `Day ${snap.day}${snap.phase && snap.phase !== "unknown" ? ` · ${snap.phase}` : ""}${snap.pending ? ` · ${snap.pending} suggestion${snap.pending === 1 ? "" : "s"}` : ""}` : "Open Internal Day Tracker";
+      const nativeClock = DS.getMountedNativeStoryClock?.();
+      setText(storyDayButton, nativeClock ? `Native: ${nativeClock.label}` : snap ? `Storydate ${snap.code}` : "Storydate");
+      storyDayButton.title = nativeClock ? "Mounted native Story Clock. Click to open the independent local tracker." : snap ? `Day ${snap.day}${snap.phase && snap.phase !== "unknown" ? ` · ${snap.phase}` : ""}${snap.pending ? ` · ${snap.pending} suggestion${snap.pending === 1 ? "" : "s"}` : ""}` : "Open Internal Day Tracker";
     }
     setShown(document.getElementById("ds-qol-story-day-row"), showStoryDay, "flex");
 
-    const showRpState = !!(onSingleChatPage && settings.enableRpStateTracker && settings.rpStateShowQuickPanel !== false);
+    const showRpState = !!(onSingleChatPage && shortcutAvailable("rp-state-tracker", settings.enableRpStateTracker && settings.rpStateShowQuickPanel === true, typeof DS.openRpStateTracker === "function"));
     const rpStateButton = document.getElementById("ds-qol-rp-state");
     if (rpStateButton) {
       const snap = DS.getRpStateSnapshot?.();
@@ -1540,8 +1748,8 @@
     const nativeVoiceAvailable = !!DS.isNativeVoiceAvailable?.();
     const showAutoVoice = !!(
       onSingleChatPage &&
-      settings.quickPanelShowAutoVoice !== false &&
-      (nativeVoiceAvailable || autoVoiceEnabled)
+      settings.quickPanelShowAutoVoice === true &&
+      (nativeVoiceAvailable || autoVoiceEnabled) && shortcutAvailable("auto-voice", true, typeof DS.toggleAutoVoice === "function")
     );
     const autoVoiceButton = document.getElementById("ds-qol-auto-voice");
     if (autoVoiceButton) {
@@ -1554,12 +1762,13 @@
         : "Waiting for SpicyChat's Listen button to become available";
     }
     setShown(autoVoiceButton, showAutoVoice);
+    setShown(document.getElementById("ds-qol-voice-controls"), showAutoVoice && typeof DS.openVoiceControls === "function");
     setShown(document.getElementById("ds-qol-auto-voice-row"), showAutoVoice, "flex");
 
     const autoAsteriskEnabled = !!settings.autoPairAsterisks;
     const showAutoAsterisk = !!(
       onSingleChatPage &&
-      settings.quickPanelShowAutoAsterisk !== false
+      settings.quickPanelShowAutoAsterisk === true && shortcutAvailable("composer-control", true, typeof DS.toggleAutoPairAsterisks === "function")
     );
     const autoAsteriskButton = document.getElementById("ds-qol-auto-asterisk");
     if (autoAsteriskButton) {
@@ -1573,7 +1782,7 @@
     const showTranslation = !!(
       onSingleChatPage &&
       settings.enableTranslation &&
-      settings.quickPanelShowTranslation
+      settings.quickPanelShowTranslation && shortcutAvailable("translation", true, typeof DS.applyTranslation === "function" || typeof DS.translateVisible === "function")
     );
     const autoTranslateButton = document.getElementById("ds-qol-auto-translate");
     if (autoTranslateButton) {
@@ -1588,7 +1797,7 @@
     const soundscapeState = DS.getSoundscapePanelState?.() || { scenes: [], playing: false, activeId: "", allowedHere: false };
     const showSoundscapes = !!(
       settings.enableSoundscapes &&
-      settings.quickPanelShowSoundscapes &&
+      settings.quickPanelShowSoundscapes && shortcutAvailable("soundscapes", true, typeof DS.getSoundscapePanelState === "function") &&
       soundscapeState.allowedHere &&
       soundscapeState.scenes?.length
     );
@@ -1612,14 +1821,17 @@
     }
     setShown(document.getElementById("ds-qol-soundscape-row"), showSoundscapes, "flex");
 
+    // Mini Panel export is its own option. The floating/top-bar export
+    // button is controlled separately by showChatExportButton.
     const showExport = !!(
       onSingleChatPage &&
-      settings.showChatExportButton &&
-      settings.quickPanelShowExport !== false
+      settings.quickPanelShowExport === true && shortcutAvailable("chat-export") &&
+      typeof DS.exportCurrentChat === "function"
     );
     setShown(document.getElementById("ds-qol-copy-chat"), showExport);
     setShown(document.getElementById("ds-qol-export-chat"), showExport);
     setShown(document.getElementById("ds-qol-chat-row"), showExport, "flex");
+    setShown(document.getElementById("ds-qol-opened-manual-row"), !!(onSingleChatPage&&settings.trackOpenedChats&&DS.confirmCurrentOpened&&!DS.state.openedChats.has(page.chatId)), "flex");
 
     const sort = document.getElementById("ds-qol-chat-sort");
     const storedSortMode = settings.chatListSortMode || "default";
@@ -1627,10 +1839,6 @@
     if (sort && document.activeElement !== sort && sort.value !== storedSortMode) {
       sort.value = storedSortMode;
     }
-
-    const openedFilter = document.getElementById("ds-qol-chat-opened-filter");
-    const storedOpenedFilter = ["all", "opened", "unopened"].includes(settings.chatListOpenedFilter) ? settings.chatListOpenedFilter : "all";
-    if (openedFilter && document.activeElement !== openedFilter && openedFilter.value !== storedOpenedFilter) openedFilter.value = storedOpenedFilter;
 
     const messageFilter = document.getElementById("ds-qol-chat-message-filter");
     const storedMessageFilter = ["all", "0", "1-9", "10-49", "50-99", "100-499", "500+", "unknown"].includes(settings.chatListMessageFilter) ? settings.chatListMessageFilter : "all";
@@ -1648,11 +1856,11 @@
       const blockedCount = blockedBots.ids.length + blockedBots.names.length;
       const parts = [];
 
-      if (settings.quickPanelStatusShowOpened !== false) {
+      if (settings.quickPanelStatusShowOpened === true) {
         parts.push(`${openedChats.size} opened stored`);
       }
 
-      if (settings.quickPanelStatusShowBlocked !== false) {
+      if (settings.quickPanelStatusShowBlocked === true) {
         parts.push(`${blockedCount} blocked`);
       }
 
@@ -1692,7 +1900,7 @@
       if (unchangedLayout) {
         const counters = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
         counters.quickPanelLayoutSkips = Number(counters.quickPanelLayoutSkips || 0) + 1;
-        return;
+        return true;
       }
       panel.dataset.dsLayoutSignature = layoutSignature;
 
@@ -1700,6 +1908,7 @@
       fitPanelToVisibleContent(panel);
 
       requestAnimationFrame(() => {
+        if (!panelMayMove(panel) || DS.deferAdaptivePresentation?.()) return;
         if (applyOverlapAutoCollapse(panel)) {
           panel.dataset.dsLayoutSignature = "";
           applyQuickPanelPosition(panel);
@@ -1707,6 +1916,7 @@
         }
       });
     }
+    return true;
   };
 
   DS.removeQuickPanelIfDisabled = function removeQuickPanelIfDisabled() {
@@ -1728,16 +1938,16 @@
         globallyEnabled,
         tabEnabled,
         enabled: globallyEnabled && tabEnabled,
-        defaultEnabled: DS.state?.settings?.quickPanelEnabledByDefaultInTab !== false
+        defaultEnabled: defaultTabPanelEnabled()
       });
       return false;
     }
 
     if (message?.type === "DS_SET_QUICK_PANEL_TAB_STATE") {
-      DS.setQuickPanelEnabledForTab?.(!!message.enabled);
+      const saved = DS.setQuickPanelEnabledForTab?.(!!message.enabled) === true;
       sendResponse({
-        ok: true,
-        enabled: !!message.enabled
+        ok: saved,
+        enabled: !!DS.state?.settings?.enabled && !!DS.state?.settings?.showQuickPanel && !!DS.isQuickPanelEnabledForTab?.()
       });
       return false;
     }
@@ -1745,3 +1955,5 @@
     return false;
   });
 })();
+
+}

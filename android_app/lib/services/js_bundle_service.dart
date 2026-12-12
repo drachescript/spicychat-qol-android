@@ -10,7 +10,7 @@ import 'android_private_storage.dart';
 import 'qol_update_service.dart';
 
 class JsBundleService extends ChangeNotifier {
-  static const bundledExtensionVersion = '0.2.29';
+  static const bundledExtensionVersion = '0.3.23';
 
   final QolUpdateService qolUpdates;
 
@@ -42,16 +42,51 @@ class JsBundleService extends ChangeNotifier {
   // Keep every stylesheet in manifest order, not just content.css.
   static const _bundledCssFiles = [
     'assets/css/content.css',
+    'assets/css/persona-manager.css',
+    'assets/css/chat-bubble-themes.css',
+    'assets/css/bot-organizer.css',
+    'assets/css/rp-format-repair.css',
+    'assets/css/android-app.css',
+    'assets/css/chat-search.css',
+    'assets/css/focus-mode.css',
+    'assets/css/character-qol-profiles.css',
+    'assets/css/remaining-styles.css',
+    'assets/css/soundscapes.css',
+    'assets/css/wiki-lorebook-importer.css',
+    'assets/css/story-day-tracker.css',
+    'assets/css/rp-state-tracker.css',
+    'assets/css/explorer-base.css',
+    'assets/css/memory-vault.css',
+    'assets/css/explorer-covers.css',
+    'assets/css/pagination.css',
+    'assets/css/chat-index.css',
+    'assets/css/rulebook-filter.css',
+    'assets/css/lorebook-connections.css',
+    'assets/css/story-reading-layout.css',
+    'assets/css/ooc.css',
+    'assets/css/model-quick-access.css',
+    'assets/css/chat-lorebook-manager.css',
+    'assets/css/private-lorebook-bridge.css',
+    'assets/css/chat-smart-folders.css',
+    'assets/css/chat-pins.css',
+    'assets/css/chat-continuation.css',
+    'assets/css/previously-chatted-indicator.css',
   ];
 
   static const _bundledJsFiles = [
     'assets/js/card-token-main.js',
+    'assets/js/browser-api-compat.js',
     'assets/js/generation-metadata-loader.js',
     'assets/js/card-token-auth-loader.js',
     'assets/js/exact-message-counts-loader.js',
+    'assets/js/tab-state-control.js',
     'assets/js/build-profile.js',
     'assets/js/platform-capabilities.js',
+    'assets/js/core-settings-defaults.js',
     'assets/js/core.js',
+    'assets/js/core-message-cache.js',
+    'assets/js/core-storage-writers.js',
+    'assets/js/background-worker-coordinator.js',
     'assets/js/compatibility.js',
     'assets/js/auto-afk.js',
     'assets/js/dom.js',
@@ -59,107 +94,114 @@ class JsBundleService extends ChangeNotifier {
     'assets/js/runtime-plan.js',
     'assets/js/diagnostic-protocol.js',
     'assets/js/tab-diagnostics.js',
-    'assets/js/quick-panel.js',
     'assets/js/ui-layout-fixes.js',
+    'assets/js/chat-width-controls.js',
     'assets/js/accessibility.js',
-    'assets/js/command-palette.js',
     'assets/js/tag-aliases.js',
+    'assets/js/local-tag-matching.js',
     'assets/js/listing-panel-position.js',
-    'assets/js/soundscapes.js',
     'assets/js/opened-chats.js',
+    'assets/js/chat-index.js',
     'assets/js/tags-nsfw.js',
-    'assets/js/premium-notifications.js',
     'assets/js/interface-runtime-tools.js',
     'assets/js/top-bar.js',
-    'assets/js/chat-topbar.js',
     'assets/js/model-selector.js',
-    'assets/js/generation-profiles.js',
-    'assets/js/ad-banners.js',
-    'assets/js/language-filter.js',
     'assets/js/creator-favorites.js',
     'assets/js/creator-following.js',
     'assets/js/favorite-bots.js',
     'assets/js/saved-lists-overlay.js',
     'assets/js/later-bots.js',
     'assets/js/recommendation-helpers.js',
-    'assets/js/native-rating-helpers.js',
     'assets/js/cards.js',
+    'assets/js/cards-safety.js',
     'assets/js/card-token-info.js',
-    'assets/js/exact-message-counts.js',
     'assets/js/bot-archive.js',
-    'assets/js/profile-export.js',
     'assets/js/bot-backup.js',
     'assets/js/creator-workspace.js',
     'assets/js/lorebook-filter.js',
+    'assets/js/rulebook-filter.js',
+    'assets/js/rulebook-public-qol.js',
     'assets/js/lorebook-search-filter.js',
-    'assets/js/lorebook-tags.js',
-    'assets/js/wiki-lorebook-importer.js',
-    'assets/js/lorebook-backup.js',
-    'assets/js/lorebook-workflow.js',
-    'assets/js/smart-filter-presets.js',
+    'assets/js/lorebook-public-qol.js',
+    'assets/js/my-chatbot-card-shortcuts.js',
     'assets/js/my-creations-view-memory.js',
-    'assets/js/my-creations-filters.js',
-    'assets/js/creation-audit.js',
-    'assets/js/creator-writing-assistant.js',
-    'assets/js/animation-control.js',
     'assets/js/bulk-blocking.js',
     'assets/js/bot-blocking.js',
+    'assets/js/auto-blocking.js',
     'assets/js/runtime-improvements.js',
-    'assets/js/bot-organizer.js',
-    'assets/js/card-workflow.js',
-    'assets/js/chat-tags.js',
+    'assets/js/mobile-bot-organizer.js',
+    'assets/js/mobile-listing-overflow.js',
+    'assets/js/archive-website-link.js',
     'assets/js/chat-ui.js',
-    'assets/js/chat-bookmarks.js',
-    'assets/js/chat-search.js',
-    'assets/js/focus-mode.js',
+    'assets/js/ooc-composer.js',
     'assets/js/character-qol-profiles.js',
     'assets/js/android-app.js',
     'assets/js/chat-bubbles.js',
-    'assets/js/chat-backgrounds.js',
-    'assets/js/formatting-toolbar.js',
-    'assets/js/alternate-dialogue.js',
-    'assets/js/lorebook-consistency.js',
-    'assets/js/reply-instructions.js',
-    'assets/js/rp-format-repair.js',
+    'assets/js/chat-picture-core.js',
+    'assets/js/custom-pictures-menu.js',
+    'assets/js/chat-picture-editor-core.js',
+    'assets/js/chat-picture-override-core.js',
+    'assets/js/character-pictures.js',
+    'assets/js/persona-pictures.js',
+    'assets/js/picture-library.js',
+    'assets/js/chat-format-compatibility.js',
     'assets/js/auto-voice.js',
-    'assets/js/bot-editor-snippets.js',
-    'assets/js/bot-editor-history.js',
-    'assets/js/bot-editor-actions.js',
-    'assets/js/bot-editor-memory.js',
-    'assets/js/creation-bulk-input.js',
-    'assets/js/saved-snippets.js',
-    'assets/js/story-day-tracker.js',
-    'assets/js/rp-state-tracker.js',
-    'assets/js/context-keeper.js',
-    'assets/js/chat-nudges.js',
-    'assets/js/selection-memory.js',
+    'assets/js/auto-images.js',
     'assets/js/message-options.js',
-    'assets/js/memory-manager.js',
-    'assets/js/text-replacements.js',
-    'assets/js/translation.js',
+    'assets/js/chat-lorebook-recall.js',
+    'assets/js/private-lorebook-storage.js',
+    'assets/js/private-lorebook-auth.js',
+    'assets/js/your-stats-native.js',
+    'assets/js/private-lorebook-recovery.js',
+    'assets/js/private-lorebook-archive-handoff.js',
+    'assets/js/private-lorebook-archive-setup.js',
     'assets/js/composer-control.js',
     'assets/js/chat-stability.js',
     'assets/js/delete-guard.js',
-    'assets/js/failed-message-helper.js',
     'assets/js/performance-mode.js',
-    'assets/js/scroll-to-top.js',
-    'assets/js/sidebar.js',
     'assets/js/footer-manager.js',
-    'assets/js/chat-list.js',
-    'assets/js/chat-organizer.js',
     'assets/js/saved-chat-actions.js',
-    'assets/js/pagination-tools.js',
     'assets/js/list-fill.js',
     'assets/js/my-creations-auto-load.js',
+    'assets/js/persona-rules.js',
     'assets/js/personas.js',
-    'assets/js/persona-organizer.js',
     'assets/js/lorebook-entries.js',
-    'assets/js/moderation-warnings.js',
-    'assets/js/chat-export.js',
+    'assets/js/creator-editor-privacy-guard.js',
+    'assets/js/chat-rulebook-metadata.js',
     'assets/js/ooc.js',
     'assets/js/generation-metadata.js',
     'assets/js/update-toast.js',
+    'assets/js/main-page-observer.js',
+    'assets/js/main-diagnostics.js',
+    'assets/js/main-scheduler-utils.js',
+    'assets/js/main-message-mutations.js',
+    'assets/js/feature-build-map.js',
+    'assets/js/feature-lifecycle.js',
+    'assets/js/daily-message-limit.js',
+    'assets/js/main-dom-mutation-classifiers.js',
+    'assets/js/main-route-recovery.js',
+    'assets/js/main-message-edit-guards.js',
+    'assets/js/main-card-mutation-classifiers.js',
+    'assets/js/main-presentation-helpers.js',
+    'assets/js/main-my-creations-block-guard.js',
+    'assets/js/main-chat-menu-guards.js',
+    'assets/js/main-chat-startup-guard.js',
+    'assets/js/main-refresh-trackers.js',
+    'assets/js/main-chat-history-batches.js',
+    'assets/js/main-essential-chat-controls.js',
+    'assets/js/main-lazy-history.js',
+    'assets/js/main-creator-profile-quiet.js',
+    'assets/js/main-blocked-refresh.js',
+    'assets/js/main-route-change.js',
+    'assets/js/main-storage-dirty-groups.js',
+    'assets/js/on-demand-modules.js',
+    'assets/js/main-feature-demand.js',
+    'assets/js/main-chat-message-count.js',
+    'assets/js/main-message-lane-runtime.js',
+    'assets/js/main-critical-pass.js',
+    'assets/js/main-slow-pass.js',
     'assets/js/main.js',
+    'assets/js/main-startup.js',
   ];
 
   // APK-only composer optimization. Remote extension updates still own all
@@ -229,7 +271,8 @@ class JsBundleService extends ChangeNotifier {
       if (AndroidCompatibilityRegistry.exportRecovery.contains(_extensionVersion) &&
           ((_extensionVersion == '0.3.20' && blob == 'd299da8f0385297d0cfda5cb806bd63b25b205d8') ||
            (_extensionVersion == '0.3.21' && blob == '9e3a2d9f1676c729a92f409581dc4dfca7ae2c2e') ||
-           (_extensionVersion == '0.3.22' && blob == '9c21725f94e0fbf24ebad52053ae14f3816f572b'))) {
+           (_extensionVersion == '0.3.22' && blob == '9c21725f94e0fbf24ebad52053ae14f3816f572b') ||
+           (_extensionVersion == '0.3.23' && blob == 'ab76c7d7f0ee452ab5dd7658a1ad9eb5549ed7a1'))) {
         return await rootBundle.loadString('assets/native/chat-export-recovery.js');
       }
       if (AndroidCompatibilityRegistry.exportCurrent.contains(_extensionVersion) &&
@@ -286,7 +329,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '0b5ea655035b2deeadd0f61802bdc1ad09ae10ec') {
+      if (const {'0b5ea655035b2deeadd0f61802bdc1ad09ae10ec','855a3e0676166dba13df4619c5cf93c1e53a8962'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''      const reply = refs.length ? await new Promise(resolve => {
         let done=false; const timer=setTimeout(()=>finish(null),8000);
@@ -342,6 +385,20 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/native-memory-probe.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == 'a9af3ee732f73acc7dcd82923ba62767bb882ff8') {
+        const replacements = <(String, String)>[
+          (r"""count=0;const job=check(id);""", r"""count=0;const job=check(id,true);"""),
+          (r"""async function check(id){""", r"""async function check(id,manual=false){"""),
+          (r"""const token=captured||await getAuth();""", r"""const token=captured; // Android requires live captured session; no storage token scan."""),
+          (r"""type:'DS_NATIVE_MEMORY_PROBE',conversationId:id,authToken:token,qualityRequested:enabled&&capability('savedMemoryQuality'),""", r"""type:'DS_NATIVE_MEMORY_PROBE',conversationId:id,authToken:token,manual,qualityRequested:enabled&&capability('savedMemoryQuality'),"""),
+        ];
+        if (!replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          throw StateError('Reviewed .23 Memory anchors changed');
+        }
+        for (final pair in replacements) {
+          source = source.replaceFirst(pair.$1, pair.$2);
+        }
+      }
       if (blob == '1d850545d53a9b68b5195dd63c5215c6ea15c354') {
         const replacements = <(String, String)>[
           (r'''let lastObservation=null,lastAttempt=null;''', r'''let lastObservation=null,lastAttempt=null,observedAccountScope='';
@@ -379,7 +436,7 @@ class JsBundleService extends ChangeNotifier {
           source = source.replaceFirst(pair.$1, pair.$2);
         }
       }
-      if (blob == '0134663631dfbb2ee5405486a3feaa18d7cdb97c') {
+      if (const {'0134663631dfbb2ee5405486a3feaa18d7cdb97c','6d5672fb2b4230ee594d508094b5107a18f62609'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  host.replaceWith(memoryCard);''', r'''  // Android uses the foreground chat indicator, not desktop tab dispatch.
   manual.disabled=true;memoryStatus.hidden=true;
@@ -438,6 +495,39 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata-loader.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '0fc6eca842bae76da109554aa87040edca372251') {
+        const replacements = <(String, String)>[
+          (r'''  window.addEventListener("ds-qol-android-generation-v1",e=>{try{const row=JSON.parse(e.detail); lifecycle?.activity("generation",row.id,row.phase);}catch{}});''', r'''  const androidGenPending=new Map(),androidGen={starts:0,ends:0,paired:0,unmatchedEnds:0,droppedStarts:0,totalMs:0,maxMs:0};
+  window.__dsAndroidInspectorLiteGeneration=()=>({...androidGen,pending:androidGenPending.size});
+  window.addEventListener("ds-qol-android-generation-v1",e=>{try{
+    const row=JSON.parse(e.detail); lifecycle?.activity("generation",row.id,row.phase);
+    if(window.__dsAndroidInspectorLiteEnabled!==true||!lifecycle?.managed||typeof row.id!=="string"||row.id.length!==36)return;
+    if(row.phase==="start"){
+      if(androidGenPending.has(row.id))return;
+      androidGen.starts++;
+      if(androidGenPending.size>=64){androidGen.droppedStarts++;return;}
+      androidGenPending.set(row.id,performance.now());
+    }else if(row.phase==="end"){
+      androidGen.ends++;
+      const start=androidGenPending.get(row.id);
+      if(start===undefined){androidGen.unmatchedEnds++;return;}
+      androidGenPending.delete(row.id);androidGen.paired++;
+      const ms=Math.max(0,Math.round(performance.now()-start));androidGen.totalMs+=ms;androidGen.maxMs=Math.max(androidGen.maxMs,ms);
+    }
+  }catch{}});'''),
+          (r'''    storageMeasurements.generationMetadataLiveCaptured=(storageMeasurements.generationMetadataLiveCaptured||0)+1;''', r'''    storageMeasurements.generationMetadataLiveCaptured=(storageMeasurements.generationMetadataLiveCaptured||0)+1;
+    if(window.__dsAndroidInspectorLiteEnabled===true&&lifecycle?.managed){
+      for(const [key,field] of [["inspectorLiteRequestedModel","requestedModel"],["inspectorLiteResponseEngine","responseEngine"],["inspectorLiteActualModel","actualModel"],["inspectorLiteServerModel","serverModel"]])if(row[field])storageMeasurements[key]=(storageMeasurements[key]||0)+1;
+      if(Number.isFinite(row.elapsedMs)&&row.elapsedMs>=0){storageMeasurements.inspectorLiteElapsedSamples=(storageMeasurements.inspectorLiteElapsedSamples||0)+1;storageMeasurements.inspectorLiteElapsedTotalMs=(storageMeasurements.inspectorLiteElapsedTotalMs||0)+Math.round(row.elapsedMs);}
+    }'''),
+        ];
+        if (!replacements.every((pair) => source.split(pair.$1).length == 2)) {
+          throw StateError('Reviewed generation diagnostic anchors changed');
+        }
+        for (final pair in replacements) {
+          source = source.replaceFirst(pair.$1, pair.$2);
+        }
+      }
       if (const {'0aaf1e41344e18fbdadb9241caeb6d0e0a26d0b2', '74ffd25f8dec379dca102591ae6c223a36a23367','ef236b123f9bbe0755ae8ea23ae6308debe54fb8', '06e14922a62cfb59cdd61693798131f267ed0cd3'}.contains(blob)) {
         if (source.split(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''').length == 2) {
           source = source.replaceFirst(r'''row.accountScope&&modelFields.some(k=>!!row[k])?reply.ledgerSaved===1:reply.retained===1''', r'''row.accountScope&&modelFields.some(k=>!!row[k])&&!window.__spicyChatQolAndroidApp?reply.ledgerSaved===1:reply.retained===1''');
@@ -524,8 +614,8 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/core.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb', '4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace'}.contains(blob)) {
-        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace'}.contains(blob)) {
+      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb', '4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77'}.contains(blob)) {
+        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77'}.contains(blob)) {
           const strictRestoreAnchor = r'''    const result = await DS.storageGet(["settings", ...keys], {strict:true});
     requireCurrent(ownership);
     // storageGet rejects''';
@@ -577,12 +667,12 @@ class JsBundleService extends ChangeNotifier {
           (r'''    return {settingsChanged:!!changes.settings,sharedKeysChanged:keys.size>0};''', r'''    DS.androidRestoreRevision=revision.revision;
     return {settingsChanged:!!changes.settings,sharedKeysChanged:Object.keys(changes).some(key=>key!=="settings")};'''),
         ];
-        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace'}.contains(blob) && !replacements.every((pair) => source.split(pair.$1).length == 2)) {
+        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77'}.contains(blob) && !replacements.every((pair) => source.split(pair.$1).length == 2)) {
           throw StateError('Reviewed Android restoration anchors changed');
         }
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
-          if (const {'4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace'}.contains(blob)) {
+          if (const {'4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77'}.contains(blob)) {
             source += r'''
 ;(()=>{const DS=window.DragonScriptQoL;if(!DS?.state||window.__DSQ_TAB_GATE__?.paused)return;
   DS.readObservedAccountScope=async()=>{
@@ -601,13 +691,23 @@ class JsBundleService extends ChangeNotifier {
           }
         }
       }
+      if (blob == '16031ce4db04dc17b736e9bb32eba7718349ec77') {
+        source = r'''          if (window.__spicyChatQolAndroidApp) {
+            window.DSQNativeCapabilities = Object.freeze({schemaVersion:1,operations:Object.freeze({
+              favoritesScanJournal:typeof navigator.locks?.request==='function',favoritesRecoverySearch:true,
+              historicalModelLookup:true,durableModelEvidence:true,savedMemoryCount:true,savedMemoryQuality:true,
+              personaAvatarFetch:true,renderedPersonaEditor:false,nativeCollectionRead:false,nativeCollectionWrite:false
+            })});
+          }
+''' + source;
+      }
       return source;
     }
 
     if (file.endsWith('/main.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725','4dffccfc4039cca25ebc11413cb0e8b2e117c142','f6f011ff8b61c49d5364a4ad055a36bfeeba584b', '6931e8e9b55bdaa1d5bd455cd4b8a95e4314b38e', '69ada64286ed31337852b900b5244301b1382701'}.contains(blob)) {
+      if (const {'44535e472ca58e60893e70756e0d5d90da0fe19b','49fb6e172ff015166dc9b6ee5e46e826b2a08a3a','c80488795db2dbb5d493db757fecadc47b325725','4dffccfc4039cca25ebc11413cb0e8b2e117c142','f6f011ff8b61c49d5364a4ad055a36bfeeba584b', '6931e8e9b55bdaa1d5bd455cd4b8a95e4314b38e', '69ada64286ed31337852b900b5244301b1382701','c652529b55ca39a26be2a0743407f8483c3cbd8e'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  function queueAndroidRestore() {''', r'''  window.__dsAndroidOpenedHistoryChanged=()=>{androidDirtyKeys.add(DS.OPENED_KEY);androidDirtyKeys.add(DS.OPENED_META_KEY);queueAndroidRestore();return true;};
   function queueAndroidRestore() {'''),
@@ -615,7 +715,7 @@ class JsBundleService extends ChangeNotifier {
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
         }
-        if (const {'4dffccfc4039cca25ebc11413cb0e8b2e117c142','f6f011ff8b61c49d5364a4ad055a36bfeeba584b', '6931e8e9b55bdaa1d5bd455cd4b8a95e4314b38e', '69ada64286ed31337852b900b5244301b1382701'}.contains(blob)) {
+        if (const {'4dffccfc4039cca25ebc11413cb0e8b2e117c142','f6f011ff8b61c49d5364a4ad055a36bfeeba584b', '6931e8e9b55bdaa1d5bd455cd4b8a95e4314b38e', '69ada64286ed31337852b900b5244301b1382701','c652529b55ca39a26be2a0743407f8483c3cbd8e'}.contains(blob)) {
           const oldAccount = r'''    if (!previous || !previous.foreground || !previous.appVisible || previous.handoff || reason==='account-change') {''';
           if (source.split(oldAccount).length == 2) {
             source = source.replaceFirst(oldAccount, r'''    if(reason==='account-change') DS.androidRestoreRevision=null;
@@ -623,7 +723,7 @@ class JsBundleService extends ChangeNotifier {
           }
         }
       }
-      if (blob == '69ada64286ed31337852b900b5244301b1382701') {
+      if (const {'69ada64286ed31337852b900b5244301b1382701','c652529b55ca39a26be2a0743407f8483c3cbd8e'}.contains(blob)) {
         const old = r'''if(favoriteMetadataOnly&&Object.keys(changes).length===1&&!settingsChanged&&typeof DS.applyStorageChanges==='function'){''';
         if (source.split(old).length != 2) {
           throw StateError('Reviewed Favorites refresh anchor changed');
@@ -1341,7 +1441,7 @@ $earlyMainSource
       ..writeln('// SpicyChat QOL Android bundled injection')
       ..writeln('// Shared QoL source may be overlaid by the in-app updater.')
       ..writeln(
-        'window.__spicyChatQolBundledVersion = ${jsonEncode(_extensionVersion)};',
+        'window.__spicyChatQolBundledVersion = ${jsonEncode(_extensionVersion)}; window.__dsAndroidInspectorLiteEnabled = ${const bool.fromEnvironment('DS_ANDROID_INSPECTOR_LITE', defaultValue: true)};',
       )
       ..writeln('window.__dsAndroidUnavailableOptionalPaths = ${jsonEncode(qolUpdates.androidSkippedOptionalPaths)};')
       ..writeln('// === Android native bridge (APK-owned) ===')
@@ -1849,7 +1949,7 @@ $earlyMainSource
           : (AndroidCompatibilityRegistry.settingsNavigation.contains(_extensionVersion) ? '4f448451a4d90cee2b85ad5a4bdecb041d89999b' : '7cc6bfc680ae39d1e30b3a2cdac608bf68ea0c05','options-nav.js'),
       'settings/options-lazy-tab-cleanup.js':('3d0c674ae80256e09e15d3f2d03014db8819867a','options-lazy-tools.js'),
       'settings/options-account-sync.js':('c24e767513457408d100e304d5f214f25c4e4618','options-sync-timing.js'),
-      'settings/features/options-saved-bot-managers.js': _extensionVersion == '0.3.22'
+      'settings/features/options-saved-bot-managers.js': const {'0.3.22','0.3.23'}.contains(_extensionVersion)
           ? ('e99229d4f6f1809b6c01310446e756e48a2128bf','options-managers-collections.js')
           : ('4fcdcfe31dc97547ebe4ea58f1c0acc7240a4ced','options-managers.js'),
     };

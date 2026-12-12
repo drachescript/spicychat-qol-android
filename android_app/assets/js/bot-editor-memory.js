@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -267,6 +268,11 @@
     if (imageRestoreIds.has(marker)) return;
     imageRestoreIds.add(marker);
     const store = await imageStore();
+    if (DS.nativePngImportQuiet?.() || DS.nativePngImportedEditor?.() || DS.isNativeEditorAttachmentPickerOpen?.() || !control.isConnected || editorId() !== id) {
+      imageRestoreIds.delete(marker);
+      observedEditorForm = null;
+      return;
+    }
     const prompt = clean(store.meta?.[id]?.prompt, 12000);
     if (!prompt || clean(control.value)) return;
     control.value = prompt;
@@ -293,6 +299,8 @@
   }
 
   async function scan() {
+    if (DS.nativePngImportQuiet?.()) { observedEditorForm=null; return; }
+    if (DS.isNativeEditorAttachmentPickerOpen?.()) { observedEditorForm = null; return; }
     const id = editorId();
     if (!id) return;
     const settings = DS.state?.settings || {};
@@ -326,7 +334,7 @@
         if (current && signature !== lastImagePromptSignature) {
           await saveImagePrompt(id, current);
           lastImagePromptSignature = signature;
-        } else if (!current) {
+        } else if (!current && !DS.nativePngImportedEditor?.()) {
           await restoreImagePrompt(id, control);
         }
       }
@@ -334,7 +342,7 @@
   }
 
   function onInput(event) {
-    if (!onEditor()) return;
+    if (!onEditor() || DS.nativePngImportQuiet?.() || DS.isNativeEditorAttachmentPickerOpen?.()) return;
     const settings = DS.state?.settings || {};
     if (settings.rememberBotImagePrompt && imagePromptScore(event.target) >= 6) {
       const id = editorId();
@@ -376,6 +384,7 @@
     document.addEventListener("input", onInput, true);
     document.addEventListener("change", onInput, true);
     observer = new MutationObserver(mutations => {
+      if (DS.isNativeEditorAttachmentPickerOpen?.()) return;
       let relevant = false;
       for (const mutation of mutations) {
         if (DS.mutationIsQolOnly?.(mutation)) continue;
@@ -422,7 +431,8 @@
   DS.getCachedOwnerAuditFields = async function getCachedOwnerAuditFields(idValue) {
     const id = String(idValue || "").trim();
     if (!id) return null;
-    const result = await DS.storageGet?.([AUDIT_KEY, DS.BOT_ARCHIVE_KEY || "botArchive"]) || {};
+    const archiveKey = DS.BOT_ARCHIVE_KEY || "botArchive";
+    const result = await DS.storageGet?.([AUDIT_KEY]) || {};
     const cacheEntry = result[AUDIT_KEY]?.meta?.[id] || {};
     const cacheFields = cacheEntry.fields || {};
     // Ignore legacy emptyKeys: passive scans could write them before React
@@ -431,7 +441,9 @@
     const knownEmpty = new Set(
       Array.isArray(cacheEntry.trustedEmptyKeys) ? cacheEntry.trustedEmptyKeys : []
     );
-    const archive = result[DS.BOT_ARCHIVE_KEY || "botArchive"]?.meta?.[id];
+    const archive = typeof DS.largeStorageGetRecord === "function"
+      ? await DS.largeStorageGetRecord(archiveKey, id)
+      : ((await DS.storageGet?.([archiveKey]) || {})[archiveKey]?.meta?.[id] || null);
     const archiveFields = archive?.fields || {};
     const out = {};
     const verified = {};
@@ -470,3 +482,5 @@
 
   DS.removeBotEditorLocalMemory = cleanup;
 })();
+
+}

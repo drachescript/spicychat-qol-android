@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -13,6 +14,7 @@
   }
 
   function autoRetryEnabled() {
+    if (!DS.canStartForegroundWork()) return false;
     return !!DS.state?.settings?.autoRetryFailedMessageSends;
   }
 
@@ -245,6 +247,7 @@
       if (!text) return;
 
       if (action === "restore") {
+        markManualRecovery();
         setTextareaValue(findComposerTextarea(), text);
         DS.setQuickStatus?.("Restored last sent draft.");
       }
@@ -254,6 +257,7 @@
       }
 
       if (action === "resubmit") {
+        markManualRecovery();
         writePayload(SENT_PREFIX, text, "manual resubmit");
         button.click();
       }
@@ -287,6 +291,7 @@
     state.timer = 0;
     state.text = "";
     state.attempts = 0;
+    state.exhausted = false;
     state.awaitingConfirmation = false;
     state.sentAt = 0;
     state.generation++;
@@ -326,6 +331,16 @@
     return visibleUserMessageTexts().some(value => value === wanted || value.endsWith(wanted));
   }
 
+  let manualRecoveryBanner = null;
+  let manualRecoveryIdentity = "";
+  function markManualRecovery() {
+    manualRecoveryBanner = findSendErrorBanner();
+    manualRecoveryIdentity = currentChatIdentity();
+    clearRetryState("manual-recovery");
+  }
+  function manualRecoveryPending() {
+    return manualRecoveryIdentity === currentChatIdentity() && !!manualRecoveryBanner;
+  }
   function scheduleAutoRetryFromBanner() {
     if (!autoRetryEnabled()) {
       clearRetryState("disabled");
@@ -333,7 +348,7 @@
     }
 
     const banner = findSendErrorBanner();
-    if (!banner) return;
+    if (!banner || manualRecoveryPending()) return;
 
     const textarea = findComposerTextarea();
     const payload = readPayload(SENT_PREFIX) || readPayload(DRAFT_PREFIX);
@@ -355,17 +370,21 @@
 
     if (state.timer || state.awaitingConfirmation) return;
     if (state.attempts >= RETRY_DELAYS.length) {
-      DS.setQuickStatus?.("Auto retry stopped after 5 failed attempts.");
-      clearRetryState("max-attempts");
+      // Do not reset attempts on the same error; that would restart the budget
+      // every time the scheduler sees the banner again. A deliberate send or
+      // edited draft starts a new retry sequence.
+      if (!state.exhausted) DS.setQuickStatus?.("Auto retry stopped after 5 failed attempts.");
+      state.exhausted = true;
       return;
     }
 
     const delay = RETRY_DELAYS[state.attempts];
     const generation = state.generation;
+    const ownership = DS.foregroundWorkToken();
     DS.setQuickStatus?.(`Message send failed. Retrying in ${Math.round(delay / 1000)}s…`);
     state.timer = setTimeout(() => {
       state.timer = 0;
-      if (generation !== state.generation || !autoRetryEnabled()) return;
+      if (!DS.foregroundWorkCurrent(ownership) || generation !== state.generation || !autoRetryEnabled() || manualRecoveryPending() || !findSendErrorBanner()) return;
       if (currentChatIdentity() !== state.chatKey) {
         clearRetryState("navigation");
         return;
@@ -440,12 +459,15 @@
 
     document.addEventListener("keydown", event => {
       if (!helperEnabled()) return;
+      const targetButton = event.target?.closest?.("button");
+      if (event.isTrusted && targetButton && findSendErrorBanner() && /recover message|resubmit|restore/.test(buttonLabel(targetButton)) && ["Enter"," "].includes(event.key)) markManualRecovery();
       const textarea = event.target?.closest?.("textarea");
       if (!textarea || isEditTextarea(textarea)) return;
 
       saveCurrentDraft("typing");
 
       if (event.key === "Enter" && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (event.isTrusted) { manualRecoveryBanner = null; clearRetryState("manual-send"); }
         saveLastSentDraft("enter");
       }
     }, true);
@@ -457,7 +479,13 @@
         if (textarea && !isEditTextarea(textarea)) saveCurrentDraft("typing");
 
         const button = event.target?.closest?.("button");
-        if (button && isSendButton(button)) saveLastSentDraft("send button");
+        if (!button) return;
+        if (event.isTrusted && (eventName === "pointerdown" || eventName === "click")) {
+          const label = buttonLabel(button);
+          if (findSendErrorBanner() && /recover message|resubmit|restore/.test(label)) markManualRecovery();
+          else if (isSendButton(button)) { manualRecoveryBanner = null; clearRetryState("manual-send"); }
+        }
+        if (isSendButton(button)) saveLastSentDraft("send button");
       }, true);
     }
   }
@@ -483,3 +511,5 @@
     else if (!findSendErrorBanner() && state.text && messageAlreadyConfirmed(state.text)) clearRetryState("confirmed");
   };
 })();
+
+}

@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -98,8 +99,9 @@
     }
 
     return [
-      { id: DS.DEFAULT_OOC_TEMPLATE_ID || "builtin-strict-no-control", name: "Strict no-control", text: DS.DEFAULT_OOC_TEMPLATE, builtIn: true },
-      { id: DS.HARD_OOC_TEMPLATE_ID || "builtin-hard-no-control", name: "Hard no-control + formatting", text: DS.HARD_OOC_TEMPLATE, builtIn: true }
+      { id: DS.DEFAULT_OOC_TEMPLATE_ID || "builtin-strict-no-control", name: "Roleplay quality", text: DS.DEFAULT_OOC_TEMPLATE, builtIn: true },
+      { id: DS.HARD_OOC_TEMPLATE_ID || "builtin-hard-no-control", name: "Hard no-control + formatting", text: DS.HARD_OOC_TEMPLATE, builtIn: true },
+      ...DS.ISSUE_OOC_TEMPLATES.map(item => ({ ...item }))
     ];
   };
 
@@ -277,7 +279,9 @@
   }
 
   function detectUserNameFromCheckedPersona() {
-    const checked = DS.qsa("input[type='radio']:checked")
+    const picker = DS.findNativePersonaPicker?.();
+    if (!picker) return "";
+    const checked = DS.qsa("input[type='radio']:checked", picker)
       .map(input => {
         const byFor =
           input.id && window.CSS?.escape
@@ -288,7 +292,7 @@
 
         const label = input.closest("label") || byFor;
 
-        return cleanName(label?.textContent);
+        return cleanName(label?.querySelector('[data-testid="PersonaCard-Name"]')?.textContent || label?.textContent);
       })
       .find(looksLikeName);
 
@@ -297,7 +301,7 @@
 
   DS.detectOocUserName = function detectOocUserName() {
     return (
-      detectUserNameFromMessages() ||
+      DS.readNativeActivePersona?.()?.name || detectUserNameFromMessages() ||
       detectUserNameFromCheckedPersona() ||
       detectUserNameFromPersonas() ||
       "the user"
@@ -321,6 +325,7 @@
       .replaceAll("{{user}}", user)
       .replaceAll("{{persona}}", user)
       .replaceAll("{{player}}", user)
+      .replaceAll("{{char}}", bot)
       .replaceAll("{{bot}}", bot)
       .replaceAll("{{character}}", bot)
       .replaceAll("{user}", user)
@@ -610,7 +615,7 @@
     const template =
       templates[safeIndex] ||
       templates[0] ||
-      { name: "Strict no-control", text: DS.DEFAULT_OOC_TEMPLATE };
+      { name: "Roleplay quality", text: DS.DEFAULT_OOC_TEMPLATE };
 
     const resolved = DS.resolveOocTemplate(template);
 
@@ -738,9 +743,15 @@
 
   DS.ensureOocPanel = ensureOocPanel;
 
+  DS.removeOocTools = function removeOocTools() {
+    document.getElementById("ds-qol-ooc-row")?.remove();
+    DS.removeEssentialOocShortcut?.();
+  };
+
   DS.applyOocTools = function applyOocTools() {
     if (!DS.state.settings.enabled) return;
 
     ensureOocPanel();
   };
 })();
+}

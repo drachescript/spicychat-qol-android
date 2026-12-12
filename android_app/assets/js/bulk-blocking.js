@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -8,6 +9,7 @@
   const TOOLBAR_ID = "ds-bulk-block-toolbar";
   const CARD_SELECT_CLASS = "ds-bulk-block-select";
   const SELECTED_CLASS = "ds-bulk-block-selected";
+  const CARD_ROOT_SELECTOR = '[data-testid="CharacterCard"],[data-testid="ChatbotCard"],[data-testid="BotCard"]';
   const STYLE_ID = "ds-rc86-bulk-block-style";
   const HEADER_HOST_ID = "ds-listing-qol-controls";
   const BOT_LINK_RE = /\/(?:chat|chatbot)\/([0-9a-f-]{20,})(?:[/?#]|$)/i;
@@ -54,8 +56,21 @@
     return Math.min(MAX_IDLE_MINUTES, Math.max(MIN_IDLE_MINUTES, Number.isFinite(value) ? value : DEFAULT_IDLE_MINUTES));
   }
 
+  function bookKind() {
+    const path=String(location.pathname||'').replace(/\/+$/,'');
+    return path==='/lorebooks/explore'?'lorebook':path==='/rulebooks/explore'?'rulebook':'';
+  }
+  function selectionLabel(){return bookKind()==='lorebook'?'Lorebooks':bookKind()==='rulebook'?'Rulebooks':'bots';}
+  function bookMeta(card){
+    if(!card || DS.isNativePickerSurface?.(card))return null;
+    if(bookKind()==='rulebook')return DS.getPublicRulebookCardMeta?.(card)||null;
+    if(bookKind()==='lorebook'){const a=card.querySelector('a[href*="/lorebook/"]');return a?DS.getPublicLorebookCardMeta?.(card,a)||null:null;}
+    return null;
+  }
   function supportedListingRoute() {
     const path = String(location.pathname || "").replace(/\/+$/, "") || "/";
+    const kind=bookKind();
+    if(kind) return settings().enabled===true && settings()[kind+'BlockingEnabled']===true && (kind==='rulebook'?typeof DS.getPublicRulebookCardMeta==='function':typeof DS.getPublicLorebookCardMeta==='function');
     return path === "/" || path === "/recommended-bots" || /^\/creator\/[^/]+$/i.test(path);
   }
 
@@ -88,7 +103,11 @@
   }
 
   function listingRoot() {
-    return document.querySelector('[data-testid="SearchClientCharacterListing"]');
+    // V2 renamed the root to SearchClientCharacterListingBody (Nov 2026).
+    // Search and select only within the active listing, not across the sidebar.
+    return document.querySelector(
+      '[data-testid="SearchClientCharacterListingBody"], [data-testid="SearchClientCharacterListing"]'
+    );
   }
 
   function findNsfwLabel(root) {
@@ -144,7 +163,8 @@
   function ensureListingHeaderActionHost() {
     const root = listingRoot();
     const row = findListingTopRow(root);
-    if (!(row instanceof HTMLElement)) return null;
+    if (!(row instanceof HTMLElement) && !bookKind()) return null;
+    if(!root)return null;
 
     let host = document.getElementById(HEADER_HOST_ID);
     if (!(host instanceof HTMLElement)) {
@@ -154,6 +174,11 @@
       host.dataset.dsOwned = "1";
     }
 
+    if(!(row instanceof HTMLElement)){
+      const toolbar=root.querySelector('[data-testid="SearchClientCharacterListingToolbar"]');
+      if(toolbar){if(host.parentElement!==toolbar)toolbar.append(host);}else if(host.parentElement!==root)root.prepend(host);
+      return host;
+    }
     const nsfw = findNsfwLabel(root);
     const nativeRight = nsfw ? directChildUnder(nsfw, row) : null;
     if (nativeRight && nativeRight !== host) {
@@ -170,6 +195,7 @@
 
   function cardBotId(card) {
     if (!(card instanceof Element)) return "";
+    if(bookKind()){const id=String(bookMeta(card)?.id||'').toLowerCase();return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)?id:'';}
     const direct = botIdFromHref(card.getAttribute?.("href"));
     if (direct) return direct;
     for (const anchor of card.querySelectorAll?.("a[href*='/chat/'],a[href*='/chatbot/']") || []) {
@@ -184,81 +210,100 @@
     return String(node?.getAttribute?.("title") || node?.getAttribute?.("alt") || node?.textContent || "").trim();
   }
 
-  function looksLikeBotCard(node, id) {
-    if (!(node instanceof HTMLElement) || !id) return false;
-    if (node.id === "root" || node === document.body || node === document.documentElement) return false;
-    if (node.matches("#ds-qol-panel, #ds-bulk-block-toolbar, #ds-bulk-block-launcher")) return false;
-    const rect = node.getBoundingClientRect?.();
-    if (rect && (rect.width > Math.max(760, innerWidth * 0.72) || rect.height > Math.max(900, innerHeight * 1.15))) return false;
-    const links = node.querySelectorAll?.("a[href*='/chat/'],a[href*='/chatbot/']") || [];
-    let matching = 0;
-    for (const anchor of links) if (botIdFromHref(anchor.getAttribute("href") || anchor.href) === id) matching += 1;
-    if (!matching) return false;
-    if (node.querySelector?.(".ds-card-block-button")) return true;
-    if (node.matches?.("article,[data-testid*='card' i],[class*='rounded-xl'],[class*='rounded-lg']")) return true;
-    return !!node.querySelector?.("img");
+  // A card has several links (image, title, profile) and action buttons. The
+  // link/media/header wrappers are NOT separate selectable cards. Prefer the
+  // actual native card root; only use the fallback for older listing layouts.
+  function wholeCardForNode(node, botId) {
+    if (!(node instanceof Element) || !botId) return null;
+    if(bookKind()){const card=node.closest(bookKind()==='rulebook'?'[data-testid="RulebookListCard"][data-rulebook-id]':CARD_ROOT_SELECTOR);return card&&listingRoot()?.contains(card)&&cardBotId(card)===botId?card:null;}
+    const nativeCard = node.closest(CARD_ROOT_SELECTOR);
+    if (nativeCard) return cardBotId(nativeCard) === botId ? nativeCard : null;
+
+    let best = null;
+    const list = listingRoot();
+    for (let current = node, depth = 0;
+      current && current !== list && current !== document.body && depth < 14;
+      current = current.parentElement, depth += 1) {
+      if (!(current instanceof HTMLElement)) continue;
+      const ids = new Set();
+      for (const link of current.querySelectorAll("a[href*='/chat/'],a[href*='/chatbot/']")) {
+        const id = botIdFromHref(link.getAttribute("href") || link.href);
+        if (id) ids.add(id);
+        if (ids.size > 1) break;
+      }
+      if (ids.size > 1) break; // Do not select a wrapper containing other bots.
+      if (!ids.has(botId)) continue;
+      if (!current.matches("article,div.relative.group,div[class*='rounded-xl'],div[class*='rounded-lg']")) continue;
+      if (!current.querySelector("img") ||
+          !current.querySelector("a[aria-label^='chat-with-'],a[data-testid*='TitleLink'],a[title]")) continue;
+      best = current;
+    }
+    return best;
   }
 
   function cardFromAnchor(anchor) {
     if (!(anchor instanceof Element)) return null;
     const id = botIdFromHref(anchor.getAttribute("href") || anchor.href);
-    if (!id) return null;
-
-    const preferred = anchor.closest?.("article,[data-testid*='ChatbotCard'],[data-testid*='CharacterCard'],div.relative.group,div[class*='rounded-xl']");
-    if (preferred && looksLikeBotCard(preferred, id)) return preferred;
-
-    let node = anchor.parentElement;
-    let best = null;
-    for (let depth = 0; node && depth < 9; depth += 1, node = node.parentElement) {
-      if (looksLikeBotCard(node, id)) best = node;
-      if (node.querySelector?.(".ds-card-block-button") && cardBotId(node) === id) return node;
-    }
-    return best;
+    return wholeCardForNode(anchor, id);
   }
 
   function cardForBlockButton(button) {
     if (!(button instanceof Element)) return null;
-    let node = button.parentElement;
-    for (let depth = 0; node && depth < 10; depth++, node = node.parentElement) {
-      const id = cardBotId(node);
-      if (id && node.querySelector?.(".ds-card-block-button")) return node;
+    let id = String(button.getAttribute("data-ds-block-bot-id") || "").trim().toLowerCase();
+    // Older layouts can omit data-ds-block-bot-id. Derive the bot from the
+    // closest ancestor with a chat link rather than depending on a test ID.
+    if (!id) {
+      for (let node = button.parentElement, depth = 0; node && depth < 12; node = node.parentElement, depth += 1) {
+        id = cardBotId(node);
+        if (id) break;
+      }
     }
-    return null;
+    return wholeCardForNode(button, id);
   }
 
   function cardFromTarget(target) {
     if (!(target instanceof Element)) return null;
-    const block = target.closest?.(".ds-card-block-button");
+    if(bookKind()){const card=target.closest(bookKind()==='rulebook'?'[data-testid="RulebookListCard"][data-rulebook-id]':CARD_ROOT_SELECTOR);return card&&listingRoot()?.contains(card)&&cardBotId(card)?card:null;}
+    const nativeCard = target.closest(CARD_ROOT_SELECTOR);
+    if (nativeCard && cardBotId(nativeCard)) return nativeCard;
+    const block = target.closest(".ds-card-block-button");
     if (block) return cardForBlockButton(block);
-    const anchor = target.closest?.("a[href*='/chat/'],a[href*='/chatbot/']");
+    const anchor = target.closest("a[href*='/chat/'],a[href*='/chatbot/']");
     if (anchor) return cardFromAnchor(anchor);
-
-    let node = target;
-    for (let depth = 0; node && depth < 7; depth += 1, node = node.parentElement) {
+    for (let node = target, depth = 0; node && depth < 12; node = node.parentElement, depth += 1) {
       const id = cardBotId(node);
-      if (id && looksLikeBotCard(node, id)) return node;
+      if (!id) continue;
+      const card = wholeCardForNode(target, id);
+      if (card) return card;
     }
     return null;
   }
 
   function selectableCards() {
     const byId = new Map();
+    const list = listingRoot();
+    if (!list) return [];
 
-    // Use the normal QoL block button when it is already on the card.
-    document.querySelectorAll(".ds-card-block-button").forEach(button => {
+    if(bookKind())return Array.from(list.querySelectorAll(bookKind()==='rulebook'?'[data-testid="RulebookListCard"][data-rulebook-id]':CARD_ROOT_SELECTOR)).filter(c=>cardBotId(c)&&!c.closest('[data-ds-hidden="1"]')&&c.getBoundingClientRect().width>40&&c.getBoundingClientRect().height>40);
+    // Native card roots prevent the individual image/header/body segments from
+    // competing for selection, even if they contain their own bot links.
+    for (const card of list.querySelectorAll(CARD_ROOT_SELECTOR)) {
+      const id = cardBotId(card);
+      if (id && !byId.has(id)) byId.set(id, card);
+    }
+
+    // Compatibility for old listing variants that do not expose card test IDs.
+    for (const button of list.querySelectorAll(".ds-card-block-button")) {
       const card = cardForBlockButton(button);
       const id = cardBotId(card);
       if (card && id && !byId.has(id)) byId.set(id, card);
-    });
-
-    // Fallback path: selection remains available while React is still mounting
-    // the block buttons, so Select mode does not depend on that cosmetic control.
-    document.querySelectorAll("a[href*='/chat/'],a[href*='/chatbot/']").forEach(anchor => {
+    }
+    for (const anchor of list.querySelectorAll("a[href*='/chat/'],a[href*='/chatbot/']")) {
       const id = botIdFromHref(anchor.getAttribute("href") || anchor.href);
-      if (!id || byId.has(id)) return;
+      if (!id || byId.has(id)) continue;
       const card = cardFromAnchor(anchor);
       if (card) byId.set(id, card);
-    });
+    }
 
     return Array.from(byId.values()).filter(card => {
       const rect = card.getBoundingClientRect?.();
@@ -290,17 +335,29 @@
   function syncSelectionVisual(card) {
     if (!(card instanceof HTMLElement)) return;
     const id = cardBotId(card);
-    const selected = !!id && state.selectedIds.has(id);
-    card.classList.toggle(SELECTED_CLASS, selected);
-    let badge = card.querySelector(`.${CARD_SELECT_CLASS}`);
+    const wholeCard = wholeCardForNode(card, id);
+    if (!(wholeCard instanceof HTMLElement)) return;
+
+    // Clean up the older bug: a card could get a separate tick on its media,
+    // header and body, although all of them represented the same bot ID.
+    for (const part of wholeCard.querySelectorAll(`.${SELECTED_CLASS}`)) part.classList.remove(SELECTED_CLASS);
+    let badge = null;
+    for (const part of wholeCard.querySelectorAll(`.${CARD_SELECT_CLASS}`)) {
+      if (part.parentElement === wholeCard && !badge) badge = part;
+      else part.remove();
+    }
+
+    const selected = state.selectedIds.has(id);
+    wholeCard.classList.toggle(SELECTED_CLASS, selected);
     if (selected && !badge) {
       badge = document.createElement("span");
       badge.className = CARD_SELECT_CLASS;
+      badge.dataset.dsOwned = "1";
       badge.textContent = "✓";
       badge.setAttribute("aria-hidden", "true");
-      const position = getComputedStyle(card).position;
-      if (!position || position === "static") card.style.position = "relative";
-      card.appendChild(badge);
+      const position = getComputedStyle(wholeCard).position;
+      if (!position || position === "static") wholeCard.style.position = "relative";
+      wholeCard.appendChild(badge);
     } else if (!selected) {
       badge?.remove();
     }
@@ -310,6 +367,7 @@
     const id = String(botId || "").trim().toLowerCase();
     if (!id) return null;
     const previous = state.selectedMeta.get(id) || {};
+    if(bookKind())return {botId:id,botName:bookMeta(card)?.name||previous.botName||id,kind:bookKind()};
     const image = card?.querySelector?.("img[alt]")?.getAttribute?.("src") || previous.image || "";
     const creatorNode = card?.querySelector?.("a[aria-label='creator'],a[href*='/creator/']");
     const creator = String(creatorNode?.textContent || creatorNode?.getAttribute?.("title") || previous.creator || "").replace(/^@/, "").trim();
@@ -345,10 +403,11 @@
 
   function toggleCardSelection(card) {
     const id = cardBotId(card);
-    if (!id) return;
+    const wholeCard = wholeCardForNode(card, id);
+    if (!wholeCard || !id) return;
     if (state.selectedIds.has(id)) forgetSelectedId(id);
-    else rememberSelectedCard(card, id);
-    syncSelectionVisual(card);
+    else rememberSelectedCard(wholeCard, id);
+    syncSelectionVisual(wholeCard);
     updateToolbar();
   }
 
@@ -360,6 +419,7 @@
   function decorateSelectionSubtree(root) {
     if (!state.selectionMode || !supportedListingRoute() || !(root instanceof Element) || DS.isQolOwnedNode?.(root)) return;
     const cards = new Set();
+    if(bookKind()){const direct=cardFromTarget(root);if(direct)cards.add(direct);root.querySelectorAll?.(bookKind()==='rulebook'?'[data-testid="RulebookListCard"]':CARD_ROOT_SELECTOR).forEach(c=>{if(cardBotId(c)&&listingRoot()?.contains(c))cards.add(c);});for(const c of cards)syncSelectionVisual(c);return;}
     const direct = cardFromTarget(root);
     if (direct) cards.add(direct);
     root.querySelectorAll?.(".ds-card-block-button").forEach(button => {
@@ -419,8 +479,12 @@
     state.refreshTimer = null;
   }
 
+  let bulkGestureCleanup = null;
   function setSelectionMode(enabled) {
     state.selectionMode = !!enabled && supportedListingRoute();
+    if (state.selectionMode) state.routeKey = routeKey();
+    if (state.selectionMode && !bulkGestureCleanup) bulkGestureCleanup = DS.installCardSelectionGuard?.({ active: () => state.selectionMode && supportedListingRoute() && state.routeKey === routeKey(), resolve: resolveBulkSelectionCard, select: entry => { markActivity(true); toggleCardSelection(entry.card); } });
+    if (!state.selectionMode && bulkGestureCleanup) { bulkGestureCleanup(); bulkGestureCleanup = null; }
     if (state.selectionMode) {
       ensureStyle();
       ensureSelectionToolbar();
@@ -478,7 +542,7 @@
   function scheduleQuickDislikeQueue(extraDelay = 0) {
     clearTimeout(state.queueTimer);
     state.queueTimer = null;
-    if (!state.quickDislikeQueue.length || state.queueRunning) return;
+    if (!quickDislikeEnabled() || !state.quickDislikeQueue.length || state.queueRunning) return;
     const wait = Math.max(extraDelay, queueIdleMsRemaining(), 250);
     const perf = counters();
     perf.quickDislikeIdleQueueSize = state.quickDislikeQueue.length;
@@ -524,13 +588,7 @@
   async function processQuickDislikeQueue() {
     state.queueTimer = null;
     if (state.queueRunning || !state.quickDislikeQueue.length) return;
-    if (!quickDislikeEnabled()) {
-      state.quickDislikeQueue.length = 0;
-      state.quickDislikeByBotId.clear();
-      persistQuickDislikeQueue();
-      counters().quickDislikeIdleQueueSize = 0;
-      return;
-    }
+    if (!quickDislikeEnabled()) return; // Pause, do not erase pending work.
     if (state.bulkBlocking || queueIdleMsRemaining() > 0) return scheduleQuickDislikeQueue();
 
     const item = state.quickDislikeQueue.shift();
@@ -544,13 +602,15 @@
     perf.quickDislikeIdleQueueSize = state.quickDislikeQueue.length;
 
     const response = await invokeQuickDislike({ ...item.message, queueAttempt: attempt });
-    const terminal = !!response?.ok;
+    const skipped = response?.skipped === true && response?.status === "rating-unavailable" && response?.requestSent === false;
+    const terminal = !!response?.ok || skipped;
     let retrying = false;
 
     if (terminal) {
       state.quickDislikeByBotId.delete(item.botId);
-      perf.quickDislikeIdleCompleted = Number(perf.quickDislikeIdleCompleted || 0) + 1;
-    } else if (attempt < 3 && quickDislikeEnabled()) {
+      if(skipped) perf.quickDislikeIdleSkipped = Number(perf.quickDislikeIdleSkipped || 0) + 1;
+      else perf.quickDislikeIdleCompleted = Number(perf.quickDislikeIdleCompleted || 0) + 1;
+    } else if (attempt < 3 && response?.requestSent === false && response?.retryable !== false && !response?.networkAmbiguous) {
       item.attempts = attempt;
       item.queuedAt = Date.now();
       state.quickDislikeQueue.push(item);
@@ -565,7 +625,7 @@
     DS.diagOperationEnd?.(token, {
       scanned: 1,
       changed: response?.status === "disliked" ? 1 : 0,
-      skipped: response?.ok && response?.status !== "disliked" ? 1 : 0,
+      skipped: skipped || (response?.ok && response?.status !== "disliked") ? 1 : 0,
       status: response?.status || "no-response",
       retrying,
       attempt
@@ -706,12 +766,8 @@
     button.id = id;
     button.textContent = label;
     button.dataset.dsOwned = "1";
-    button.addEventListener("click", event => {
-      event.preventDefault();
-      event.stopPropagation();
-      markActivity(true);
-      setSelectionMode(!state.selectionMode);
-    });
+    // The click is handled by the stable document delegate below. Native
+    // listing updates can recycle/clone this button and discard its listeners.
     return button;
   }
 
@@ -747,7 +803,7 @@
     }
     ensureStyle();
 
-    const useLegacySidebar = !!settings().bulkCardBlockingSidebarLauncher;
+    const useLegacySidebar = !bookKind() && !!settings().bulkCardBlockingSidebarLauncher;
     const existingButton = document.getElementById(id);
     const existingWrapper = document.getElementById(wrapperId);
 
@@ -768,11 +824,11 @@
       let button = document.getElementById(id);
       if (!(button instanceof HTMLButtonElement) || button.parentElement !== host) {
         button?.remove();
-        button = makeLauncher(id, "Select bots");
+        button = makeLauncher(id, `Select ${selectionLabel()}`);
       }
       button.classList.add("ds-listing-header-action");
       if (button.parentElement !== host) host.appendChild(button);
-      DS.setTextIfChanged?.(button, state.selectionMode ? `Selecting (${state.selectedIds.size})` : "Select bots");
+      DS.setTextIfChanged?.(button, state.selectionMode ? `Selecting (${state.selectedIds.size})` : `Select ${selectionLabel()}`);
       DS.setAttributeIfChanged?.(button, "aria-pressed", state.selectionMode ? "true" : "false");
       return;
     }
@@ -798,13 +854,13 @@
       wrapper = document.createElement("div");
       wrapper.id = wrapperId;
       wrapper.dataset.dsOwned = "1";
-      button = makeLauncher(id, "Select bots");
+      button = makeLauncher(id, `Select ${selectionLabel()}`);
       wrapper.appendChild(button);
     }
     button.classList.remove("ds-listing-header-action");
 
     if (groupSize.nextElementSibling !== wrapper) groupSize.after(wrapper);
-    DS.setTextIfChanged?.(button, state.selectionMode ? `Selecting (${state.selectedIds.size})` : "Select bots");
+    DS.setTextIfChanged?.(button, state.selectionMode ? `Selecting (${state.selectedIds.size})` : `Select ${selectionLabel()}`);
     DS.setAttributeIfChanged?.(button, "aria-pressed", state.selectionMode ? "true" : "false");
     cleanupListingHeaderActionHost();
   }
@@ -823,13 +879,13 @@
       const row = document.createElement("div");
       row.className = "ds-qol-row";
       row.id = "ds-qol-select-bots-row";
-      button = makeLauncher(id, "Select bots");
+      button = makeLauncher(id, `Select ${selectionLabel()}`);
       row.appendChild(button);
       const normalRow = body.querySelector("#ds-qol-normal-row");
       if (normalRow) normalRow.before(row);
       else body.prepend(row);
     }
-    DS.setTextIfChanged?.(button, state.selectionMode ? `Selecting (${state.selectedIds.size})` : "Select bots");
+    DS.setTextIfChanged?.(button, state.selectionMode ? `Selecting (${state.selectedIds.size})` : `Select ${selectionLabel()}`);
     DS.setAttributeIfChanged?.(button, "aria-pressed", state.selectionMode ? "true" : "false");
   }
 
@@ -921,8 +977,15 @@
         profileUrl: `https://spicychat.ai/chatbot/${id}`,
         savedAt: Date.now()
       };
+      const pending = DS.notePendingBotBlock?.(id, store.meta[id]);
       DS.refreshFastLookupCaches?.();
-      await DS.saveBlockedBots();
+      try {
+        await DS.saveBlockedBots();
+        DS.finishPendingBotBlock?.(id, pending, true);
+      } catch (error) {
+        DS.finishPendingBotBlock?.(id, pending, false);
+        throw error;
+      }
       return await waitForBlockedConfirmation(id, 2200);
     } catch (error) {
       console.warn("[SpicyChat QoL] Shared-state bulk block fallback failed", error);
@@ -1050,13 +1113,16 @@
       };
       DS.state.blockedBots = {
         ids: typeof DS.uniqueClean === "function"
-          ? DS.uniqueClean([...legacyIds, ...persisted.ids])
-          : [...new Set([...legacyIds, ...persisted.ids])],
+          ? DS.uniqueClean([...legacyIds, ...persisted.ids, ...(DS.pendingBlockedBotAdds?.keys?.() || [])])
+          : [...new Set([...legacyIds, ...persisted.ids, ...(DS.pendingBlockedBotAdds?.keys?.() || [])])],
         names: typeof DS.uniqueClean === "function"
           ? DS.uniqueClean([...legacyNames, ...persisted.names])
           : [...new Set([...legacyNames, ...persisted.names])],
-        meta: persisted.meta
+        meta: { ...persisted.meta }
       };
+      for (const [id, pending] of DS.pendingBlockedBotAdds || []) {
+        DS.state.blockedBots.meta[id] = { ...(DS.state.blockedBots.meta[id] || {}), ...(pending.meta || {}) };
+      }
       DS.refreshFastLookupCaches?.();
     } catch {}
   }
@@ -1124,6 +1190,7 @@
       names: [...existing.names],
       meta: { ...existing.meta }
     };
+    const pendingBlocks = blocked.map(item => [item.id, DS.notePendingBotBlock?.(item.id, existing.meta[item.id])]);
     DS.refreshFastLookupCaches?.();
 
     let normalSaveWorked = false;
@@ -1169,6 +1236,9 @@
       } catch {}
     }
 
+    for (const [id, pending] of pendingBlocks) {
+      DS.finishPendingBotBlock?.(id, pending, verified.has(id));
+    }
     syncRuntimeBlockedStore(verify);
 
     for (const item of blocked) {
@@ -1186,6 +1256,7 @@
 
   async function blockSelectedBots() {
     if (state.bulkBlocking || !state.selectedIds.size) return;
+    if(bookKind())return blockSelectedBooks();
     const wanted = new Set(state.selectedIds);
     const currentCards = new Map(selectableCards().map(card => [cardBotId(card), card]));
     const records = [...wanted].map(id => {
@@ -1250,17 +1321,54 @@
     createToolbar();
   }
 
+  async function blockSelectedBooks(){
+    const kind=bookKind(),key=kind+'BlockedIds',route=routeKey(),ids=[...state.selectedIds];
+    if(!kind||!supportedListingRoute()||!settings().enableBulkCardBlocking||typeof DS.saveSettingsPatch!=='function')return;
+    state.bulkBlocking=true;updateToolbar();
+    try{
+      const work=async()=>{
+        const latest=await DS.storageGet?.('settings');
+        if(!latest?.settings||typeof latest.settings!=='object')throw Error('Could not read settings');
+        const prior=latest.settings[key]??settings()[key]??[];
+        if(!Array.isArray(prior))throw Error('Could not read existing block list');
+        const next=[...new Set([...prior,...ids])];
+        if(await DS.saveSettingsPatch({[key]:next},{immediate:true})!==true)throw Error('Block save failed');
+        const verified=(await DS.storageGet('settings'))?.settings?.[key];
+        if(!Array.isArray(verified)||ids.some(id=>!verified.includes(id)))throw Error('Block verification failed');
+      };
+      if(navigator.locks?.request)await navigator.locks.request('dsq-book-bulk-'+kind,work);else await work();
+      if(route===routeKey()){setSelectionMode(false);if(kind==='rulebook')DS.applyPublicRulebookQoL?.();else await DS.applyPublicLorebookQoL?.();}
+      DS.setQuickStatus?.('Blocked '+ids.length+' selected '+kind+(ids.length===1?'':'s'),true);
+    }catch(e){try{const actual=(await DS.storageGet('settings'))?.settings?.[key];if(Array.isArray(actual))DS.state.settings[key]=actual;}catch{}DS.setQuickStatus?.('Could not verify selected '+kind+' blocks. Selection retained.',true);}
+    finally{state.bulkBlocking=false;updateToolbar();}
+  }
+  function resolveBulkSelectionCard(target) {
+    if (!(target instanceof Element)) return null;
+    const list = listingRoot();
+    if (!list?.contains(target) || target.closest(`#${TOOLBAR_ID},#ds-qol-panel,.ds-card-block-button,[data-ds-owned="1"]`)) return null;
+    const card = cardFromTarget(target);
+    const id = card && cardBotId(card);
+    if (!id) return null;
+    const control = target.closest("button,input,textarea,select,[role='button'],a[href]");
+    if(bookKind()){
+      if(target.closest('[data-testid*="Menu"], [data-testid*="Heart"], [data-testid*="OverlayActions"]'))return null;
+      if(!control||control===card)return {id,card};
+      if(bookKind()==='rulebook'&&control.matches('[data-testid="RulebookListCard-OpenButton"]'))return {id,card};
+      if(bookKind()==='lorebook'&&control.matches('a[href*="/lorebook/"]'))return {id,card};
+      return null;
+    }
+    if (control && control !== card) {
+      const link = control.closest("a[href]");
+      if (!link || !botIdFromHref(link.getAttribute("href") || link.href) || control.closest('[data-testid*="OverlayActions"], [aria-label="character-info"], [data-testid*="InfoLink"]')) return null;
+      if (control !== link && control.matches("button,input,textarea,select")) return null;
+    }
+    return { id, card };
+  }
   function installSelectionClickHandler() {
-    document.addEventListener("click", event => {
-      if (!state.selectionMode || !supportedListingRoute() || !(event.target instanceof Element)) return;
-      if (event.target.closest(`#${TOOLBAR_ID},#ds-bulk-block-launcher,#ds-qol-panel,.ds-card-block-button`)) return;
-      const card = cardFromTarget(event.target);
-      if (!card) return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      markActivity(true);
-      toggleCardSelection(card);
+    window.addEventListener("click", event => {
+      if (!(event.target instanceof Element) || !event.target.closest("#ds-bulk-block-launcher,#ds-qol-select-bots")) return;
+      if (!supportedListingRoute() || !settings().enableBulkCardBlocking) return;
+      event.preventDefault(); event.stopImmediatePropagation(); markActivity(true); setSelectionMode(!state.selectionMode);
     }, true);
   }
 
@@ -1312,6 +1420,7 @@
     createToolbar();
   }
 
+  DS.cancelObsoleteBulkSelection = () => { if (state.selectionMode && state.routeKey !== routeKey()) setSelectionMode(false); };
   installSelectionClickHandler();
   installActivityListeners();
   restoreQuickDislikeQueue();
@@ -1322,11 +1431,6 @@
       if (area !== "local" || !DS.hasSettingStorageChanges?.(changes)) return;
       setTimeout(() => {
         refreshRouteUi();
-        if (!quickDislikeEnabled() && state.quickDislikeQueue.length) {
-          state.quickDislikeQueue.length = 0;
-          state.quickDislikeByBotId.clear();
-          persistQuickDislikeQueue();
-        }
         scheduleQuickDislikeQueue();
       }, 0);
     });
@@ -1360,3 +1464,5 @@
   DS.rc86RefreshBulkBlockUi = refreshRouteUi;
   DS.rc86QuickDislikeIdleState = state;
 })();
+
+}

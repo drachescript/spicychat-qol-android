@@ -62,6 +62,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   bool _memorySampleRunning = false;
   int _lastMemorySample = -30000;
   int _lastPressureSample = -10000;
+  int _lastPressureCheckpoint = -10000;
   Future<void> _sampleAppMemory(String reason, {bool force = false}) async {
     if (!mounted || !_attached || _memorySampleRunning) return;
     final pressure = reason == 'pressure-after-trim';
@@ -88,6 +89,8 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_attached) return;
+    _settings.setAndroidProjectionForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) unawaited(_sampleAppMemory('app-resume'));
   }
   int get _now => _clock.elapsedMilliseconds;
@@ -242,6 +245,10 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     _pressureUntil = _now + AndroidLiveTabPolicy.pressureCooldownMs;
     if (_trim('android-memory-pressure')) setState(() {});
     _log('memory-pressure');
+    if (_now - _lastPressureCheckpoint >= 10000) {
+      _lastPressureCheckpoint = _now;
+      unawaited(AppLogService.instance.flush());
+    }
     unawaited(_sampleAppMemory('pressure-after-trim'));
     _armIdle();
   }

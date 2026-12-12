@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -6,15 +7,20 @@
 
   const LONG_CHAT_THRESHOLD = 80;
   const DESKTOP_APP_LONG_CHAT_THRESHOLD = 50;
+  // Android's renderer can stall before a new chat reaches 50 messages. The
+  // lightweight treatment is visual-only; the separate folding gate is unchanged.
+  const ANDROID_EARLY_LIGHT_THRESHOLD = 18;
   const KEEP_FULLY_RENDERED = 10;
   const DESKTOP_APP_KEEP_FULLY_RENDERED = 6;
   const PERFORMANCE_RELOAD_STATE_KEY = "dsQolPerformanceReloadV1";
+  const AUTO_RELOAD_GUARD_KEY = "dsQolAutoLongChatReloadV1";
   const CHAT_WINDOW_CONFIG = Object.freeze({
     normal: Object.freeze({ threshold: 140, keep: 70, reveal: 50 }),
     adaptive: Object.freeze({ threshold: 120, keep: 60, reveal: 50 }),
     aggressive: Object.freeze({ threshold: 100, keep: 50, reveal: 50 }),
     maximum: Object.freeze({ threshold: 80, keep: 40, reveal: 40 })
   });
+  const PRESSURE_MAXIMUM_WINDOW = Object.freeze({ threshold: 38, keep: 24, reveal: 30 });
   let listingPaintRevision = -1;
   let listingPaintKey = "";
   let listingPaintCards = new Set();
@@ -26,6 +32,9 @@
   let chatWindowApplied = false;
   let chatWindowControl = null;
   let performanceReloadRestoreTimer = 0;
+  let autoReloadTimer = 0;
+  const chunkedDomJobs = new Map();
+  let deferredPerformanceTimer = 0;
 
   function settings() {
     return DS.state?.settings || {};
@@ -46,12 +55,20 @@
   }
 
   function performanceProfile() {
-    const configured = String(settings().runtimePerformanceMode || "adaptive");
+    const configured = String(DS.resolvePerformanceProfile?.(settings())?.mode || settings().runtimePerformanceMode || "adaptive");
     if (["normal", "adaptive", "aggressive", "maximum"].includes(configured)) return configured;
     return "adaptive";
   }
 
+  function pressureMaximumActive() {
+    return document.documentElement?.dataset?.dsQolAutoPerformanceTier === "maximum";
+  }
+
   function chatWindowConfig() {
+    // Pressure-triggered Maximum still applies the lightweight/content-visibility
+    // treatment early, but it should not automatically fold ordinary ~40-50
+    // message chats. Folding only becomes useful once the chat is genuinely
+    // large because React still owns/reconciles every mounted message either way.
     let profile = performanceProfile();
     if (desktopAppGuardActive() && (profile === "normal" || profile === "adaptive")) profile = "aggressive";
     return CHAT_WINDOW_CONFIG[profile] || CHAT_WINDOW_CONFIG.adaptive;
@@ -63,6 +80,7 @@
   }
 
   function clearChatWindowState({ keepRoute = false } = {}) {
+    chunkedDomJobs.delete("message-window");
     document.querySelectorAll(".ds-chat-message-windowed, .ds-chat-message-far").forEach(root => {
       root.classList.remove("ds-chat-message-windowed", "ds-chat-message-far");
     });
@@ -75,6 +93,8 @@
   }
 
   function clearMessageClasses() {
+    chunkedDomJobs.delete("message-lite");
+    chunkedDomJobs.delete("message-window");
     document.querySelectorAll(
       ".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed, [data-ds-performance-observed='1'], [data-ds-performance-newest='1']"
     ).forEach(el => {
@@ -96,15 +116,44 @@
     return s.desktopAppPerformanceGuard !== false && !!env.installedApp && !env.android;
   }
 
+  function scheduleChunkedDomWork(key, items, callback, { chunkSize = 12, timeout = 900 } = {}) {
+    const token = Symbol(key);
+    chunkedDomJobs.set(key, token);
+    let index = 0;
+    const route = chatRouteKey();
+
+    const run = deadline => {
+      if (chunkedDomJobs.get(key) !== token || chatRouteKey() !== route) return;
+      const started = performance.now();
+      let count = 0;
+      while (index < items.length && count < chunkSize) {
+        const item = items[index++];
+        if (item?.isConnected) callback(item, index - 1);
+        count += 1;
+        if (deadline?.timeRemaining && deadline.timeRemaining() < 2) break;
+        if (!deadline && performance.now() - started > 6) break;
+      }
+      if (index >= items.length) {
+        if (chunkedDomJobs.get(key) === token) chunkedDomJobs.delete(key);
+        return;
+      }
+      if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout });
+      else requestAnimationFrame(() => run(null));
+    };
+
+    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout });
+    else requestAnimationFrame(() => run(null));
+  }
+
   function applyStaticLightweightClasses(roots) {
-    const keepRendered = desktopAppGuardActive() ? DESKTOP_APP_KEEP_FULLY_RENDERED : KEEP_FULLY_RENDERED;
+    const keepRendered = pressureMaximumActive()
+      ? PRESSURE_MAXIMUM_WINDOW.keep
+      : (desktopAppGuardActive() ? DESKTOP_APP_KEEP_FULLY_RENDERED : KEEP_FULLY_RENDERED);
     const liteUntil = Math.max(0, roots.length - keepRendered);
 
-    roots.forEach((root, index) => {
-      // Previous versions changed these classes while scrolling with an
-      // IntersectionObserver. On very long chats that caused repeated DOM work
-      // exactly while the user was trying to scroll. Keep the classification
-      // static instead and let CSS content-visibility decide what to paint.
+    scheduleChunkedDomWork("message-lite", roots, (root, index) => {
+      // Keep classification static, but apply it in small idle/frame chunks so
+      // crossing a performance threshold cannot compete with a freshly-rendered reply.
       const shouldLite = index < liteUntil;
       const hasLite = root.classList.contains("ds-chat-message-lite");
       if (shouldLite && !hasLite) root.classList.add("ds-chat-message-lite");
@@ -214,10 +263,10 @@
     }, delay));
   }
 
-  function refreshChatForPerformance() {
+  function refreshChatForPerformance({ automatic = false } = {}) {
     if (generationLikelyActive()) {
-      window.alert("Wait for the current reply to finish before refreshing the chat for performance.");
-      return;
+      if (!automatic) window.alert("Wait for the current reply to finish before refreshing the chat for performance.");
+      return false;
     }
 
     const field = findComposerField();
@@ -231,6 +280,98 @@
       sessionStorage.setItem(PERFORMANCE_RELOAD_STATE_KEY, JSON.stringify(payload));
     } catch {}
     location.reload();
+    return true;
+  }
+
+  function readAutoReloadGuard() {
+    try {
+      const parsed = JSON.parse(sessionStorage.getItem(AUTO_RELOAD_GUARD_KEY) || "null");
+      if (!parsed || !parsed.routeKey) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearAutoReloadGuard() {
+    try { sessionStorage.removeItem(AUTO_RELOAD_GUARD_KEY); } catch {}
+  }
+
+  function rememberAutoReloadGuard(routeKey, mounted, threshold) {
+    try {
+      sessionStorage.setItem(AUTO_RELOAD_GUARD_KEY, JSON.stringify({
+        routeKey,
+        mounted: Math.max(0, Number(mounted) || 0),
+        threshold: Math.max(0, Number(threshold) || 0),
+        at: Date.now()
+      }));
+    } catch {}
+  }
+
+  function autoReloadComposerBusy() {
+    const field = findComposerField();
+    if (!field || document.activeElement !== field) return false;
+    return !!composerText(field).trim();
+  }
+
+  function autoLongChatReloadWanted() {
+    const s = settings();
+    return !!(s.enabled && s.autoReloadLargeChats && DS.isSingleChatPage?.() && !DS.isNativeAndroidStorage?.());
+  }
+
+  function scheduleAutoReloadRetry(delay) {
+    const route = location.href;
+    autoReloadTimer = setTimeout(() => {
+      autoReloadTimer = 0;
+      if (route === location.href && !document.hidden && DS.canStartForegroundWork?.() !== false &&
+          !DS.isQolPausedForTab?.() && autoLongChatReloadWanted()) evaluateAutoLongChatReload();
+    }, delay);
+  }
+
+  function evaluateAutoLongChatReload() {
+    clearTimeout(autoReloadTimer);
+    autoReloadTimer = 0;
+
+    // Never initiate an automatic page reload while the chat is hidden. Its
+    // editor/generation state may be in flux, and the user cannot see it.
+    // The next periodic check after becoming visible still honors the user's
+    // existing auto-reload preference without changing that preference.
+    if (document.hidden || DS.canStartForegroundWork?.() === false || DS.isQolPausedForTab?.() || !autoLongChatReloadWanted()) return;
+    const s = settings();
+    if (!s.enabled || !s.autoReloadLargeChats || !DS.isSingleChatPage?.()) return;
+    if (DS.isChatStartupWarmup?.() || DS.state?.bulkChatHistoryLoadActive) {
+      scheduleAutoReloadRetry(1800);
+      return;
+    }
+
+    const threshold = Math.max(150, Math.min(2000, Number(s.autoReloadLargeChatsThreshold) || 250));
+    const routeKey = chatRouteKey();
+    const mounted = messageRoots().length;
+    const guard = readAutoReloadGuard();
+
+    if (guard && guard.routeKey !== routeKey) clearAutoReloadGuard();
+
+    if (mounted < threshold) {
+      if (guard?.routeKey === routeKey) clearAutoReloadGuard();
+      return;
+    }
+
+    // If SpicyChat reloads the same chat and immediately mounts at/above the
+    // threshold again, stay disarmed instead of entering a refresh loop. The
+    // guard is re-armed once this route is observed below the threshold.
+    if (guard?.routeKey === routeKey) return;
+
+    if (generationLikelyActive() || DS.hasActiveMessageEditor?.() || autoReloadComposerBusy()) {
+      scheduleAutoReloadRetry(1200);
+      return;
+    }
+
+    rememberAutoReloadGuard(routeKey, mounted, threshold);
+    DS.diagPerformance?.("auto-chat-reload", { mountedMessages: mounted, threshold, routeKey });
+    if (!refreshChatForPerformance({ automatic: true })) {
+      clearAutoReloadGuard();
+      scheduleAutoReloadRetry(1200);
+    }
   }
 
   function readPendingReloadState() {
@@ -308,7 +449,33 @@
     }));
   }
 
+  function positionChatWindowControl() {
+    if (!chatWindowControl?.isConnected) return;
+    let top = 124;
+    const profileLink = document.querySelector("a[aria-label='chatbot-profile']");
+    let node = profileLink;
+    for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (!node.querySelector?.("button[aria-label='chat-dropdown']")) continue;
+      const rect = node.getBoundingClientRect?.();
+      if (!rect || rect.height < 40 || rect.height > 120) continue;
+      top = Math.max(72, Math.round(rect.bottom + 8));
+      break;
+    }
+    const value = `${top}px`;
+    if (chatWindowControl.style.getPropertyValue("--ds-long-chat-window-top") !== value) {
+      chatWindowControl.style.setProperty("--ds-long-chat-window-top", value);
+    }
+  }
+
   function ensureChatWindowControl({ hiddenCount, total, config }) {
+    // A hidden toolbar is a presentation choice, not an opt-out from folding.
+    // Keep the bounded message window; the user can re-enable these controls
+    // in Settings whenever they need to reveal older messages.
+    if (settings().showChatWindowControls === false) {
+      removeChatWindowControl();
+      return;
+    }
     if (!chatWindowControl?.isConnected) {
       const control = document.createElement("div");
       control.id = "ds-long-chat-window-control";
@@ -336,25 +503,32 @@
       chatWindowControl = control;
     }
 
+    positionChatWindowControl();
+
     const status = chatWindowControl.querySelector(".ds-long-chat-window-status");
     const older = chatWindowControl.querySelector("button[data-action='older']");
     const all = chatWindowControl.querySelector("button[data-action='all']");
     const fold = chatWindowControl.querySelector("button[data-action='fold']");
     const refresh = chatWindowControl.querySelector("button[data-action='refresh']");
-    if (status) status.textContent = hiddenCount
+    const statusText = hiddenCount
       ? `${hiddenCount} older message${hiddenCount === 1 ? "" : "s"} folded · ${total - hiddenCount} shown`
       : `All ${total} messages shown`;
+    if (status && status.textContent !== statusText) status.textContent = statusText;
     if (older) {
       const amount = Math.min(config.reveal, hiddenCount);
-      older.textContent = amount ? `Show ${amount} older` : "Show older";
-      older.hidden = hiddenCount <= 0;
+      const label = amount ? `Show ${amount} older` : "Show older";
+      if (older.textContent !== label) older.textContent = label;
+      if (older.hidden !== (hiddenCount <= 0)) older.hidden = hiddenCount <= 0;
     }
-    if (all) all.hidden = hiddenCount <= 0;
-    if (fold) fold.hidden = hiddenCount > 0 || total <= config.keep;
-    if (refresh) refresh.title = "Reload this chat, preserve the current composer draft, and return to the bottom. QoL does not alter SpicyChat's own draft storage.";
+    if (all && all.hidden !== (hiddenCount <= 0)) all.hidden = hiddenCount <= 0;
+    if (fold && fold.hidden !== (hiddenCount > 0 || total <= config.keep)) fold.hidden = hiddenCount > 0 || total <= config.keep;
+    const title = "Reload this chat, preserve the current composer draft, and return to the bottom. QoL does not alter SpicyChat's own draft storage.";
+    if (refresh && refresh.title !== title) refresh.title = title;
   }
 
   function applyChatWindowing(roots) {
+    // The toolbar is optional. Message folding remains enabled with Performance
+    // Mode, and restoring the toolbar lets the user reveal folded history.
     const config = chatWindowConfig();
     const routeKey = chatRouteKey();
     if (chatWindowRouteKey !== routeKey) {
@@ -383,7 +557,7 @@
     chatWindowVisibleCount = Math.max(config.keep, Math.min(roots.length, chatWindowVisibleCount));
     const hiddenCount = Math.max(0, roots.length - chatWindowVisibleCount);
 
-    roots.forEach((root, index) => {
+    scheduleChunkedDomWork("message-window", roots, (root, index) => {
       const hidden = index < hiddenCount;
       root.classList.toggle("ds-chat-message-windowed", hidden);
       root.classList.toggle("ds-chat-message-far", hidden);
@@ -412,8 +586,28 @@
     menuCard = card;
     card.classList.add("ds-listing-card-menu-open");
     const findMenu = () => {
-      const candidates = Array.from(document.querySelectorAll("button, [role='menuitem'], [role='option'], li, div"));
-      const item = candidates.find(el => String(el.textContent || "").trim().toLowerCase() === "less like this" && el.getClientRects().length);
+      // A full-document scan of every DIV/LI (and its descendant text) could
+      // occupy the mobile main thread for hundreds of milliseconds, repeated
+      // three times per menu opening. Search interactive menu items first.
+      const isLessLike = el => String(el?.textContent || "").trim().toLowerCase() === "less like this" && !!el.getClientRects?.().length;
+      let item = null;
+      for (const candidate of document.querySelectorAll(
+        '[role="menuitem"], [role="option"], button[aria-label*="less like" i], button[title*="less like" i]'
+      )) {
+        if (isLessLike(candidate)) { item = candidate; break; }
+      }
+      // Some native menu layouts use plain divs. Only traverse mounted menu
+      // surfaces, never all divs across a listing containing hundreds of bots.
+      if (!item) {
+        for (const surface of document.querySelectorAll(
+          '[role="menu"], [data-radix-menu-content], [data-menu-content]'
+        )) {
+          for (const candidate of surface.querySelectorAll('button, div, li')) {
+            if (isLessLike(candidate)) { item = candidate; break; }
+          }
+          if (item) break;
+        }
+      }
       if (!item) return;
       let menu = item.closest?.('[role="menu"], [data-radix-menu-content], [data-menu-content]') || null;
       if (!menu) {
@@ -442,18 +636,23 @@
     document.addEventListener("click", event => {
       const target = event.target instanceof Element ? event.target : null;
       if (!target || target.closest?.("#ds-qol-panel")) return;
-      const card = target.closest?.(".ds-listing-card-lite") || (DS.collectCards?.() || []).find(item => item?.card?.contains?.(target))?.card || null;
+      const button = target.closest?.("button");
+      const ellipsis = target.closest?.("svg.lucide-ellipsis, svg.lucide-ellipsis-vertical") ||
+        button?.querySelector?.("svg.lucide-ellipsis, svg.lucide-ellipsis-vertical");
+      const label = String(button?.getAttribute?.("aria-label") || button?.title || button?.dataset?.testid || "");
+      const isMore = !!ellipsis || /more|action|ellipsis|menu/i.test(label);
+      // Most clicks are not menu opens. Avoid enumerating every card for
+      // ordinary taps or controls outside a bot card.
+      let card = target.closest?.(".ds-listing-card-lite, [data-testid='CharacterCard'], [data-testid='ChatbotCard']") || null;
+      if (!card && isMore) {
+        card = (DS.collectCards?.() || []).find(item => item?.card?.contains?.(target))?.card || null;
+      }
       if (!card) {
         if (menuCard) setTimeout(() => {
           if (!document.querySelector(".ds-native-card-actions-menu")) clearNativeCardMenuState();
         }, 100);
         return;
       }
-      const button = target.closest?.("button");
-      const ellipsis = target.closest?.("svg.lucide-ellipsis, svg.lucide-ellipsis-vertical") ||
-        button?.querySelector?.("svg.lucide-ellipsis, svg.lucide-ellipsis-vertical");
-      const label = String(button?.getAttribute?.("aria-label") || button?.title || button?.dataset?.testid || "");
-      const isMore = !!ellipsis || /more|action|ellipsis|menu/i.test(label);
       if (!isMore) {
         if (menuCard) setTimeout(() => {
           if (!document.querySelector(".ds-native-card-actions-menu")) clearNativeCardMenuState();
@@ -469,6 +668,11 @@
   }
 
   function clearListingClasses() {
+    // Chat/message passes call this helper frequently. When no listing guard
+    // was ever active, do not scan the whole document looking for stale menus.
+    if (!DS.state.listingPerformanceWasActive && !listingPaintCards.size && !menuCard &&
+        listingPaintRevision < 0 &&
+        !document.documentElement.classList.contains("ds-listing-performance")) return;
     clearNativeCardMenuState();
     DS.setClassState?.(document.documentElement, "ds-listing-performance", false);
     // Only touch cards this helper marked. A document-wide cleanup scan on a
@@ -534,8 +738,23 @@
 
   DS.applyPerformanceMode = function applyPerformanceMode() {
     const s = settings();
-    applyListingPaintGuard();
+    // Listing paint protection has its own route-specific lane. Do not run
+    // listing cleanup (or a document-wide menu query) for every chat reply.
+    if (DS.state?.listingPerformanceWasActive) clearListingClasses();
     const active = isActiveChatPerformance();
+
+    // A newly mounted reply gets the main thread first. Performance folding and
+    // reclassification are maintenance work and can safely wait until the native
+    // render quiet window has ended.
+    const replyQuietUntil = Number(DS.state?.chatReplyRenderQuietUntil || 0);
+    if (active && replyQuietUntil > Date.now()) {
+      clearTimeout(deferredPerformanceTimer);
+      deferredPerformanceTimer = setTimeout(() => {
+        deferredPerformanceTimer = 0;
+        try { DS.applyPerformanceMode?.(); } catch {}
+      }, Math.max(40, replyQuietUntil - Date.now() + 40));
+      return;
+    }
     const dedicatedWorker = !!(
       DS.state?.qolBackgroundWorker ||
       document.documentElement?.getAttribute?.("data-ds-qol-background-worker")
@@ -558,27 +777,45 @@
     const revision = Number(DS.state.domRevision || 0);
     if (
       DS.state.performanceModeApplied &&
-      DS.state.performanceModeRevision === revision
+      DS.state.performanceModeRevision === revision &&
+      DS.state.performanceModeWindowControlsVisible === (s.showChatWindowControls !== false)
     ) {
       return;
     }
 
     const roots = messageRoots();
-    const threshold = desktopAppGuardActive() ? DESKTOP_APP_LONG_CHAT_THRESHOLD : LONG_CHAT_THRESHOLD;
+    const threshold = pressureMaximumActive()
+      ? PRESSURE_MAXIMUM_WINDOW.threshold
+      : (desktopAppGuardActive() ? DESKTOP_APP_LONG_CHAT_THRESHOLD : LONG_CHAT_THRESHOLD);
     const longChat = roots.length >= threshold;
-    DS.setClassState?.(document.documentElement, "ds-chat-performance", longChat);
+    const env = DS.getRuntimeEnvironment?.() || DS.getAndroidEnvironment?.() || {};
+    const earlyAndroidLight = !!env.android && roots.length >= ANDROID_EARLY_LIGHT_THRESHOLD;
+    const lightweight = longChat || earlyAndroidLight;
+    DS.setClassState?.(document.documentElement, "ds-chat-performance", lightweight);
 
-    if (longChat) {
+    if (lightweight) {
       applyStaticLightweightClasses(roots);
-      applyChatWindowing(roots);
+      if (longChat) applyChatWindowing(roots);
+      else if (chatWindowApplied || chatWindowControl?.isConnected || Number(DS.state.performanceWindowHiddenCount || 0)) {
+        // A younger chat must never inherit an older chat's folded messages.
+        clearChatWindowState();
+      }
     } else if (DS.state.performanceModeApplied || document.querySelector(".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed")) {
       clearMessageClasses();
     }
 
-    DS.state.performanceModeApplied = longChat;
+    DS.state.performanceModeApplied = lightweight;
     DS.state.performanceModeRevision = revision;
+    DS.state.performanceModeWindowControlsVisible = s.showChatWindowControls !== false;
     DS.state.performanceModeMessageCount = roots.length;
   };
 
   schedulePerformanceReloadRestore();
+  DS.registerForegroundCheck?.("large-chat-auto-reload", {
+    wanted: autoLongChatReloadWanted, initialDelay: 1400, interval: 2500,
+    run: evaluateAutoLongChatReload,
+    onStop: () => { clearTimeout(autoReloadTimer); autoReloadTimer = 0; }
+  });
 })();
+
+}

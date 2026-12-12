@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
   const DS = window.DragonScriptQoL;
@@ -182,36 +183,130 @@
     for (const row of rows.slice(2500)) delete meta[row.id];
     await storageSetLocal({ [BROWSE_STATUS_KEY]: { meta } });
   }
+  let lastBrowseScan = { route: "", revision: -1, at: 0 };
   function discoverVisibleCards() {
+    if (DS.isQolPausedForTab?.() || DS.state?.settings?.enabled === false) return;
+    // Chat message headers are not listings. Never crawl their DOM every 5s.
+    if (DS.isSingleChatPage?.() || /^\/(?:[a-z]{2}\/)?chat\/[0-9a-f-]{20,}/i.test(location.pathname)) return;
     const params = new URLSearchParams(location.search || "");
     const isWorker = document.documentElement.hasAttribute("data-ds-qol-background-worker") ||
       [...params.keys()].some(key => /^ds(?:Qol)?(?:ListingRefill|Quick|BotStatus|Recommendation|LessLike)/i.test(key));
     if (document.hidden || isWorker || DS.state?.quickLessLikeWorker || DS.state?.quickDislikeWorker || DS.state?.botStatusWorker) return;
+    const route = `${location.pathname}${location.search}`;
+    const revision = Number(DS.state?.domRevision || 0);
+    const now = Date.now();
+    if (lastBrowseScan.route === route && lastBrowseScan.revision === revision &&
+        now - lastBrowseScan.at < 30000) {
+      const perf = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+      perf.unchangedListingScanSkips = Number(perf.unchangedListingScanSkips || 0) + 1;
+      return;
+    }
+    lastBrowseScan = { route, revision, at: now };
     const cards = DS.collectCards?.() || [];
     for (const item of cards.slice(0, 160)) {
       const snapshot = browseCardSnapshot(item.card, item.anchor);
       if (snapshot) queueBrowseSave(snapshot);
     }
   }
-  setInterval(discoverVisibleCards, 5000);
-  setTimeout(discoverVisibleCards, 1800);
+  DS.registerForegroundCheck?.("bot-discovery", {
+    wanted: () => {
+      if (DS.isSingleChatPage?.() || /^\/(?:[a-z]{2}\/)?chat\/[0-9a-f-]{20,}/i.test(location.pathname)) return false;
+      const params = new URLSearchParams(location.search || "");
+      return !document.documentElement.hasAttribute("data-ds-qol-background-worker") &&
+        ![...params.keys()].some(key => /^ds(?:Qol)?(?:ListingRefill|Quick|BotStatus|Recommendation|LessLike)/i.test(key)) &&
+        !DS.state?.quickLessLikeWorker && !DS.state?.quickDislikeWorker && !DS.state?.botStatusWorker;
+    },
+    initialDelay: 1800, minInterval: 5000,
+    // Known listings already report card mutations through the shared observer.
+    // Retain the old 30s unchanged-listing full refresh for lazy image/text data.
+    interval: () => ["listing", "creator-listing", "lorebook-listing"].includes(DS.getPageState?.()?.routeType) ? 30000 : 5000,
+    run: discoverVisibleCards
+  });
 
   // Adaptive long-chat escalation. The existing performance-mode file does the
   // rendering/window work; this watcher decides when to force its strongest tier.
-  // v0.2.27 deliberately never reloads the page on its own. A disruptive recovery
+  // v0.2.28 deliberately never reloads the page on its own. A disruptive recovery
   // action must stay user initiated (the long-chat control already exposes Refresh chat).
   const AUTO_TIER_DATASET = "dsQolAutoPerformanceTier";
-  const HEAP_SOFT = 700 * 1024 * 1024;
-  const HEAP_HARD = 900 * 1024 * 1024;
-  const STARTUP_QUIET_MS = 8000;
+  const HEAP_SOFT = 650 * 1024 * 1024;
+  const HEAP_HARD = 850 * 1024 * 1024;
+  const STARTUP_QUIET_MS = 20000;
+  const STARTUP_WARMUP_MS = 25000;
+  const PRESSURE_SESSION_KEY = "dsQolChatPressureV1";
+  const PRESSURE_SESSION_TTL_MS = 60 * 60 * 1000;
   let baselineTier = "";
   let escalated = false;
   let clearPasses = 0;
   let performanceRouteKey = "";
+  let escalatedRouteKey = "";
   const longTasks = [];
+  const longTaskSubscribers = new Set();
+  DS.subscribeRuntimeLongTasks = function subscribeRuntimeLongTasks(listener) {
+    if (typeof listener !== "function") return () => {};
+    longTaskSubscribers.add(listener);
+    return () => longTaskSubscribers.delete(listener);
+  };
+  let lastPressureDomSample = { at: 0, route: "", nodes: 0 };
 
   function routeKey() {
     return `${location.pathname || ""}${location.search || ""}`;
+  }
+
+  function conversationRouteKey() {
+    const match = String(location.pathname || "").match(/^\/(?:[a-z]{2}\/)?chat\/([0-9a-f-]{20,})(?:[/?#]|$)/i);
+    return match?.[1] ? `/chat/${String(match[1]).toLowerCase()}` : "";
+  }
+
+  function readPersistedPressure() {
+    try {
+      const parsed = JSON.parse(sessionStorage.getItem(PRESSURE_SESSION_KEY) || "null");
+      if (!parsed || parsed.tier !== "maximum" || !parsed.route || !Number(parsed.at)) return null;
+      if (Date.now() - Number(parsed.at) > PRESSURE_SESSION_TTL_MS) {
+        sessionStorage.removeItem(PRESSURE_SESSION_KEY);
+        return null;
+      }
+      return parsed;
+    } catch { return null; }
+  }
+
+  function clearPersistedPressure(reason = "clear") {
+    try { sessionStorage.removeItem(PRESSURE_SESSION_KEY); } catch {}
+    DS.diagPerformance?.("pressure-memory-clear", { reason: String(reason || "clear").slice(0, 80) });
+  }
+
+  function rememberPressureMaximum(reason = "pressure") {
+    const route = conversationRouteKey();
+    if (!route) return;
+    try {
+      sessionStorage.setItem(PRESSURE_SESSION_KEY, JSON.stringify({
+        route, tier: "maximum", at: Date.now(), baselineTier: baselineTier || String(DS.state?.settings?.runtimePerformanceMode || "adaptive"), reason: String(reason || "pressure").slice(0, 80)
+      }));
+    } catch {}
+  }
+
+  function restorePersistedPressure() {
+    const settings = DS.state?.settings;
+    const route = conversationRouteKey();
+    if (!route || !settings?.enabled || !settings.chatPerformanceMode) return false;
+    const saved = readPersistedPressure();
+    if (!saved || saved.route !== route) return false;
+    if (escalated && escalatedRouteKey === routeKey()) return true;
+    baselineTier = String(saved.baselineTier || settings.runtimePerformanceMode || "adaptive");
+    if (baselineTier === "maximum") baselineTier = "adaptive";
+    settings.runtimePerformanceMode = "maximum";
+    escalated = true;
+    escalatedRouteKey = routeKey();
+    document.documentElement.dataset.dsQolAutoPerformanceTier = "maximum";
+    DS.state.performanceModeRevision = -1;
+    DS.diagPerformance?.("mode-change", { from: baselineTier, to: "maximum", reason: "same-chat-reload-memory", pressureTriggered: true, restoredFromSession: true });
+    DS.applyPerformanceMode?.();
+    return true;
+  }
+
+  function restorePersistedPressureWhenReady(attempt = 0) {
+    if (restorePersistedPressure()) return;
+    if (attempt >= 20 || !conversationRouteKey()) return;
+    setTimeout(() => restorePersistedPressureWhenReady(attempt + 1), 100);
   }
 
   function startChatStartupQuiet(reason = "route") {
@@ -221,7 +316,9 @@
     DS.state.chatStartupQuietRoute = routeKey();
     DS.state.chatStartupQuietStartedAt = now;
     DS.state.chatStartupQuietUntil = now + STARTUP_QUIET_MS;
+    DS.state.chatStartupWarmupUntil = now + STARTUP_WARMUP_MS;
     DS.state.chatStartupLastMessageMutationAt = now;
+    DS.state.chatStartupLastLongTaskAt = 0;
     DS.runtimeLog?.("info", "performance", `Chat startup quiet window started (${reason})`, {
       route: DS.state.chatStartupQuietRoute,
       quietMs: STARTUP_QUIET_MS
@@ -229,59 +326,134 @@
   }
 
   function resetPerformancePressure(reason = "route") {
+    const nextRoute = routeKey();
+    const savedPressure = readPersistedPressure();
+    const nextConversation = conversationRouteKey();
+    if (savedPressure && (!nextConversation || savedPressure.route !== nextConversation)) clearPersistedPressure("left-conversation");
+    if (escalated && escalatedRouteKey && escalatedRouteKey !== nextRoute) {
+      const fromTier = String(DS.state.settings.runtimePerformanceMode || "maximum");
+      const restoreTier = baselineTier || DS.state.settings.runtimePerformanceMode || "adaptive";
+      DS.state.settings.runtimePerformanceMode = restoreTier;
+      DS.diagPerformance?.("mode-change", { from: fromTier, to: restoreTier, reason: "route-change", stickyRouteEnded: true });
+      escalated = false;
+      escalatedRouteKey = "";
+      document.documentElement.removeAttribute("data-ds-qol-auto-performance-tier");
+      DS.state.performanceModeRevision = -1;
+    }
     longTasks.length = 0;
+    lastPressureDomSample = { at: 0, route: "", nodes: 0 };
     clearPasses = 0;
-    performanceRouteKey = routeKey();
+    performanceRouteKey = nextRoute;
     document.documentElement.removeAttribute("data-ds-qol-severe-chat-lag");
     if (DS.isSingleChatPage?.()) startChatStartupQuiet(reason);
   }
 
   try {
-    new PerformanceObserver(list => {
-      const now = performance.now();
-      for (const entry of list.getEntries()) longTasks.push({ at: now, duration: Number(entry.duration || 0) });
-      while (longTasks.length && now - longTasks[0].at > 30000) longTasks.shift();
-    }).observe({ type: "longtask", buffered: true });
+    if (typeof PerformanceObserver === "function" &&
+        PerformanceObserver.supportedEntryTypes?.includes?.("longtask")) {
+      const observer = new PerformanceObserver(list => {
+        const entries = list.getEntries();
+        if (!entries.length) return;
+        const settings = DS.state?.settings || {};
+        const pressureEnabled = !!(settings.enabled && settings.chatPerformanceMode && DS.isSingleChatPage?.());
+        const detailEnabled = !!settings.performanceDiagnostics || !!DS.isDiagnosticTraceActive?.("normal");
+        const androidChat = !!(settings.enabled && DS.isSingleChatPage?.() &&
+          (DS.getRuntimeEnvironment?.()?.android || /Android/i.test(String(navigator.userAgent || ""))));
+        if (!pressureEnabled && !detailEnabled && !androidChat) return;
+        const now = performance.now();
+        if (pressureEnabled) {
+          for (const entry of entries) {
+            longTasks.push({ at: now, duration: Number(entry.duration || 0) });
+          }
+          if (longTasks.length > 160) longTasks.splice(0, longTasks.length - 160);
+          while (longTasks.length && now - longTasks[0].at > 30000) longTasks.shift();
+        }
+        if (DS.isSingleChatPage?.()) DS.state.chatStartupLastLongTaskAt = Date.now();
+        if (androidChat) {
+          // A renderer stall can release a burst of queued QoL cosmetic work
+          // onto the same UI thread. Reuse the existing native/decoration quiet
+          // deadlines after large tasks; no additional observer or polling.
+          const worstMs = entries.reduce((max, entry) => Math.max(max, Number(entry.duration || 0)), 0);
+          if (worstMs >= 750) {
+            const quietMs = worstMs >= 2500 ? 2700 : 1500;
+            const until = Date.now() + quietMs;
+            DS.state.nativeActionQuietUntil = Math.max(Number(DS.state.nativeActionQuietUntil || 0), until);
+            DS.state.chatEnhancerQuietUntil = Math.max(Number(DS.state.chatEnhancerQuietUntil || 0), until);
+            const perf = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+            perf.androidPostStallQuietWindows = Number(perf.androidPostStallQuietWindows || 0) + 1;
+            perf.androidPostStallLastMs = Math.round(worstMs);
+          }
+        }
+        // Other consumers receive the same browser measurements; no second observer.
+        if (detailEnabled) for (const listener of longTaskSubscribers) {
+          try { listener(entries); } catch {}
+        }
+      });
+      observer.observe({ type: "longtask" });
+      DS.state.sharedLongTaskObserver = observer;
+    }
   } catch {}
 
   function metricSnapshot() {
-    const mounted = document.querySelectorAll("[id^='message-']").length;
-    const dom = document.getElementsByTagName("*").length;
+    // Reuse the scheduler's incremental mounted-message count, not a fresh
+    // document-wide selector query every time adaptive pressure is evaluated.
+    const mounted = typeof DS.getLoadedChatMessageCount === "function"
+      ? DS.getLoadedChatMessageCount() : (DS.getLoadedMessageRoots?.() || []).length;
+    const now = performance.now();
+    const route = routeKey();
+    const sampleInterval = DS.getRuntimeEnvironment?.()?.android ? 36000 : 25000;
+    if (lastPressureDomSample.route !== route || !lastPressureDomSample.at ||
+        now - lastPressureDomSample.at >= sampleInterval) {
+      lastPressureDomSample = {
+        at: now, route, nodes: document.getElementsByTagName("*").length
+      };
+      const counters = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+      counters.pressureDomSamples = Number(counters.pressureDomSamples || 0) + 1;
+    } else {
+      const counters = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+      counters.pressureDomSampleReuses = Number(counters.pressureDomSampleReuses || 0) + 1;
+    }
+    const dom = lastPressureDomSample.nodes;
     const heap = Number(performance?.memory?.usedJSHeapSize || 0);
-    const recent = longTasks.filter(item => performance.now() - item.at <= 30000);
-    const longTaskMs = recent.reduce((sum, item) => sum + item.duration, 0);
-    const severeTasks = recent.filter(item => item.duration >= 500).length;
-    return { mounted, dom, heap, longTaskMs, severeTasks };
+    const recent30 = longTasks.filter(item => now - item.at <= 30000);
+    const recent10 = recent30.filter(item => now - item.at <= 10000);
+    const longTaskMs30 = recent30.reduce((sum, item) => sum + item.duration, 0);
+    const longTaskMs10 = recent10.reduce((sum, item) => sum + item.duration, 0);
+    const severeTasks30 = recent30.filter(item => item.duration >= 500).length;
+    const severeTasks10 = recent10.filter(item => item.duration >= 500).length;
+    const visibilityState = String(document.visibilityState || "unknown");
+    const focused = typeof document.hasFocus === "function" ? !!document.hasFocus() : null;
+    return { mounted, dom, heap, longTaskMs10, longTaskMs30, severeTasks10, severeTasks30, visibilityState, focused };
   }
 
   function softReasons(m) {
     const out = [];
-    if (m.mounted >= 300) out.push("mounted");
-    if (m.dom >= 15000) out.push("dom");
+    if (m.mounted >= 280) out.push("mounted");
+    if (m.dom >= 12000) out.push("dom");
     if (m.heap >= HEAP_SOFT) out.push("heap");
-    if (m.longTaskMs >= 2500 || m.severeTasks >= 3) out.push("longtasks");
+    if (m.longTaskMs10 >= 2000 || m.severeTasks10 >= 2) out.push("longtasks");
     return out;
   }
 
   function hardReasons(m) {
     const out = [];
-    if (m.mounted >= 500) out.push("mounted");
-    if (m.dom >= 22000) out.push("dom");
+    if (m.mounted >= 450) out.push("mounted");
+    if (m.dom >= 18000) out.push("dom");
     if (m.heap >= HEAP_HARD) out.push("heap");
-    if (m.longTaskMs >= 5000 || m.severeTasks >= 5) out.push("longtasks");
+    if (m.longTaskMs10 >= 4000 || m.longTaskMs30 >= 7000 || m.severeTasks10 >= 4) out.push("longtasks");
     return out;
   }
 
   function hasRealScalePressure(m) {
-    return m.mounted >= 300 || m.dom >= 12000 || m.heap >= HEAP_SOFT;
+    return m.mounted >= 280 || m.dom >= 10000 || m.heap >= HEAP_SOFT;
   }
 
   function hasSustainedLag(m) {
-    return m.longTaskMs >= 5000 || m.severeTasks >= 5;
+    return m.longTaskMs10 >= 4000 || m.longTaskMs30 >= 7000 || m.severeTasks10 >= 4;
   }
 
   function formatMetrics(m) {
-    return `mounted=${m.mounted}, DOM=${m.dom}, heap=${m.heap ? `${Math.round(m.heap / 1048576)}MB` : "n/a"}, longTask30s=${Math.round(m.longTaskMs)}ms`;
+    return `mounted=${m.mounted}, DOM=${m.dom}, heap=${m.heap ? `${Math.round(m.heap / 1048576)}MB` : "n/a"}, longTask10s=${Math.round(m.longTaskMs10)}ms, longTask30s=${Math.round(m.longTaskMs30)}ms, visibility=${m.visibilityState}, focused=${m.focused == null ? "unknown" : (m.focused ? "yes" : "no")}`;
   }
 
   function startupQuietActive() {
@@ -293,7 +465,26 @@
   }
 
   function evaluatePerformance() {
+    // Automatic performance escalation changes presentation, not chat data.
+    // Wait for visibility before taking DOM/heap/long-task snapshots. This
+    // avoids one heavy metrics pass per 5s across dozens of inactive tabs.
+    if (document.hidden && !DS.state?.qolBackgroundWorker) {
+      const perf = DS.state?.runtimePerformance;
+      if (perf) perf.hiddenPressureCheckSkips = Number(perf.hiddenPressureCheckSkips || 0) + 1;
+      return;
+    }
+    // Never do page-wide pressure sampling when the feature is disabled or
+    // the phone's keyboard / an active native interaction owns the main thread.
+    const now = Date.now();
+    const interactiveUntil = Math.max(Number(DS.state?.userTypingUntil || 0),
+      Number(DS.state?.nativeActionQuietUntil || 0), Number(DS.state?.userScrollingUntil || 0));
+    if (DS.isSingleChatPage?.() && now < interactiveUntil) {
+      const perf = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+      perf.interactivePressureCheckSkips = Number(perf.interactivePressureCheckSkips || 0) + 1;
+      return;
+    }
     const currentRoute = routeKey();
+    restorePersistedPressure();
     if (currentRoute !== performanceRouteKey) {
       resetPerformancePressure("route-change");
       return;
@@ -310,8 +501,12 @@
     if (!DS.isSingleChatPage?.() || !DS.state?.settings?.enabled || !DS.state?.settings?.chatPerformanceMode) {
       document.documentElement.removeAttribute("data-ds-qol-severe-chat-lag");
       if (escalated) {
-        DS.state.settings.runtimePerformanceMode = baselineTier || DS.state.settings.runtimePerformanceMode;
+        const fromTier = String(DS.state.settings.runtimePerformanceMode || "maximum");
+        const restoreTier = baselineTier || DS.state.settings.runtimePerformanceMode;
+        DS.state.settings.runtimePerformanceMode = restoreTier;
+        DS.diagPerformance?.("mode-change", { from: fromTier, to: restoreTier, reason: "performance-mode-disabled" });
         escalated = false;
+        escalatedRouteKey = "";
         document.documentElement.removeAttribute(`data-${AUTO_TIER_DATASET.replace(/[A-Z]/g, m => `-${m.toLowerCase()}`)}`);
         DS.state.performanceModeRevision = -1;
         DS.applyPerformanceMode?.();
@@ -320,9 +515,18 @@
     }
 
     const m = metricSnapshot();
+    const perfCounters = DS.state.runtimePerformance || (DS.state.runtimePerformance = {});
+    perfCounters.autoPressureMountedMessages = m.mounted;
+    perfCounters.autoPressureDomNodes = m.dom;
+    perfCounters.autoPressureHeapBytes = m.heap;
+    perfCounters.autoPressureLongTask10s = Math.round(m.longTaskMs10);
+    perfCounters.autoPressureLongTask30s = Math.round(m.longTaskMs30);
+    perfCounters.autoPressureVisibilityState = m.visibilityState;
+    perfCounters.autoPressureFocused = m.focused == null ? -1 : (m.focused ? 1 : 0);
+    perfCounters.autoPressureEvaluatedAt = Date.now();
     const reasons = softReasons(m);
     const hard = hardReasons(m);
-    const severeScaledLag = hasRealScalePressure(m) && hasSustainedLag(m);
+    const severeScaledLag = hasSustainedLag(m);
 
     if (reasons.length) {
       clearPasses = 0;
@@ -330,22 +534,32 @@
         baselineTier = String(DS.state.settings.runtimePerformanceMode || "adaptive");
         DS.state.settings.runtimePerformanceMode = "maximum";
         escalated = true;
+        escalatedRouteKey = currentRoute;
         document.documentElement.dataset.dsQolAutoPerformanceTier = "maximum";
+        DS.diagPerformance?.("mode-change", {
+          from: baselineTier,
+          to: "maximum",
+          reason: reasons.join("+") || "pressure",
+          pressureTriggered: true,
+          mountedMessages: m.mounted,
+          domNodes: m.dom,
+          heapBytes: m.heap,
+          recentLongTaskMs10s: Math.round(m.longTaskMs10),
+          recentLongTaskMs30s: Math.round(m.longTaskMs30),
+          focused: m.focused,
+          visibilityState: m.visibilityState
+        });
         DS.state.performanceModeRevision = -1;
+        rememberPressureMaximum(reasons.join("+") || "pressure");
         DS.applyPerformanceMode?.();
         console.info(`[SpicyChat QoL] chat performance escalated: ${formatMetrics(m)}, reason=${reasons.join("+")}`);
       }
     } else if (escalated) {
+      // Do not flap Maximum -> lower tier -> Maximum in the same chat. The old
+      // behavior repeatedly rewrote message classes during exactly the periods
+      // where SpicyChat was already struggling. Maximum now remains sticky for
+      // this route and is restored to the user's baseline only after changing chats.
       clearPasses += 1;
-      if (clearPasses >= 3 && m.mounted < 220 && m.dom < 11000 && (!m.heap || m.heap < 500 * 1024 * 1024) && m.longTaskMs < 900) {
-        DS.state.settings.runtimePerformanceMode = baselineTier || "adaptive";
-        escalated = false;
-        clearPasses = 0;
-        document.documentElement.removeAttribute("data-ds-qol-auto-performance-tier");
-        DS.state.performanceModeRevision = -1;
-        DS.applyPerformanceMode?.();
-        console.info(`[SpicyChat QoL] chat performance de-escalated: ${formatMetrics(m)}`);
-      }
     }
 
     // Never call location.reload() here. Only flag genuinely large + sustained
@@ -356,7 +570,9 @@
       document.documentElement.setAttribute("data-ds-qol-severe-chat-lag", "1");
       if (!DS.state?.lastSevereChatLagLogAt || Date.now() - Number(DS.state.lastSevereChatLagLogAt) > 30000) {
         DS.state.lastSevereChatLagLogAt = Date.now();
-        console.warn(`[SpicyChat QoL] severe chat lag detected; Maximum mode is active and reload remains user-controlled: ${formatMetrics(m)}, reason=${hard.join("+") || reasons.join("+")}`);
+        const detail = `Maximum mode is active and reload remains user-controlled: ${formatMetrics(m)}, reason=${hard.join("+") || reasons.join("+")}`;
+        DS.runtimeLog?.("info", "performance", "Severe chat lag detected", { detail });
+        console.info(`[SpicyChat QoL] severe chat lag detected; ${detail}`);
       }
     } else {
       document.documentElement.removeAttribute("data-ds-qol-severe-chat-lag");
@@ -364,7 +580,20 @@
   }
 
   resetPerformancePressure("startup");
-  setInterval(evaluatePerformance, 5000);
+  restorePersistedPressureWhenReady();
+  try {
+    chrome.storage?.onChanged?.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (changes["dsSettingV1:runtimePerformanceMode"] || changes["dsSettingV1:chatPerformanceMode"]) {
+        clearPersistedPressure("manual-performance-setting-change");
+      }
+    });
+  } catch {}
+  // Android WebView has a smaller main-thread budget. A PerformanceObserver
+  // still records long tasks as they happen; sample DOM size less often while
+  // native chat is busy rather than walking the entire document every 5s.
+  const pressureSampleInterval = (DS.getRuntimeEnvironment?.()?.android || /Android/i.test(navigator.userAgent || "")) ? 12000 : 5000;
+  setInterval(evaluatePerformance, pressureSampleInterval);
   setTimeout(evaluatePerformance, 2500);
 })();
 
@@ -486,6 +715,16 @@
     const id = currentBotId();
     if (!id) return;
 
+    // Bot/profile metadata recovery is useful but never startup-critical. On a
+    // discarded chat wake, or during the normal chat warm-up, let SpicyChat
+    // finish mounting first instead of reading/writing the metadata index while
+    // the browser is already busy restoring the tab.
+    if (DS.isSingleChatPage?.() && (DS.isDiscardedWakeProtected?.() || DS.isChatStartupWarmup?.())) {
+      const remaining = Math.max(500, Number(DS.chatStartupWarmupRemainingMs?.() || 0) + 250);
+      schedule(Math.min(30000, remaining));
+      return;
+    }
+
     const name = visibleName(id);
     const creator = currentCreator();
     const image = currentImage();
@@ -561,3 +800,5 @@
   }, true);
 })();
 /* END BOT METADATA RECOVERY CAPTURE */
+
+}

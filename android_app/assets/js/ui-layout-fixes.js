@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -47,6 +48,15 @@ html[data-ds-chat-message-layout="stacked"] [data-ds-stacked-composer-bubble="1"
   min-width: 0 !important;
   flex: 0 1 min(var(--ds-stacked-composer-width, 800px), calc(100vw - 40px)) !important;
   box-sizing: border-box !important;
+}
+
+/* SpicyChat's Lorebook keyword field is a wrapping flex row. With many
+   keywords, the native Clear-all X can wrap onto its own line and sit at the
+   left edge. Keep that native button pinned to the right of whichever flex
+   line it lands on without changing the keyword/chip DOM or click behavior. */
+[data-field-name="keywords"] button[aria-label="Clear all tags"] {
+  margin-inline-start: auto !important;
+  flex: 0 0 auto !important;
 }
 
 @media (max-width: 760px) {
@@ -120,7 +130,7 @@ html[data-ds-chat-message-layout="stacked"] [data-ds-stacked-composer-bubble="1"
   if (typeof originalUpdate === "function") {
     DS.updateQuickPanel = function uiLayoutUpdateQuickPanel(...args) {
       const result = originalUpdate.apply(this, args);
-      reconcileQuickPanelShell();
+      if (result !== false) reconcileQuickPanelShell();
       return result;
     };
   }
@@ -137,3 +147,5 @@ html[data-ds-chat-message-layout="stacked"] [data-ds-stacked-composer-bubble="1"
   window.addEventListener("popstate", () => requestAnimationFrame(reconcileQuickPanelShell), { passive: true });
   requestAnimationFrame(reconcileQuickPanelShell);
 })();
+
+}

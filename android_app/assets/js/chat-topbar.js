@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -9,10 +10,16 @@
       .trim();
   }
 
+  let pendingRestores = null;
   function unhideReason(reason) {
-    DS.qsa(`[data-ds-reason='chat-topbar:${reason}']`).forEach(el => {
-      DS.unhideElement?.(el);
-    });
+    if (pendingRestores) { pendingRestores.add(reason); return; }
+    DS.qsa(`[data-ds-reason='chat-topbar:${reason}']`).forEach(el => DS.unhideElement?.(el));
+  }
+
+  function flushHeaderRestores(reasons) {
+    if (!reasons.size) return;
+    const selector = [...reasons].map(reason => `[data-ds-reason='chat-topbar:${reason}']`).join(",");
+    DS.qsa(selector).forEach(el => DS.unhideElement?.(el));
   }
 
   function hideElement(el, reason) {
@@ -23,6 +30,10 @@
     return document.querySelector("a[aria-label='chatbot-profile'][href*='/chatbot/']");
   }
 
+  function getChatProfileAnchor() {
+    return getBotProfileAnchor() || document.querySelector("a[aria-label='chatbot-profile'][href*='/group/']");
+  }
+
   function getCreatorAnchor() {
     return document.querySelector("a[aria-label='creator-profile'][href*='/creator/']");
   }
@@ -30,6 +41,68 @@
   function getChatDropdownButton() {
     return document.querySelector("button[aria-label='chat-dropdown']");
   }
+
+  // SpicyChat renders the owner-only "Edit Chatbot" menu entry as a button.
+  // Preserve that React-owned button and expose a normal link in its place so
+  // Ctrl/Cmd-click, middle-click and the native browser context menu all work.
+  // Do NOT add an edit action if SpicyChat did not actually render one.
+  function linkNativeEditChatbotAction() {
+    if (!DS.state?.settings?.enabled || !DS.isSingleChatPage?.()) return false;
+
+    const native = document.querySelector('button[data-testid="chat-edit-character-menu-item"]');
+    const profile = getBotProfileAnchor();
+    if (!native || !profile || native.disabled || native.getAttribute("aria-disabled") === "true" || !isVisible(native)) return false;
+
+    let profileUrl;
+    try { profileUrl = new URL(profile.href, location.href); }
+    catch { return false; }
+    if (profileUrl.origin !== location.origin) return false;
+    const match = profileUrl.pathname.match(/^\/chatbot\/([a-z0-9-]{8,})\/?$/i);
+    if (!match) return false;
+
+    const editUrl = `${location.origin}/chatbot/edit/${encodeURIComponent(match[1])}`;
+    let link = native.nextElementSibling;
+    if (link?.matches?.('a[data-ds-chat-edit-native-link="1"]')) {
+      if (link.href !== editUrl) link.href = editUrl;
+      return true;
+    }
+
+    link = document.createElement('a');
+    link.href = editUrl;
+    link.className = native.className;
+    // Preserve the native icon and label without parsing an HTML string.
+    // Firefox Add-on validation disallows copying dynamic innerHTML.
+    for (const child of native.childNodes) {
+      link.appendChild(child.cloneNode(true));
+    }
+    link.setAttribute('aria-label', 'Edit Chatbot');
+    link.setAttribute('title', 'Edit Chatbot');
+    link.dataset.dsChatEditNativeLink = '1';
+    link.style.textDecoration = 'none';
+    // Keep the normal browser anchor default action; just prevent menu-level
+    // synthetic click/auxclick listeners from also firing.
+    link.addEventListener('click', event => event.stopPropagation());
+    link.addEventListener('auxclick', event => event.stopPropagation());
+
+    native.insertAdjacentElement('afterend', link);
+    native.style.display = 'none';
+    native.setAttribute('aria-hidden', 'true');
+    native.tabIndex = -1;
+    return true;
+  }
+
+  // Short-lived checks are cheaper than watching all message DOM mutations.
+  // The menu item can mount a frame or two after the native dropdown click.
+  document.addEventListener('click', event => {
+    if (!event.target?.closest?.('button[aria-label="chat-dropdown"]')) return;
+    const delays = [0, 30, 100, 250, 600, 1200];
+    let index = 0;
+    const check = () => {
+      if (linkNativeEditChatbotAction() || ++index >= delays.length) return;
+      setTimeout(check, delays[index] - delays[index - 1]);
+    };
+    setTimeout(check, delays[0]);
+  }, true);
 
   function isVisible(el) {
     if (!el) return false;
@@ -52,13 +125,14 @@
   }
 
   function getTitleActionsContainer(host, profile) {
-    if (!host || !profile) return null;
+    if (!host) return null;
 
     let actions = host.querySelector(":scope > .ds-chat-title-buttons");
     if (!actions) {
       actions = document.createElement("span");
       actions.className = "ds-chat-title-buttons";
-      profile.insertAdjacentElement("afterend", actions);
+      if (profile?.isConnected) profile.insertAdjacentElement("afterend", actions);
+      else host.appendChild(actions);
     }
 
     return actions;
@@ -177,8 +251,9 @@
 
   function requestCurrentTabClose() {
     try {
-      chrome.runtime.sendMessage({ type: "DS_CLOSE_CURRENT_TAB" }, () => {
-        void chrome.runtime.lastError;
+      chrome.runtime.sendMessage({ type: "DS_CLOSE_CURRENT_TAB" }, response => {
+        const error = chrome.runtime.lastError;
+        if (!error && response?.protected) DS.setQuickStatus?.("Saved for later. Protected conversation tab kept open.");
       });
     } catch {}
   }
@@ -222,26 +297,27 @@
 
   function cleanupLaterButton() {
     DS.qsa(".ds-chat-topbar-later-button").forEach(button => button.remove());
-    cleanupEmptyTitleActions();
   }
 
   function cleanupChatHistoryButtons() {
-    DS.qsa(".ds-chat-history-button, .ds-chat-new-chat-button, .ds-chat-profile-button").forEach(button => button.remove());
-    cleanupEmptyTitleActions();
+    DS.qsa(".ds-chat-history-button, .ds-chat-new-chat-button, .ds-chat-profile-button, .ds-chat-jump-start-button, .ds-chat-open-window-button, .ds-chat-generation-settings-button").forEach(button => button.remove());
   }
 
   function cleanupChatExportButtons() {
     DS.qsa(".ds-chat-copy-button, .ds-chat-export-button").forEach(button => button.remove());
-    cleanupEmptyTitleActions();
   }
 
   function applyHeaderLaterButton() {
     const settings = DS.state.settings || {};
+    if (!settings.chatTopBarAddLaterButton) {
+      cleanupLaterButton();
+      return;
+    }
     const profile = getBotProfileAnchor();
     const host = profile?.parentElement;
     const id = getCurrentBotId();
 
-    if (!host || !profile || !id || !settings.chatTopBarAddLaterButton) {
+    if (!host || !profile || !id) {
       cleanupLaterButton();
       return;
     }
@@ -273,29 +349,33 @@
       actions.appendChild(button);
     }
 
-    button.dataset.dsBotId = id;
+    if (button.dataset.dsBotId !== id) button.dataset.dsBotId = id;
     updateLaterButton(button, id);
   }
 
   function applyPerCharacterChatHistoryButtons() {
     const settings = DS.state.settings || {};
-    const profile = getBotProfileAnchor();
-    const host = profile?.parentElement;
+    const profile = getChatProfileAnchor();
+    const isGroup = !!profile && /\/group\//.test(profile.pathname);
+    const host = profile?.parentElement || (settings.chatAlwaysShowProfileLink ? getChatDropdownButton()?.parentElement : null);
 
-    if (!profile || !host) {
+    if (!host || (!profile && !settings.chatAlwaysShowProfileLink)) {
       cleanupChatHistoryButtons();
       return;
     }
 
-    const wantsHistory = !!settings.showPerCharacterChatHistory;
-    const wantsNewChat = !!settings.showQuickNewChatButton;
+    const wantsHistory = !isGroup && !!settings.showPerCharacterChatHistory;
+    const wantsNewChat = !isGroup && !!settings.showQuickNewChatButton;
     // On narrow screens the character name can be heavily truncated by native
     // and QoL controls. Keep an explicit Profile shortcut in the same stable
     // action row whenever Chat Top Bar tools are active so the profile remains
     // reachable even when there is very little title space.
-    const wantsProfile = compactChatHeader();
+    const wantsProfile = compactChatHeader() || settings.chatAlwaysShowProfileLink === true;
+    const wantsStart = settings.chatJumpToStartShortcut === true;
+    const wantsWindow = settings.chatOpenWindowShortcut === true;
+    const wantsGeneration = settings.chatGenerationSettingsShortcut === true;
 
-    if (!wantsHistory && !wantsNewChat && !wantsProfile) {
+    if (!wantsHistory && !wantsNewChat && !wantsProfile && !wantsStart && !wantsWindow && !wantsGeneration) {
       cleanupChatHistoryButtons();
       return;
     }
@@ -317,8 +397,10 @@
           event.preventDefault();
           event.stopPropagation();
           event.stopImmediatePropagation();
-          const href = getBotProfileAnchor()?.href || `${location.origin}/chatbot/${getCurrentBotId()}`;
+          const botId = getCurrentBotId();
+          const href = getChatProfileAnchor()?.href || (botId ? `${location.origin}/chatbot/${botId}` : "");
           if (href) location.assign(href);
+          else DS.setQuickStatus?.("No profile link is available for this bot.");
         }, true);
         actions.appendChild(profileButton);
       }
@@ -368,15 +450,64 @@
       newChatButton?.remove();
     }
 
-    cleanupEmptyTitleActions();
+    let startButton = actions.querySelector(".ds-chat-jump-start-button");
+    if (wantsStart && !startButton) {
+      startButton = document.createElement("button");
+      startButton.type = "button";
+      startButton.className = "ds-chat-title-mini-button ds-chat-jump-start-button";
+      startButton.textContent = "Start";
+      startButton.title = "Jump toward the first message using the normal chat scroll controls";
+      startButton.setAttribute("aria-label", startButton.title);
+      startButton.addEventListener("click", event => {
+        event.preventDefault(); event.stopPropagation();
+        // Keep native Load Previous behavior and the user's scroll-loading setting.
+        if (typeof DS.scrollChatToTop === "function") void DS.scrollChatToTop();
+        else document.querySelector("[id^='message-']")?.scrollIntoView?.({ block: "start" });
+      });
+      actions.appendChild(startButton);
+    } else if (!wantsStart) startButton?.remove();
+
+    let windowButton = actions.querySelector(".ds-chat-open-window-button");
+    if (wantsWindow && !windowButton) {
+      windowButton = document.createElement("button");
+      windowButton.type = "button";
+      windowButton.className = "ds-chat-title-mini-button ds-chat-open-window-button";
+      windowButton.textContent = "Window";
+      windowButton.title = "Open this conversation in a separate browser window";
+      windowButton.setAttribute("aria-label", windowButton.title);
+      windowButton.addEventListener("click", event => {
+        event.preventDefault(); event.stopPropagation();
+        if (DS.isSingleChatPage?.()) window.open(location.href, "_blank", "noopener,noreferrer,width=1100,height=780");
+      });
+      actions.appendChild(windowButton);
+    } else if (!wantsWindow) windowButton?.remove();
+
+    let generationButton = actions.querySelector(".ds-chat-generation-settings-button");
+    if (wantsGeneration && !generationButton) {
+      generationButton = document.createElement("button");
+      generationButton.type = "button";
+      generationButton.className = "ds-chat-title-mini-button ds-chat-generation-settings-button";
+      generationButton.textContent = "Settings";
+      generationButton.title = "Open SpicyChat Generation Settings";
+      generationButton.setAttribute("aria-label", generationButton.title);
+      generationButton.addEventListener("click", event => {
+        event.preventDefault(); event.stopPropagation();
+        void clickNativeChatMenuAction("Generation Settings");
+      });
+      actions.appendChild(generationButton);
+    } else if (!wantsGeneration) generationButton?.remove();
   }
 
   function applyChatExportButtons() {
     const settings = DS.state.settings || {};
-    const profile = getBotProfileAnchor();
+    if (!settings.showChatExportButton) {
+      cleanupChatExportButtons();
+      return;
+    }
+    const profile = getChatProfileAnchor();
     const host = profile?.parentElement;
 
-    if (!profile || !host || !settings.showChatExportButton) {
+    if (!profile || !host) {
       cleanupChatExportButtons();
       return;
     }
@@ -418,44 +549,39 @@
     }
   }
 
+  // React can reconstruct the creator header frequently. Reapply only when
+  // its host or the requested mode changes, never on every routine chat pass.
+  let lastCreatorHost = null;
   function applyInlineCreator() {
     const settings = DS.state.settings || {};
-    const creator = getCreatorAnchor();
-    const host = creator?.parentElement;
-
-    DS.qsa(".ds-chat-topbar-creator-line").forEach(el => {
-      if (el !== host) el.classList.remove("ds-chat-topbar-creator-line");
-    });
-
-    if (!settings.chatTopBarInlineCreator || !host) {
-      host?.classList?.remove("ds-chat-topbar-creator-line");
-      return;
+    const host = settings.chatTopBarInlineCreator ? getCreatorAnchor()?.parentElement : null;
+    if (lastCreatorHost === host && (!host || host.classList?.contains("ds-chat-topbar-creator-line"))) return;
+    if (lastCreatorHost && lastCreatorHost !== host && lastCreatorHost.classList?.contains("ds-chat-topbar-creator-line")) {
+      lastCreatorHost.classList.remove("ds-chat-topbar-creator-line");
     }
-
-    host.classList.add("ds-chat-topbar-creator-line");
+    if (host && !host.classList.contains("ds-chat-topbar-creator-line")) host.classList.add("ds-chat-topbar-creator-line");
+    lastCreatorHost = host || null;
   }
 
   function hideHeaderControls() {
     const settings = DS.state.settings || {};
-    const header = findChatHeaderRoot();
+    const header = (settings.hideChatTopBarContextDot || settings.hideChatTopBarRatingButton ||
+      settings.hideChatTopBarModelButton) ? findChatHeaderRoot() : null;
 
-    const context = header?.querySelector?.("[data-testid='ContextCapIndicator']");
     if (settings.hideChatTopBarContextDot) {
-      hideElement(context, "context-dot");
+      hideElement(header?.querySelector?.("[data-testid='ContextCapIndicator']"), "context-dot");
     } else {
       unhideReason("context-dot");
     }
 
-    const rating = header?.querySelector?.("button[aria-label='ThumbsUp-button']");
     if (settings.hideChatTopBarRatingButton) {
-      hideElement(rating, "rating-button");
+      hideElement(header?.querySelector?.("button[aria-label='ThumbsUp-button']"), "rating-button");
     } else {
       unhideReason("rating-button");
     }
 
-    const model = header?.querySelector?.("[data-testid='ChatModelTierCapabilityGate']");
     if (settings.hideChatTopBarModelButton) {
-      hideElement(model, "model-button");
+      hideElement(header?.querySelector?.("[data-testid='ChatModelTierCapabilityGate']"), "model-button");
     } else {
       unhideReason("model-button");
     }
@@ -463,6 +589,13 @@
 
   function applyMenuCleanup() {
     const settings = DS.state.settings || {};
+    // Most users leave menu cleanup switches OFF. Do not inspect every page
+    // button on each header refresh when there is no menu work to do.
+    if (!settings.hideChatDropdownVoiceUpsell && !settings.hideUnlockCustomVoices && !settings.hideChatDropdownMemoryItem) {
+      unhideReason("menu-voice-upsell");
+      unhideReason("menu-memory");
+      return;
+    }
 
     DS.qsa("button").forEach(button => {
       const text = cleanText(button.getAttribute("aria-label") || button.textContent);
@@ -494,9 +627,10 @@
   }
 
   function cleanupTopBarTools() {
-    DS.qsa(".ds-chat-topbar-creator-line").forEach(el => {
-      el.classList.remove("ds-chat-topbar-creator-line");
-    });
+    if (lastCreatorHost?.classList?.contains("ds-chat-topbar-creator-line")) {
+      lastCreatorHost.classList.remove("ds-chat-topbar-creator-line");
+    }
+    lastCreatorHost = null;
     unhideReason("context-dot");
     unhideReason("rating-button");
     unhideReason("model-button");
@@ -504,42 +638,173 @@
     unhideReason("menu-memory");
   }
 
+  function applyNativeChatHeaderVisibility(onChat, settings) {
+    const root = document.documentElement;
+    const enabled = !!onChat && settings.keepChatHeaderVisibleWhileTyping === true;
+    if (enabled) {
+      if (!document.getElementById("ds-native-chat-header-visibility-style")) {
+        const style = document.createElement("style");
+        style.id = "ds-native-chat-header-visibility-style";
+        // The native slot uses `contents` when visible and `hidden` while composing.
+        // Do not move the header or write to its React-owned class or inline style.
+        style.textContent = `
+          html[data-ds-keep-native-chat-header="1"]
+            :is([data-testid="ChatTopBarSlot"], [data-chat-chrome="header"]):is(.hidden, [hidden]) {
+            display: contents !important;
+            visibility: visible !important;
+          }
+          @media (max-width: 900px) and (pointer: coarse) {
+            /* SpicyChat's V2 composer-focus mode does not add .hidden to the
+               latest AI reply action row: the DOM still contains its native
+               Regenerate/Continue buttons. Restore only that LAST message's
+               existing controls, not unrelated messages or menus. The focus
+               marker and these data-testid values were verified against both
+               Android HTML captures from the Counter Test Bot. */
+            html[data-ds-keep-native-chat-header="1"]
+              [data-chat-composer-focus="true"]
+              [data-testid="ChatMessageList"] > [data-testid="ChatMessageItem"]:last-child:has(button[data-testid="ReplyActionRow-RegenerateButton"])
+              :is([data-testid="ReplyActionRow"], [data-testid="ReplyActionRow-Controls"], [data-testid="ReplyActionRow-Actions"]) {
+              display: flex !important;
+              visibility: visible !important;
+              opacity: 1 !important;
+              max-height: none !important;
+              overflow: visible !important;
+              pointer-events: auto !important;
+            }
+            /* Keep native list padding and viewport handling intact. A fixed
+               focus-only spacer caused the last reply to jump upwards even
+               with an unchanged viewport and fully visible action row. */
+            /* SpicyChat may hide its AI reply action strip when the composer
+               receives focus. Preserve the native buttons and click handlers;
+               never fabricate regenerate/continue actions or unhide menus. */
+            html[data-ds-keep-native-chat-header="1"] div[id^="message-"]
+              :is(div.hidden, div[hidden]):has(> :is(
+                button[aria-label*="regenerat" i],button[aria-label*="continu" i],
+                button[title*="regenerat" i],button[title*="continu" i],
+                button[data-testid*="regenerat" i],button[data-testid*="continu" i]
+              )) {
+              display: flex !important;
+              visibility: visible !important;
+              opacity: 1 !important;
+            }
+            html[data-ds-keep-native-chat-header="1"] div[id^="message-"]
+              :is(div.opacity-0,div.invisible):has(> :is(
+                button[aria-label*="regenerat" i],button[aria-label*="continu" i],
+                button[title*="regenerat" i],button[title*="continu" i],
+                button[data-testid*="regenerat" i],button[data-testid*="continu" i]
+              )) {
+              visibility: visible !important;
+              opacity: 1 !important;
+            }
+          }
+        `;
+        (document.head || document.documentElement).appendChild(style);
+      }
+      if (root.getAttribute("data-ds-keep-native-chat-header") !== "1") {
+        root.setAttribute("data-ds-keep-native-chat-header", "1");
+      }
+    } else if (root.hasAttribute("data-ds-keep-native-chat-header")) {
+      root.removeAttribute("data-ds-keep-native-chat-header");
+    }
+  }
+
+  // CSS-only presentation: leave the native button, text and React handlers
+  // intact so Persona detection and explicit QoL switching still work. The
+  // exact native test ID also covers pill replacements without new observers.
+  function applyNativePersonaPillVisibility(onChat, settings) {
+    const root = document.documentElement;
+    const enabled = !!onChat && settings.hideChatPlayingAsPersona === true;
+    const attr = "data-ds-hide-chat-persona-pill";
+    if (enabled) {
+      if (!document.getElementById("ds-native-chat-persona-pill-style")) {
+        const style = document.createElement("style");
+        style.id = "ds-native-chat-persona-pill-style";
+        style.textContent = `html[${attr}="1"] [data-testid="ChatHeroPersonaPill-Button"] { display: none !important; }`;
+        (document.head || root).appendChild(style);
+      }
+      if (root.getAttribute(attr) !== "1") root.setAttribute(attr, "1");
+    } else if (root.hasAttribute(attr)) {
+      root.removeAttribute(attr);
+    }
+  }
+
+  // The reply rating star is separate from the chatbot header rating button.
+  // CSS handles existing and newly mounted replies without walking history.
+  function applyReplyRatingVisibility(onChat, settings) {
+    const root = document.documentElement;
+    const attr = "data-ds-hide-reply-rating";
+    const enabled = !!onChat && settings.hideChatReplyRatingButton === true;
+    if (enabled) {
+      if (!document.getElementById("ds-native-reply-rating-style")) {
+        const style = document.createElement("style");
+        style.id = "ds-native-reply-rating-style";
+        style.textContent = `
+          html[${attr}="1"] [data-testid="ChatMessageList"] [data-testid="ReplyActionRow"] button[data-testid="ReplyActionRow-RateButton"],
+          html[${attr}="1"] [data-testid="ChatMessageList"] [data-testid="ReplyActionRow-Actions"] > [data-testid="ActionGlow"]:has(> button[data-testid="ReplyActionRow-RateButton"]):not(:has(> button:not([data-testid="ReplyActionRow-RateButton"]))) {
+            display: none !important;
+          }
+        `;
+        (document.head || root).appendChild(style);
+      }
+      if (root.getAttribute(attr) !== "1") root.setAttribute(attr, "1");
+    } else if (root.hasAttribute(attr)) {
+      root.removeAttribute(attr);
+    }
+  }
+
   DS.applyChatTopBarTools = function applyChatTopBarTools() {
     const settings = DS.state.settings || {};
     const onChat = !!settings.enabled && DS.isSingleChatPage?.();
+    applyNativeChatHeaderVisibility(onChat, settings);
+    applyNativePersonaPillVisibility(onChat, settings);
+    applyReplyRatingVisibility(onChat, settings);
     const hasTools = !!(
       settings.chatTopBarAddLaterButton ||
       settings.showPerCharacterChatHistory ||
       settings.showQuickNewChatButton ||
+      settings.chatAlwaysShowProfileLink ||
+      settings.chatJumpToStartShortcut ||
+      settings.chatOpenWindowShortcut ||
+      settings.chatGenerationSettingsShortcut ||
       settings.showChatExportButton ||
       settings.showChatTopBarTools
     );
 
-    if (!onChat || !hasTools) {
-      if (DS.state.chatTopBarWasActive) {
-        cleanupLaterButton();
-        cleanupChatHistoryButtons();
-        cleanupChatExportButtons();
-        cleanupTopBarTools();
+    const hadActions = DS.state.chatTopBarActionsWereActive;
+    const reasons = new Set();
+    pendingRestores = reasons;
+    try {
+      DS.state.chatTopBarWasActive = !!(onChat && (hasTools || settings.keepChatHeaderVisibleWhileTyping === true || settings.hideChatPlayingAsPersona === true || settings.hideChatReplyRatingButton === true));
+      DS.state.chatTopBarActionsWereActive = !!(onChat && hasTools);
+      if (!onChat || !hasTools) {
+        if (hadActions) {
+          cleanupLaterButton();
+          cleanupChatHistoryButtons();
+          cleanupChatExportButtons();
+          cleanupTopBarTools();
+        }
+        return;
       }
-      DS.state.chatTopBarWasActive = false;
-      return;
+
+      // These bot actions are independent from the optional chat-header cleanup group.
+      applyHeaderLaterButton();
+      applyPerCharacterChatHistoryButtons();
+      applyChatExportButtons();
+
+      if (!settings.showChatTopBarTools) {
+        cleanupTopBarTools();
+        return;
+      }
+
+      applyInlineCreator();
+      hideHeaderControls();
+      applyMenuCleanup();
+    } finally {
+      pendingRestores = null;
+      flushHeaderRestores(reasons);
+      if (hadActions || (onChat && hasTools)) cleanupEmptyTitleActions();
     }
-
-    DS.state.chatTopBarWasActive = true;
-
-    // These bot actions are independent from the optional chat-header cleanup group.
-    applyHeaderLaterButton();
-    applyPerCharacterChatHistoryButtons();
-    applyChatExportButtons();
-
-    if (!settings.showChatTopBarTools) {
-      cleanupTopBarTools();
-      return;
-    }
-
-    applyInlineCreator();
-    hideHeaderControls();
-    applyMenuCleanup();
   };
 })();
+
+}

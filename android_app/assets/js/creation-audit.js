@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -10,7 +11,9 @@
   const pendingIds = new Set();
   const taskQueue = [];
   let running = 0;
+  let auditEpoch = 0;
   let renderTimer = null;
+  let auditDiagnosticPending = true;
 
   function clean(value) {
     return String(value || "").replace(/\s+/g, " ").trim();
@@ -35,7 +38,7 @@
       if (!card || seen.has(card)) return null;
       seen.add(card);
       const anchor = item?.anchor || card.querySelector("a[href*='/chat/'], a[href*='/chatbot/']");
-      const id = idFromAnchor(anchor);
+      const id = idFromAnchor(anchor).toLowerCase();
       const creatorAnchor = card.querySelector("a[href*='/creator/']");
       return {
         card,
@@ -161,9 +164,13 @@
     };
   }
 
+  DS.getCreationAuditLorebookState = id => DS.state?.settings?.enableCreationAudit && DS.isMyCreationsChatbotsPage?.() ? (auditById.get(String(id || "").toLowerCase())?.lorebookState || "unknown") : "unknown";
+
+  function lorebookLabel(state) { return state === "has" ? "Yes" : state === "none" ? "No (confirmed)" : "Unknown"; }
+
   function baseMeta(entry) {
     return {
-      lorebook: !!DS.cardHasLorebook?.(entry.card),
+      lorebookState: DS.cardLorebookState?.(entry.card, entry.id) || "unknown",
       visibility: visibility(entry.card),
       audit: entry.id ? auditById.get(entry.id) || null : null,
       checking: !!entry.id && pendingIds.has(entry.id)
@@ -304,7 +311,7 @@
         entry.id || "",
         auditStatusLabel(meta),
         meta.visibility || "unknown",
-        meta.lorebook ? "Yes" : "No",
+        lorebookLabel(meta.lorebookState),
         audit?.totalTokens || "",
         audit?.tagsKnown ? Number(audit.tagCount || 0) : "",
         audit ? auditSourceLabel(audit.source) : "",
@@ -357,7 +364,8 @@
       attention: rows.filter(row => needsAttention(row.meta)).length,
       good: rows.filter(row => row.meta.audit?.status === "looks-good").length,
       checking: rows.filter(row => row.meta.checking && !row.meta.audit).length,
-      lorebook: rows.filter(row => row.meta.lorebook).length
+      lorebook: rows.filter(row => row.meta.lorebookState === "has").length,
+      none: rows.filter(row => row.meta.lorebookState === "none").length
     };
 
     const lines = [
@@ -366,7 +374,7 @@
       `Generated: ${now.toLocaleString()}`,
       `Loaded bots: ${rows.length}`,
       `Needs attention: ${counts.attention} · Core fields missing: ${counts.missing} · Check recommended: ${counts.check} · Looks good: ${counts.good} · Checking: ${counts.checking}`,
-      `Lorebooks: ${counts.lorebook}/${rows.length}`,
+      `Lorebooks: ${counts.lorebook} attached · ${counts.none} confirmed none · ${rows.length - counts.lorebook - counts.none} unknown`,
       "",
       "> Advisory local QA report only. These checks are not a quality score.",
       ""
@@ -380,7 +388,7 @@
       if (entry.profileUrl) lines.push(`- Profile: ${entry.profileUrl}`);
       lines.push(`- Audit: ${auditStatusLabel(meta)}`);
       lines.push(`- Visibility: ${meta.visibility || "unknown"}`);
-      lines.push(`- Lorebook: ${meta.lorebook ? "Yes" : "No"}`);
+      lines.push(`- Lorebook: ${lorebookLabel(meta.lorebookState)}`);
       if (audit?.totalTokens) lines.push(`- Combined profile estimate: ~${Number(audit.totalTokens).toLocaleString()} tokens`);
       if (audit) lines.push(`- Verified from: ${auditSourceLabel(audit.source)}`);
       if (audit?.tagsKnown) lines.push(`- Tags detected: ${Number(audit.tagCount || 0)}`);
@@ -460,10 +468,13 @@
 
         const refresh = event.target.closest("button[data-audit-refresh]");
         if (refresh) {
-          for (const entry of entries()) {
+          auditDiagnosticPending = true;
+          const current = entries();
+          const hasAnyResult = current.some(entry => entry.id && auditById.has(entry.id));
+          for (const entry of current) {
             if (!entry.id) continue;
-            auditById.delete(entry.id);
-            queueProfile(entry.id, true);
+            if (hasAnyResult) auditById.delete(entry.id);
+            queueProfile(entry.id, hasAnyResult, (DS.cardLorebookState?.(entry.card, entry.id) || "unknown") === "unknown");
           }
           DS.applyCreationAudit?.();
           return;
@@ -522,8 +533,11 @@
     refresh.type = "button";
     refresh.dataset.auditRefresh = "1";
     refresh.className = "ds-creation-audit-refresh";
-    refresh.textContent = "Refresh loaded";
-    refresh.title = "Re-check currently loaded bot profiles using SpicyChat's normal profile pages";
+    const hasAuditResults = entries().some(entry => entry.id && auditById.has(entry.id));
+    refresh.textContent = hasAuditResults ? "Refresh loaded" : "Scan loaded";
+    refresh.title = hasAuditResults
+      ? "Re-check currently loaded bot profiles using SpicyChat's normal profile pages"
+      : "Scan the currently loaded bots now. Creation Audit does not fetch profiles automatically on My Creations.";
     headActions.append(copyReport, downloadReport, downloadCsv, reviewNext, refresh);
     head.append(titleWrap, headActions);
 
@@ -536,7 +550,8 @@
       makeChip(active, "check", "Things to check", stats.check),
       makeChip(active, "looks-good", "Looks good", stats.looksGood),
       makeChip(active, "checking", "Checking", stats.checking),
-      makeChip(active, "missing-lorebook", "Missing Lorebook", stats.missingLorebook),
+      makeChip(active, "missing-lorebook", "Missing Lorebook (confirmed)", stats.missingLorebook),
+      makeChip(active, "unknown-lorebook", "Lorebook unknown", stats.unknownLorebook),
       makeChip(active, "public", "Public", stats.public),
       makeChip(active, "unlisted", "Unlisted", stats.unlisted),
       makeChip(active, "private", "Private", stats.private)
@@ -546,7 +561,7 @@
     const summary = document.createElement("div");
     summary.className = "ds-creation-audit-summary";
     const checked = stats.missingCore + stats.check + stats.looksGood;
-    summary.textContent = `${checked}/${stats.total} profile checks ready · ${stats.attention} need attention · ${stats.missingCore} core fields missing · ${stats.check} things to check · ${stats.looksGood} look good · 📖 ${stats.withLorebook}/${stats.total} Lorebooks`;
+    summary.textContent = `${checked}/${stats.total} profile checks ready · ${stats.attention} need attention · ${stats.missingCore} core fields missing · ${stats.check} things to check · ${stats.looksGood} look good · 📖 ${stats.withLorebook} attached · ${stats.missingLorebook} confirmed none · ${stats.unknownLorebook} unknown`;
 
     panel.replaceChildren(head, chips, summary);
     return panel;
@@ -555,7 +570,8 @@
   function matches(meta, filter) {
     if (filter === "all") return true;
     if (filter === "attention") return needsAttention(meta);
-    if (filter === "missing-lorebook") return !meta.lorebook;
+    if (filter === "missing-lorebook") return meta.lorebookState === "none";
+    if (filter === "unknown-lorebook") return meta.lorebookState === "unknown";
     if (filter === "checking") return meta.checking && !meta.audit;
     if (["missing-core", "check", "looks-good"].includes(filter)) return meta.audit?.status === filter;
     return meta.visibility === filter;
@@ -563,7 +579,11 @@
 
   function scheduleApply() {
     clearTimeout(renderTimer);
-    renderTimer = setTimeout(() => DS.applyCreationAudit?.(), 90);
+    renderTimer = setTimeout(() => {
+      DS.applyCreationAudit?.();
+      // Existing scheduler refreshes related filters without issuing new reads.
+      DS.scheduleRun?.({ priority: "slow", source: "creation-audit-lorebook-evidence" });
+    }, 90);
   }
 
   async function runTask(task) {
@@ -571,10 +591,13 @@
       const profile = await DS.getCardProfileFieldInfo?.(task.id, {
         requireTags: true,
         ownerEditor: true,
+        requireLorebookEvidence: task.requireLorebookEvidence,
         force: !!task.force
       });
-      auditById.set(task.id, analyzeProfile(profile));
+      if (task.epoch !== auditEpoch) return;
+      auditById.set(task.id, { ...analyzeProfile(profile), lorebookState: ["has", "none"].includes(profile?.lorebookState) ? profile.lorebookState : "unknown" });
     } catch {
+      if (task.epoch !== auditEpoch) return;
       auditById.set(task.id, {
         status: "check",
         issues: ["Profile check failed — use Refresh loaded to try again"],
@@ -584,8 +607,7 @@
         source: "unknown"
       });
     } finally {
-      pendingIds.delete(task.id);
-      scheduleApply();
+      if (task.epoch === auditEpoch) { pendingIds.delete(task.id); scheduleApply(); }
     }
   }
 
@@ -600,21 +622,30 @@
     }
   }
 
-  function queueProfile(id, force = false) {
-    const botId = String(id || "").trim();
+  function queueProfile(id, force = false, requireLorebookEvidence = false) {
+    const botId = String(id || "").trim().toLowerCase();
     if (!botId || pendingIds.has(botId)) return;
     if (!force && auditById.has(botId)) return;
     pendingIds.add(botId);
-    taskQueue.push({ id: botId, force });
+    taskQueue.push({ id: botId, force, requireLorebookEvidence, epoch: auditEpoch });
     pump();
   }
 
   function cleanup() {
+    auditDiagnosticPending = true;
+    auditEpoch++; auditById.clear(); pendingIds.clear(); taskQueue.length = 0;
     restore();
     document.getElementById(PANEL_ID)?.remove();
     document.querySelectorAll(".ds-creation-audit-card").forEach(el => el.remove());
     DS.state.creationAuditWasActive = false;
     DS.state.creationAuditReviewIndex = 0;
+  }
+
+  function emitAuditAttachmentSummary(stats, metas) {
+      try { DS.traceEvent?.('creation-audit','attachment-summary',{
+        attachmentKind:'lorebook', attached:stats.withLorebook, confirmedNone:stats.missingLorebook,
+        unknown:stats.unknownLorebook, checked:metas.filter(item=>item.meta.audit && item.meta.audit.source !== 'unknown').length
+      },{critical:true}); } catch {}
   }
 
   DS.applyCreationAudit = function applyCreationAudit() {
@@ -628,15 +659,15 @@
     DS.state.creationAuditFilter ||= "all";
     const list = entries();
 
-    for (const entry of list) {
-      if (entry.id && !auditById.has(entry.id) && !pendingIds.has(entry.id)) queueProfile(entry.id);
-    }
-
+    // Deliberately do not queue profile requests on page load. My Creations is
+    // a management surface; profile scanning only starts after the user clicks
+    // Scan loaded / Refresh loaded in the audit panel.
     const metas = list.map(entry => ({ entry, meta: baseMeta(entry) }));
     const stats = {
       total: metas.length,
-      withLorebook: metas.filter(item => item.meta.lorebook).length,
-      missingLorebook: metas.filter(item => !item.meta.lorebook).length,
+      withLorebook: metas.filter(item => item.meta.lorebookState === "has").length,
+      missingLorebook: metas.filter(item => item.meta.lorebookState === "none").length,
+      unknownLorebook: metas.filter(item => item.meta.lorebookState === "unknown").length,
       public: metas.filter(item => item.meta.visibility === "public").length,
       unlisted: metas.filter(item => item.meta.visibility === "unlisted").length,
       private: metas.filter(item => item.meta.visibility === "private").length,
@@ -648,6 +679,10 @@
       checking: metas.filter(item => item.meta.checking && !item.meta.audit).length
     };
 
+    if (auditDiagnosticPending && pendingIds.size === 0 && DS.isDiagnosticTraceActive?.('normal')) {
+      auditDiagnosticPending = false;
+      emitAuditAttachmentSummary(stats, metas);
+    }
     ensurePanel(list, stats);
     restore(list);
 
@@ -659,3 +694,5 @@
 
   DS.removeCreationAudit = cleanup;
 })();
+
+}

@@ -1,7 +1,10 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
   const DS = window.DragonScriptQoL;
+  // One bounded retry if the transport was not present when core.js executed.
+  DS?.installLightDiagnostics?.();
   if (!DS || !chrome?.runtime?.onMessage) return;
 
   const clean = value => String(value || "").replace(/\s+/g, " ").trim();
@@ -285,7 +288,13 @@
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (message?.type === "DS_TAB_DIAGNOSTIC_PING") {
-      sendResponse({ ok: true, pageType: pageType(), at: Date.now() });
+      sendResponse({
+        ok: true,
+        pageType: pageType(),
+        version: String(chrome.runtime?.getManifest?.().version || ""),
+        protocol: "0.3.7-runtime-2",
+        at: Date.now()
+      });
       return false;
     }
 
@@ -326,3 +335,5 @@
     return false;
   });
 })();
+
+}

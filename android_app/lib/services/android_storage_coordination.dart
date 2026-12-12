@@ -84,3 +84,46 @@ class AndroidProjectionFlights<T> {
 bool acceptsAndroidRestore({required bool acknowledged, required bool current,
     required int requestedRevision, required int actualRevision}) =>
     acknowledged && current && requestedRevision == actualRevision;
+
+
+/// Small completed projection cache. Only immutable serialized replies; no
+/// decoded archive or account identifiers added to diagnostics. Evict on
+/// mutation admission and lifecycle pressure. Caller owns revision fences.
+class AndroidProjectionReuse {
+  AndroidProjectionReuse({this.maxChars = 512 * 1024, this.maxEntries = 16,
+      this.ttlMs = 5000});
+  final int maxChars, maxEntries, ttlMs;
+  final _clock = Stopwatch()..start();
+  final _rows = <String, (String, int)>{};
+  int chars = 0, hits = 0, evictions = 0, epoch = 0;
+  String? lookup(String key) {
+    final row = _rows.remove(key);
+    if (row == null) return null;
+    if (_clock.elapsedMilliseconds - row.$2 > ttlMs) {
+      chars -= row.$1.length;
+      evictions++;
+      return null;
+    }
+    _rows[key] = row;
+    hits++;
+    return row.$1;
+  }
+  void put(String key, String value, int capturedEpoch) {
+    if (capturedEpoch != epoch || key.length > 4096 || value.length > maxChars) return;
+    final old = _rows.remove(key);
+    if (old != null) chars -= old.$1.length;
+    while (_rows.isNotEmpty && (_rows.length >= maxEntries || chars + value.length > maxChars)) {
+      chars -= _rows.remove(_rows.keys.first)!.$1.length;
+      evictions++;
+    }
+    if (maxEntries < 1 || chars + value.length > maxChars) return;
+    _rows[key] = (value, _clock.elapsedMilliseconds);
+    chars += value.length;
+  }
+  void clear() {
+    epoch++;
+    evictions += _rows.length;
+    _rows.clear();
+    chars = 0;
+  }
+}

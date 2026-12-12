@@ -1,3 +1,5 @@
+// Keep a paused tab free of extension DOM work and runtime initialization.
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -8,7 +10,7 @@
     id: "full",
     label: "Full",
     generated: false,
-    revision: "0.2.17-20260925-b2",
+    revision: "0.2.87-stage17",
     bundles: Object.freeze([
       "core",
       "interface",
@@ -22,3 +24,5 @@
     ])
   });
 })();
+
+}

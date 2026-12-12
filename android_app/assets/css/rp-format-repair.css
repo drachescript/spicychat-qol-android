@@ -1,0 +1,64 @@
+/* v0.1.8.84: RP Format Repair */
+.ds-rp-repair-original-hidden {
+  display: none !important;
+}
+.ds-rp-repair-output[hidden] {
+  display: none !important;
+}
+/* Fail open if React removes/hides a generated replacement without removing
+   its original-hidden class. Never leave a textless RP✓ message bubble. */
+div.ds-rp-repair-original-hidden:not(:has(+ .ds-rp-repair-output:not([hidden]))) {
+  display: flex !important;
+}
+.ds-rp-repair-line {
+  display: inline;
+}
+.ds-rp-repair-action,
+.ds-rp-repair-emphasis {
+  font-style: italic;
+}
+.ds-rp-repair-action {
+  color: #53b8f3;
+}
+.dark .ds-rp-repair-action {
+  color: #79c8f5;
+}
+.ds-rp-repair-toggle {
+  min-width: 34px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid rgba(128,128,128,.38);
+  border-radius: 999px;
+  background: rgba(25,25,25,.48);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1;
+}
+.ds-rp-repair-toggle[data-ds-rp-active="1"] {
+  border-color: rgba(90,166,255,.75);
+  background: rgba(48,110,190,.24);
+}
+
+
+.ds-rp-repair-edit { min-width: 39px; }
+.ds-rp-native-format {
+  display: inline-block; padding: 5px 10px; margin: 5px 0;
+  border: 1px solid currentColor; border-radius: 6px;
+  background: transparent; color: inherit; cursor: pointer; font: inherit;
+}
+.ds-rp-native-preview {
+  box-sizing: border-box; width: min(760px, calc(100vw - 30px)); max-height: 88vh;
+  overflow-y: auto; padding: 18px; background: #1e2331; color: #f4f6fa;
+  border: 1px solid #8593ac; border-radius: 12px;
+}
+.ds-rp-native-preview::backdrop { background: rgba(0,0,0,.68); }
+.ds-rp-native-preview label { display: block; margin: 10px 0; font-weight: 600; }
+.ds-rp-native-preview textarea {
+  display: block; width: 100%; box-sizing: border-box; resize: vertical;
+  margin-top: 5px; padding: 8px; font: 12px/1.5 monospace;
+  background: #111725; color: #f4f6fa; border: 1px solid #68758a;
+}
+.ds-rp-native-preview-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
+.ds-rp-native-preview-actions button { padding: 7px 10px; cursor: pointer; }

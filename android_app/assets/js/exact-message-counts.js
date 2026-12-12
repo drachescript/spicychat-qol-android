@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -8,12 +9,42 @@
   const BUFFER_KEY = "__DSQ_EXACT_MESSAGE_COUNT_BUFFER__";
   const counts = new Map();
   const createdAt = new Map();
+  const ratings = new Map();
+  const ratingKnown = new Set();
+  const inFlight = new Set();
+  const reportedRatings = new Map();
+  const ratingObservations = new Map();
+  let ratingObservationTimer = 0;
+
+  function observeRating(id, score) {
+    if (!featureSettings().enabled || !featureSettings().ratings || !Number.isFinite(score)) return;
+    const day = Math.floor(Date.now() / 86400000);
+    const previous = reportedRatings.get(id);
+    if (previous?.score === score && previous?.day === day) return;
+    reportedRatings.set(id, { score, day });
+    ratingObservations.set(id, { id, score });
+    if (!ratingObservationTimer) ratingObservationTimer = setTimeout(flushRatingObservations, 500);
+  }
+  async function flushRatingObservations() {
+    ratingObservationTimer = 0;
+    if (!featureSettings().enabled || !featureSettings().ratings) { ratingObservations.clear(); reportedRatings.clear(); return; }
+    const rows = [...ratingObservations.values()].slice(0, 200);
+    rows.forEach(row => ratingObservations.delete(row.id));
+    if (rows.length) {
+      const response = await runtimeMessage({ type: "DSQ_RATING_OBSERVATIONS", rows });
+      if (!response?.ok) for (const row of rows) {
+        if (reportedRatings.get(row.id)?.score === row.score && !ratingObservations.has(row.id)) reportedRatings.delete(row.id);
+      }
+    }
+    if (ratingObservations.size && !ratingObservationTimer) ratingObservationTimer = setTimeout(flushRatingObservations, 500);
+  }
   const createdAtKnown = new Set();
   const pending = new Set();
+  let lookupTargets = new Map();
+  let lookupRoute = "";
   const retryAfter = new Map();
   let fetchTimer = 0;
 
-  const SUCCESS_CACHE_MS = 10 * 60 * 1000;
   const MISSING_RETRY_MS = 2 * 60 * 1000;
   const ERROR_RETRY_MS = 30 * 1000;
   const BATCH_SIZE = 48;
@@ -106,13 +137,15 @@
     return {
       enabled: !!settings.enabled,
       counts: !!settings.showExactMessageCounts,
-      dates: !!settings.showBotCreationDates
+      ratings: !!settings.showBotRatingScores,
+      dates: !!settings.showBotCreationDates,
+      newBadge: !!settings.showNewBotBadge
     };
   }
 
   function enabled() {
     const settings = featureSettings();
-    return settings.enabled && (settings.counts || settings.dates);
+    return settings.enabled && (settings.counts || settings.dates || settings.newBadge || settings.ratings);
   }
 
   function exactCountsEnabled() {
@@ -125,10 +158,36 @@
     return settings.enabled && settings.dates;
   }
 
+  function creationDateLookupEnabled() {
+    const settings = featureSettings();
+    return settings.enabled && (settings.dates || settings.newBadge);
+  }
+
+  function applyNewBotBadge(card, id) {
+    if (!(card instanceof Element)) return false;
+    const existing = card.querySelector(":scope .ds-bot-new-badge");
+    const created = createdAt.get(id);
+    const age = Date.now() - Number(created || 0);
+    const fresh = featureSettings().newBadge && Number.isFinite(created) &&
+      age >= 0 && age <= 7 * 24 * 60 * 60 * 1000;
+    if (!fresh) { existing?.remove(); return false; }
+    if (existing) return true;
+    const anchor = card.querySelector(".ds-bot-created-date") || creationDateAnchor(card);
+    if (!anchor?.parentElement) return false;
+    const badge = document.createElement("span");
+    badge.className = "ds-bot-new-badge";
+    badge.textContent = "New";
+    badge.title = "Created within the last 7 days";
+    badge.dataset.dsOwned = "1";
+    anchor.insertAdjacentElement("afterend", badge);
+    return true;
+  }
+
   function applyCreationDate(card, id) {
     if (!(card instanceof Element)) return false;
     if (!creationDatesEnabled()) {
       removeCreationDate(card);
+      card.querySelector(".ds-bot-new-badge")?.remove();
       return false;
     }
 
@@ -139,6 +198,7 @@
     const profileTokenLink = profileId ? document.querySelector('a[aria-label="tokens-info"]') : null;
     if (profileId && id === profileId && profileTokenLink && card.contains(profileTokenLink)) {
       removeCreationDate(card);
+      card.querySelector(".ds-bot-new-badge")?.remove();
       return false;
     }
 
@@ -146,6 +206,7 @@
     const formatted = formatCreatedAt(value);
     if (!formatted) {
       removeCreationDate(card);
+      card.querySelector(".ds-bot-new-badge")?.remove();
       return false;
     }
 
@@ -256,25 +317,96 @@
     delete node.dataset.dsExactMessageCountValue;
   }
 
-  function applyToCard(card, item = null) {
+  // A native percentage wins per card, not per route. Only inspect native
+  // rating indicators or the compact stats region, never descriptions/tags.
+  const ratingPercent = /^(?:(?:rating(?: score)?|positive rating|liked)\s*:?\s*)?(?:100(?:[.,]0+)?|\d{1,2}(?:[.,]\d+)?)\s*%$/i;
+  function ratingAnchor(card) {
+    const stats = card.querySelector('[data-testid="CharacterCardStats"]');
+    const anchor = stats || creationDateAnchor(card);
+    return anchor?.parentElement && card.contains(anchor) ? anchor : null;
+  }
+  function visibleNativePercent(node) {
+    if (node.closest('[data-ds-owned], .ds-bot-rating-score, [hidden], [aria-hidden="true"]')) return false;
+    if (!ratingPercent.test(String(node.textContent || "").trim())) return false;
+    // Inspect only a matching value. CSS-hidden placeholders are not ratings
+    // the user can see. Avoid geometry reads on ordinary non-rating nodes.
+    if (typeof node.checkVisibility === "function" && !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const style = getComputedStyle(node);
+    return style.visibility !== "hidden" && style.visibility !== "collapse" &&
+      style.opacity !== "0" && node.getClientRects().length > 0;
+  }
+  function nativeRatingPresent(card, anchor) {
+    if (!anchor) return false;
+    for (const node of anchor.querySelectorAll('p, span, div')) {
+      if (!node.childElementCount && visibleNativePercent(node)) return true;
+    }
+    // Some native layouts put the rating beside the stats row or use a
+    // thumbs-up icon next to the value. Don't mistake a vote button or title
+    // alone for a displayed score.
+    const selectors = '[data-testid*="rating" i], [aria-label*="rating" i], [title*="rating" i], svg.lucide-thumbs-up';
+    for (const candidate of card.querySelectorAll(selectors)) {
+      const group = candidate.matches('svg') ? candidate.parentElement : candidate;
+      if (!group || group.closest('[data-ds-owned]')) continue;
+      if (visibleNativePercent(group)) return true;
+      for (const value of group.querySelectorAll('p, span, div')) {
+        if (!value.childElementCount && visibleNativePercent(value)) return true;
+      }
+    }
+    return false;
+  }
+  function ratingFallbackAnchor(card, id) {
+    if (!id || !featureSettings().ratings || !card?.isConnected) return null;
+    const anchor = ratingAnchor(card);
+    return anchor && !nativeRatingPresent(card, anchor) ? anchor : null;
+  }
+  function removeRating(card) {
+    card.querySelectorAll(".ds-bot-rating-score").forEach(node => node.remove());
+    card.querySelectorAll(".ds-card-rating-body").forEach(node => node.classList.remove("ds-card-rating-body"));
+  }
+  function applyRating(card, id, anchor) {
+    let label = card.querySelector(".ds-bot-rating-score");
+    const score = ratings.get(id);
+    if (!anchor || !Number.isFinite(score)) { removeRating(card); return false; }
+    observeRating(id, score);
+    if (label && label.parentElement !== anchor.parentElement) { removeRating(card); label = null; }
+    if (!label) {
+      label = document.createElement("div");
+      label.className = "ds-bot-rating-score";
+      label.dataset.dsOwned = "1";
+      anchor.insertAdjacentElement("afterend", label);
+    }
+    if (label.hasAttribute("title")) label.removeAttribute("title");
+    const text = `Rating score: ${(score >= 0 && score <= 1 ? `${Number((score * 100).toFixed(2))}%` : String(score))}`;
+    if (label.textContent !== text) label.textContent = text;
+    if (label.dataset.dsBotId !== id) label.dataset.dsBotId = id;
+    const body = label.closest('[data-testid="CharacterCardBody"]') || label.closest('[class*="h-[180px]"]');
+    if (body && card.contains(body) && !body.classList.contains("ds-card-rating-body")) body.classList.add("ds-card-rating-body");
+    return true;
+  }
+
+  function applyToCard(card, item = null, fallbackAnchor = null) {
     if (!(card instanceof Element)) return false;
     const node = countNode(card);
 
     if (!enabled()) {
       if (node) restoreNode(node);
       removeCreationDate(card);
+      card.querySelector(".ds-bot-new-badge")?.remove();
+      removeRating(card);
       return false;
     }
 
     const id = botIdFromCard(card, item);
+    applyRating(card, id, fallbackAnchor);
     const dateApplied = applyCreationDate(card, id);
+    const badgeApplied = applyNewBotBadge(card, id);
 
     // Creation dates are independent from Exact Message Counts. Turning exact
     // counts off restores SpicyChat's native rounded count while leaving the
     // optional Created line alone.
     if (!exactCountsEnabled()) {
       if (node) restoreNode(node);
-      return dateApplied;
+      return dateApplied || badgeApplied;
     }
 
     if (!node) return dateApplied;
@@ -317,67 +449,95 @@
     }, 120);
   }
 
-  function queueMissingId(id) {
-    if (!id || pending.has(id)) return;
-    const needCount = exactCountsEnabled() && !counts.has(id);
-    const needDate = creationDatesEnabled() && !createdAtKnown.has(id);
-    if (!needCount && !needDate) return;
+  function needsLookup(id, ratingMissing, profile = false) {
+    return (!profile && exactCountsEnabled() && !counts.has(id)) ||
+      (creationDateLookupEnabled() && !createdAtKnown.has(id)) ||
+      (ratingMissing && featureSettings().ratings && !ratingKnown.has(id));
+  }
+
+  function queueMissingId(id, item = null, fallbackAnchor = null) {
+    if (!id || !needsLookup(id, !!fallbackAnchor, !item)) return;
     if ((retryAfter.get(id) || 0) > Date.now()) return;
-    pending.add(id);
+    const targets = lookupTargets.get(id) || [];
+    targets.push(item);
+    lookupTargets.set(id, targets);
+    if (!inFlight.has(id)) pending.add(id);
+  }
+
+  // A card may hydrate its native rating or disappear while a batch is
+  // waiting. Recheck only queued cards; don't launch a new listing scan.
+  function stillNeedsLookup(id) {
+    if (lookupRoute !== location.href) return false;
+    return (lookupTargets.get(id) || []).some(item => {
+      if (!item) return profileBotId() === id && needsLookup(id, false, true);
+      const card = item.card;
+      if (!card?.isConnected || !item.anchor?.isConnected || botIdFromCard(card, item) !== id) return false;
+      return needsLookup(id, !ratingKnown.has(id) && !!ratingFallbackAnchor(card, id));
+    });
   }
 
   function apply() {
+    // Rebuild pending demand from the existing shared card collection. This
+    // also drops queued IDs from previous routes and settings changes.
+    pending.clear();
+    lookupTargets = new Map();
+    lookupRoute = location.href;
     if (!enabled()) {
       document.querySelectorAll("[data-ds-exact-message-count-applied='1']").forEach(restoreNode);
       document.querySelectorAll(".ds-bot-created-date").forEach(node => node.remove());
+      document.querySelectorAll(".ds-bot-new-badge,.ds-bot-rating-score").forEach(node => node.remove());
+      document.querySelectorAll(".ds-card-rating-body").forEach(node => node.classList.remove("ds-card-rating-body"));
       removeProfileCreationDate();
       return;
     }
 
     const seen = new Set();
-    let queued = false;
 
     // Bot profile pages do not have listing cards, so explicitly queue the
     // current profile ID and render its creation date after SpicyChat's Tokens
     // stat. This reuses the same cached public createdAt lookup as listing cards.
     const profileId = profileBotId();
-    if (profileId && creationDatesEnabled()) {
-      const before = pending.size;
+    if (profileId && creationDateLookupEnabled()) {
       queueMissingId(profileId);
-      queued = queued || pending.size !== before;
       applyProfileCreationDate(profileId);
     } else {
       removeProfileCreationDate();
     }
 
+    const cards = [];
+    // Read native rating visibility before any card layout writes.
     for (const item of DS.collectCards?.() || []) {
       if (!item?.card || seen.has(item.card)) continue;
       seen.add(item.card);
       const id = botIdFromCard(item.card, item);
-      if (id) {
-        const before = pending.size;
-        queueMissingId(id);
-        queued = queued || pending.size !== before;
-      }
-      applyToCard(item.card, item);
+      const fallbackAnchor = ratingFallbackAnchor(item.card, id);
+      queueMissingId(id, item, fallbackAnchor);
+      cards.push({ item, fallbackAnchor });
     }
-    if (queued) scheduleFetch();
+    for (const { item, fallbackAnchor } of cards) applyToCard(item.card, item, fallbackAnchor);
+    if (pending.size) scheduleFetch();
   }
 
   function acceptRows(rows) {
     let changed = false;
-    const now = Date.now();
     for (const row of Array.isArray(rows) ? rows : []) {
       const id = cleanId(row?.id);
-      const count = Number(row?.count);
-      if (!id || !Number.isFinite(count) || count < 0) continue;
-      const rounded = Math.round(count);
+      const count = row?.count;
+      if (!id) continue;
+      const rounded = typeof count === "number" && Number.isFinite(count) && count >= 0 ? Math.round(count) : null;
       const hasCreatedField = Object.prototype.hasOwnProperty.call(row || {}, "createdAt");
       const created = hasCreatedField ? normalizeCreatedAt(row?.createdAt) : null;
       pending.delete(id);
 
       let rowChanged = false;
-      if (counts.get(id) !== rounded) {
+      if (Object.prototype.hasOwnProperty.call(row, "ratingScore")) {
+        ratingKnown.add(id);
+        if (typeof row.ratingScore === "number" && Number.isFinite(row.ratingScore)) {
+          if (ratings.get(id) !== row.ratingScore) { ratings.set(id, row.ratingScore); rowChanged = true; }
+          observeRating(id, row.ratingScore);
+        } else if (ratings.delete(id)) rowChanged = true;
+      }
+      if (rounded !== null && counts.get(id) !== rounded) {
         counts.set(id, rounded);
         rowChanged = true;
       }
@@ -399,10 +559,9 @@
         }
       }
 
-      const countResolved = !exactCountsEnabled() || counts.has(id);
-      const dateResolved = !creationDatesEnabled() || createdAtKnown.has(id);
-      if (countResolved && dateResolved) retryAfter.set(id, now + SUCCESS_CACHE_MS);
-      else retryAfter.delete(id);
+      // Known fields already suppress repeat requests. Don't let a successful
+      // count-only result delay a newly needed rating for ten minutes.
+      retryAfter.delete(id);
       changed = changed || rowChanged;
     }
     if (changed) {
@@ -426,8 +585,15 @@
 
   async function fetchMissingCounts() {
     if (!enabled() || !pending.size) return;
-    const ids = [...pending].slice(0, BATCH_SIZE);
-    ids.forEach(id => pending.delete(id));
+    const ids = [];
+    for (const id of pending) {
+      pending.delete(id);
+      if (!stillNeedsLookup(id)) continue;
+      ids.push(id);
+      inFlight.add(id);
+      if (ids.length >= BATCH_SIZE) break;
+    }
+    if (!ids.length) return;
 
     const response = await runtimeMessage({ type: "DS_EXACT_MESSAGE_COUNTS_FETCH", ids });
     if (response?.ok) {
@@ -436,11 +602,14 @@
       const missing = Array.isArray(response.missing) ? response.missing.map(cleanId).filter(Boolean) : ids.filter(id => !found.has(id));
       const until = Date.now() + MISSING_RETRY_MS;
       missing.forEach(id => retryAfter.set(id, until));
+      for (const id of missing) pending.delete(id);
+      for (const id of ids) if (!retryAfter.has(id) && stillNeedsLookup(id)) retryAfter.set(id, until);
     } else {
       const until = Date.now() + ERROR_RETRY_MS;
       ids.forEach(id => retryAfter.set(id, until));
     }
 
+    ids.forEach(id => inFlight.delete(id));
     if (pending.size) scheduleFetch();
   }
 
@@ -464,5 +633,8 @@
     const value = createdAt.get(cleanId(id));
     return Number.isFinite(value) ? value : null;
   };
+  DS.getBotRatingScore = id => ratings.get(cleanId(id)) ?? null;
   DS.applyExactMessageCounts = apply;
 })();
+
+}

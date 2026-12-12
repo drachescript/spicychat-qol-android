@@ -7,7 +7,11 @@ const block=dart.split("if (file.endsWith('/core.js')) {")[1].split("if (file.en
 const blob=crypto.createHash('sha1').update('blob '+Buffer.byteLength(raw)+'\0').update(raw).digest('hex');
 assert(block.includes("'"+blob+"'"));
 let src=raw;const pairs=[...block.matchAll(/\(r'''([\s\S]*?)''',\s*r'''([\s\S]*?)'''\)/g)];assert.equal(pairs.length,6);
-if (['8672100c0e683f6983cc3d90a4e6496660f9bcc8','b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace'].includes(blob)) {
+const strictGuard=block.match(/\bif\s*\(\s*const\s*\{([^}]+)\}\s*\.contains\s*\(\s*blob\s*\)\s*\)\s*\{\s*const\s+strictRestoreAnchor\b/);
+assert(strictGuard,'Missing reviewed strict restoration guard');
+const strictHashes=[...strictGuard[1].matchAll(/'([0-9a-f]{40})'/g)].map(m=>m[1]);
+assert(strictHashes.length>0,'Empty strict restoration guard');
+if (strictHashes.includes(blob)) {
   const strict=block.match(/const strictRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
   const legacy=block.match(/const legacyRestoreAnchor = r'''([\s\S]*?)'''/)?.[1];
   assert(strict&&legacy);assert.equal(src.split(strict).length,2);src=src.replace(strict,()=>legacy);

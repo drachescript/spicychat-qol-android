@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -98,3 +99,5 @@
     document.querySelectorAll("[data-ds-main-footer-root]").forEach(el => delete el.dataset.dsMainFooterRoot);
   };
 })();
+
+}

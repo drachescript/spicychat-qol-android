@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -560,3 +561,5 @@
 
   DS.removeSelectionRemember = unbind;
 })();
+
+}

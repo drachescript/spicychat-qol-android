@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -7,6 +8,7 @@
   let cacheLoaded = false;
   let cacheSaveTimer = null;
   let observerTimer = null;
+  let translationObserverActive = false;
   const autoStability = new WeakMap();
   const sourceContainers = new WeakMap();
   let lastApplySignature = "";
@@ -65,6 +67,20 @@
     return !!root?.querySelector?.("a[href*='/chatbot/'], a[aria-label='chatbot-profile']");
   }
 
+  // The opening greeting is the first *loaded* message only when it belongs
+  // to the bot. Do not mark the first visible reply in an older chat as a
+  // greeting after the virtualized history has scrolled off the DOM.
+  function getOpeningGreeting() {
+    const roots = getMessageRoots();
+    const first = roots[0];
+    if (!first || !isAiMessage(first)) return null;
+    const lane = first.closest('[data-testid="ChatMessageList"]');
+    if (!lane) return null;
+    // Older-message fetch/load controls mean the actual beginning is missing.
+    if (lane.querySelector('[data-testid*="LoadOlder"], [data-testid*="LoadPrevious"], [data-testid*="LoadMore"], button[aria-label*="older" i], button[aria-label*="previous messages" i]')) return null;
+    return first;
+  }
+
   function sourceText(root) {
     const container = textContainer(root);
     // textContent avoids a forced style/layout flush on every QoL pass.
@@ -74,8 +90,94 @@
       .trim();
   }
 
+  const CHAT_LANG_KEY = "dsTranslationChatLanguagesV1";
+  let chatLangMap = null;
   function targetLang() {
-    return String(DS.state?.settings?.translationTargetLanguage || "EN-US").trim().toUpperCase() || "EN-US";
+    return String(chatLangMap?.[location.pathname] || DS.state?.settings?.translationTargetLanguage || "EN-US").trim().toUpperCase() || "EN-US";
+  }
+  async function loadChatLanguages() {
+    if (chatLangMap !== null) return;
+    try {
+      const stored = DS.state?.settings?.translationChatLanguageOverrides;
+      if (stored) chatLangMap = JSON.parse(stored);
+      else { const result = await DS.storageGet?.([CHAT_LANG_KEY]); chatLangMap = result?.[CHAT_LANG_KEY] || {}; }
+      if (!chatLangMap || typeof chatLangMap !== "object") chatLangMap = {};
+    } catch { chatLangMap = {}; }
+  }
+  async function saveChatLang(value) {
+    await loadChatLanguages();
+    if (value) chatLangMap[location.pathname] = value;
+    else delete chatLangMap[location.pathname];
+    // Bound map growth to avoid indefinite history.
+    const entries = Object.entries(chatLangMap).slice(-300);
+    chatLangMap = Object.fromEntries(entries);
+    if (DS.saveSettingsPatch) await DS.saveSettingsPatch({ translationChatLanguageOverrides: JSON.stringify(chatLangMap) });
+    else await DS.storageSet?.({ [CHAT_LANG_KEY]: chatLangMap });
+    document.querySelectorAll("[data-ds-translation-done], [data-ds-translation-skipped]").forEach(root => {
+      root.querySelector(":scope .ds-translation-block")?.remove();
+      delete root.dataset.dsTranslationDone; delete root.dataset.dsTranslationSkipped;
+      delete root.dataset.dsTranslationSourceHash; delete root.dataset.dsTranslationTarget;
+      delete root.dataset.dsTranslationGreetingBusy;
+    });
+    lastApplySignature = "";
+    DS.applyTranslationTools?.();
+  }
+  async function localTranslate(text, target) {
+    const API = globalThis.Translator;
+    if (!API?.create || !API?.availability) throw new Error("On-device translation isn't supported by this browser. Choose DeepL, LibreTranslate, or manual external translation in Settings.");
+    const targetLanguage = normalizedBaseLanguage(target).toLowerCase();
+    let sourceLanguage = guessLanguage(text).toLowerCase();
+    if (!sourceLanguage && globalThis.LanguageDetector?.create) {
+      try {
+        const detector = await globalThis.LanguageDetector.create();
+        const candidates = await detector.detect(text);
+        sourceLanguage = String(candidates?.[0]?.detectedLanguage || "").toLowerCase();
+        detector.destroy?.();
+      } catch {}
+    }
+    if (!sourceLanguage) throw new Error("On-device source language couldn't be detected. Use DeepL or LibreTranslate for this message.");
+    if (sourceLanguage === targetLanguage) return { text, detectedSourceLanguage: sourceLanguage, provider: "On-device" };
+    const status = await API.availability({ sourceLanguage, targetLanguage });
+    if (["unavailable", "no"].includes(status)) throw new Error(`On-device ${sourceLanguage} → ${targetLanguage} is unavailable.`);
+    const translator = await API.create({ sourceLanguage, targetLanguage });
+    try { return { text: await translator.translate(text), detectedSourceLanguage: sourceLanguage, provider: "On-device" }; }
+    finally { translator.destroy?.(); }
+  }
+  function provider() { return String(DS.state?.settings?.translationProvider || "deepl"); }
+  async function translateWithProvider(text, target, context = "") {
+    const name = provider();
+    if (name === "external") throw new Error("External Google Translate is manual only.");
+    if (name === "local" || name === "auto") {
+      try { return await localTranslate(text, target); }
+      catch (error) {
+        if (name === "local" || !DS.state?.settings?.translationAllowRemoteFallback) throw error;
+      }
+    }
+    if (name === "libre") return await sendMessage({ type: "DS_QOL_TRANSLATE", provider: "libre", text, targetLang: target, settings: { libreTranslateUrl: DS.state?.settings?.libreTranslateUrl || "" } });
+    const deep = await sendMessage({ type: "DS_DEEPL_TRANSLATE", text, targetLang: target, context });
+    return { ...deep, provider: "DeepL" };
+  }
+  function openExternalTranslator(text, target) {
+    if (!text || text.length > 4500) throw new Error("External translator supports up to 4,500 characters at once.");
+    const dest = `https://translate.google.com/?sl=auto&tl=${encodeURIComponent(target.split("-")[0].toLowerCase())}&text=${encodeURIComponent(text)}&op=translate`;
+    window.open(dest, "_blank", "noopener,noreferrer");
+  }
+  function ensureChatLanguageControl() {
+    const enabled = !!DS.state?.settings?.translationPerChatControls;
+    let select = document.getElementById("ds-translation-chat-language");
+    if (!enabled) { select?.remove(); return; }
+    const header = document.querySelector("#ds-chat-background-control")?.parentElement || document.querySelector("button[aria-label='chat-dropdown']")?.parentElement;
+    if (!header) return;
+    if (!select) {
+      select = document.createElement("select"); select.id = "ds-translation-chat-language";
+      select.setAttribute("aria-label", "Target translation language for this chat"); select.title = "Translation language for this chat";
+      for (const [code, label] of Object.entries({ "": "Global language", "EN-US": "English", DE: "German", FR: "French", ES: "Spanish", IT: "Italian", JA: "Japanese", KO: "Korean", "ZH-HANS": "Chinese", PT: "Portuguese" })) {
+        const option = document.createElement("option"); option.value = code; option.textContent = label; select.appendChild(option);
+      }
+      select.addEventListener("change", () => saveChatLang(select.value));
+    }
+    select.value = chatLangMap?.[location.pathname] || "";
+    if (select.parentElement !== header) header.appendChild(select);
   }
 
   function normalizedBaseLanguage(code) {
@@ -142,7 +244,7 @@
   }
 
   function cacheKey(text, target) {
-    return `${target}:${simpleHash(text)}:${text.length}`;
+    return `${provider()}:${target}:${simpleHash(text)}:${text.length}`;
   }
 
 
@@ -240,6 +342,8 @@
     DS.setSafeMarkup(block, `
       <div class="ds-translation-actions">
         <button type="button" class="ds-translation-button">Translate</button>
+        <button type="button" class="ds-translation-greeting-provider" hidden>Use selected provider</button>
+        <button type="button" class="ds-translation-greeting-external" hidden>Open in Google Translate</button>
         <button type="button" class="ds-translation-toggle" hidden>Hide translation</button>
       </div>
       <div class="ds-translation-text" hidden></div>
@@ -248,7 +352,34 @@
     container.insertAdjacentElement("afterend", block);
     const translateButton = block.querySelector(".ds-translation-button");
     const toggle = block.querySelector(".ds-translation-toggle");
-    translateButton.addEventListener("click", () => translateRoot(root, { manual: true }));
+    translateButton.addEventListener("click", () => {
+      if (root.dataset.dsTranslationGreeting === "1") {
+        translateGreeting(root, { manual: true });
+        return;
+      }
+      if (provider() === "external") {
+        // Open directly inside the user gesture; await/storage operations can
+        // cause browsers to block a newly opened translation tab.
+        try { openExternalTranslator(sourceText(root), targetLang()); }
+        catch (error) {
+          const note = block.querySelector(".ds-translation-note");
+          note.hidden = false; note.textContent = error?.message || String(error);
+        }
+      } else translateRoot(root, { manual: true });
+    });
+    block.querySelector(".ds-translation-greeting-external")?.addEventListener("click", () => {
+      try { openExternalTranslator(sourceText(root), targetLang()); }
+      catch (error) {
+        const note = block.querySelector(".ds-translation-note");
+        if (note) { note.hidden = false; note.textContent = error?.message || String(error); }
+      }
+    });
+    block.querySelector(".ds-translation-greeting-provider")?.addEventListener("click", () => {
+      // Explicit user gesture only: this can use a configured remote service.
+      if (provider() === "external") {
+        try { openExternalTranslator(sourceText(root), targetLang()); } catch {}
+      } else translateRoot(root, { manual: true });
+    });
     toggle.addEventListener("click", () => {
       const text = block.querySelector(".ds-translation-text");
       const hidden = !text.hidden;
@@ -270,16 +401,84 @@
     textHost.textContent = result.text || "";
     textHost.hidden = false;
     note.textContent = result.detectedSourceLanguage
-      ? `Translated from ${result.detectedSourceLanguage} with DeepL`
-      : "Translated with DeepL";
+      ? `Translated from ${result.detectedSourceLanguage} with ${result.provider || "DeepL"}`
+      : `Translated with ${result.provider || "DeepL"}`;
     note.hidden = false;
-    button.textContent = "Translate again";
+    button.textContent = root.dataset.dsTranslationGreeting === "1" ? "Translate greeting again" : "Translate again";
+    block.querySelector(".ds-translation-greeting-external")?.setAttribute("hidden", "");
+    block.querySelector(".ds-translation-greeting-provider")?.setAttribute("hidden", "");
     button.disabled = false;
     toggle.hidden = false;
     toggle.textContent = "Hide translation";
     root.dataset.dsTranslationDone = "1";
     root.dataset.dsTranslationTarget = targetLang();
     if (source) root.dataset.dsTranslationSourceHash = `${simpleHash(source)}:${source.length}`;
+  }
+
+  async function translateGreeting(root, { manual = false } = {}) {
+    const settings = DS.state?.settings || {};
+    if (!settings.enabled || !settings.enableTranslation || !DS.isSingleChatPage?.()) return;
+    if (!settings.translationGreetingButton && !settings.translationAutoGreeting) return;
+    if (root !== getOpeningGreeting()) return;
+    const text = sourceText(root);
+    if (!text || text.length < 2 || root.dataset.dsTranslationGreetingBusy) return;
+    if (!manual) {
+      const guessed = guessLanguage(text);
+      if (guessed && understoodLanguages().has(guessed)) {
+        root.dataset.dsTranslationSkipped = guessed;
+        root.dataset.dsTranslationSourceHash = `${simpleHash(text)}:${text.length}`;
+        return;
+      }
+    }
+    const target = targetLang();
+    const block = ensureBlock(root);
+    if (!block) return;
+    const button = block.querySelector(".ds-translation-button");
+    const note = block.querySelector(".ds-translation-note");
+    const google = block.querySelector(".ds-translation-greeting-external");
+    const remote = block.querySelector(".ds-translation-greeting-provider");
+    root.dataset.dsTranslationGreetingBusy = "1";
+    if (button) { button.disabled = true; button.textContent = "Translating greeting..."; }
+    if (note) note.hidden = true;
+    try {
+      await loadCache();
+      const key = `local:${target}:${simpleHash(text)}:${text.length}`;
+      let result = memoryCache.get(key);
+      if (!result?.text) {
+        const protectedText = protectForTranslation(text);
+        result = await localTranslate(protectedText.text, target);
+        result = {
+          text: protectedText.restore(result.text || ""),
+          detectedSourceLanguage: result.detectedSourceLanguage || "",
+          provider: "On-device",
+          savedAt: Date.now()
+        };
+        if (!result.text) throw new Error("The translator returned no text.");
+        memoryCache.set(key, result);
+        scheduleCacheSave();
+      }
+      // A chat switch, message edit or target language change invalidates work in flight.
+      if (!root.isConnected || root !== getOpeningGreeting() || sourceText(root) !== text || targetLang() !== target) return;
+      renderResult(root, result, text);
+    } catch (error) {
+      if (!root.isConnected || root !== getOpeningGreeting()) return;
+      if (note) {
+        note.hidden = false;
+        note.textContent = `On-device greeting translation unavailable: ${error?.message || String(error)}. Use Google Translate or your selected provider manually.`;
+      }
+      if (google) google.hidden = false;
+      if (remote && !["local", "auto"].includes(provider())) {
+        remote.hidden = false;
+        remote.textContent = provider() === "deepl" ? "Use DeepL API" : provider() === "libre" ? "Use LibreTranslate" : "Open with selected provider";
+      }
+      if (!manual) {
+        root.dataset.dsTranslationSkipped = "local-unavailable";
+        root.dataset.dsTranslationSourceHash = `${simpleHash(text)}:${text.length}`;
+      }
+    } finally {
+      delete root.dataset.dsTranslationGreetingBusy;
+      if (button) { button.disabled = false; button.textContent = root.dataset.dsTranslationDone ? "Translate greeting again" : "Translate greeting"; }
+    }
   }
 
   async function translateRoot(root, { manual = false } = {}) {
@@ -320,13 +519,18 @@
       button.textContent = "Translating...";
     }
 
+    if (provider() === "external") {
+      if (!manual) return;
+      try { openExternalTranslator(text, target); }
+      catch (error) { const note = block?.querySelector(".ds-translation-note"); if (note) { note.hidden = false; note.textContent = error.message; } }
+      if (button) { button.disabled = false; button.textContent = "Translate externally"; }
+      return;
+    }
     const protectedText = protectForTranslation(text);
-    const response = await sendMessage({
-      type: "DS_DEEPL_TRANSLATE",
-      text: protectedText.text,
-      targetLang: target,
-      context: previousMessageContext(root)
-    });
+    let response;
+    try { response = await translateWithProvider(protectedText.text, target, previousMessageContext(root)); }
+    catch (error) { response = { ok: false, error: error?.message || String(error) }; }
+    if (response && response.ok === undefined) response.ok = true;
 
     if (!response?.ok) {
       if (button) {
@@ -336,7 +540,11 @@
       const note = block?.querySelector(".ds-translation-note");
       if (note) {
         note.hidden = false;
-        note.textContent = response?.error || "Translation failed. Check your DeepL setup in Settings.";
+        note.textContent = response?.error || "Translation failed. Check the chosen provider in Settings.";
+      }
+      if (!manual) {
+        root.dataset.dsTranslationSkipped = "provider-error";
+        root.dataset.dsTranslationSourceHash = `${simpleHash(text)}:${text.length}`;
       }
       return;
     }
@@ -344,7 +552,8 @@
     const result = {
       text: protectedText.restore(response.text || ""),
       detectedSourceLanguage: response.detectedSourceLanguage || "",
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      provider: response.provider || (provider() === "deepl" ? "DeepL" : provider())
     };
     memoryCache.set(key, result);
     scheduleCacheSave();
@@ -361,15 +570,24 @@
   }
 
   function removeBlocks() {
+    if (translationObserverActive) {
+      observer.disconnect();
+      translationObserverActive = false;
+    }
+    clearTimeout(observerTimer);
+    observerTimer = null;
     DS.state.translationWasActive = false;
     lastApplySignature = "";
     lastApplyRoute = "";
     document.querySelectorAll(".ds-translation-block").forEach(el => el.remove());
+    document.getElementById("ds-translation-chat-language")?.remove();
     document.querySelectorAll("[data-ds-translation-done], [data-ds-translation-skipped]").forEach(el => {
       delete el.dataset.dsTranslationDone;
       delete el.dataset.dsTranslationSkipped;
       delete el.dataset.dsTranslationTarget;
       delete el.dataset.dsTranslationSourceHash;
+      delete el.dataset.dsTranslationGreeting;
+      delete el.dataset.dsTranslationGreetingBusy;
     });
   }
 
@@ -400,14 +618,22 @@
       pending.push({ root, text, key, protectedText, block });
     }
 
-    for (let offset = 0; offset < pending.length; offset += 50) {
-      const chunk = pending.slice(offset, offset + 50);
-      const response = await sendMessage({
-        type: "DS_DEEPL_TRANSLATE_BATCH",
-        texts: chunk.map(item => item.protectedText.text),
-        targetLang: target,
-        context: previousMessageContext(chunk[0]?.root)
-      });
+    for (let offset = 0; offset < pending.length; offset += (provider() === "deepl" ? 50 : 10)) {
+      const chunk = pending.slice(offset, offset + (provider() === "deepl" ? 50 : 10));
+      let response;
+      if (provider() === "external") { response = { ok: false, error: "External translation works per message only." }; }
+      else if (provider() === "deepl") response = await sendMessage({ type: "DS_DEEPL_TRANSLATE_BATCH", texts: chunk.map(item => item.protectedText.text), targetLang: target, context: previousMessageContext(chunk[0]?.root) });
+      else {
+        const translations = [];
+        for (const item of chunk) {
+          try {
+            const result = await translateWithProvider(item.protectedText.text, target);
+            if (result?.ok === false) throw new Error(result.error || "Translation failed");
+            translations.push(result);
+          } catch (error) { response = { ok: false, error: error?.message || String(error) }; break; }
+        }
+        if (!response) response = { ok: true, translations };
+      }
 
       if (!response?.ok || !Array.isArray(response.translations)) {
         for (const item of chunk) {
@@ -425,7 +651,8 @@
         const result = {
           text: item.protectedText.restore(translated?.text || ""),
           detectedSourceLanguage: translated?.detectedSourceLanguage || "",
-          savedAt: Date.now()
+          savedAt: Date.now(),
+          provider: translated?.provider || (provider() === "deepl" ? "DeepL" : provider())
         };
         memoryCache.set(item.key, result);
         renderResult(item.root, result, item.text);
@@ -441,14 +668,22 @@
       return;
     }
 
+    if (!translationObserverActive) {
+      observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+      translationObserverActive = true;
+    }
     DS.state.translationWasActive = true;
+    loadChatLanguages().then(() => ensureChatLanguageControl());
     const route = String(location.pathname || "");
     const signature = JSON.stringify([
       targetLang(),
       !!settings.translationShowMessageButtons,
+      !!settings.translationGreetingButton,
+      !!settings.translationAutoGreeting,
       !!settings.translationAutoAi,
       !!settings.translationAutoUser,
-      String(settings.translationUnderstoodLanguages || "")
+      String(settings.translationUnderstoodLanguages || ""),
+      provider(), !!settings.translationPerChatControls, !!settings.translationAllowRemoteFallback
     ]);
     const fullPass = signature !== lastApplySignature || route !== lastApplyRoute;
     lastApplySignature = signature;
@@ -466,7 +701,11 @@
       counters.translationDirtyRoots = Number(counters.translationDirtyRoots || 0) + roots.length;
     }
 
+    const openingGreeting = (settings.translationGreetingButton || settings.translationAutoGreeting) ? getOpeningGreeting() : null;
     for (const root of roots) {
+      const isGreeting = root === openingGreeting;
+      if (isGreeting && (settings.translationGreetingButton || settings.translationAutoGreeting)) root.dataset.dsTranslationGreeting = "1";
+      else delete root.dataset.dsTranslationGreeting;
       const currentText = sourceText(root);
       const currentSourceHash = currentText ? `${simpleHash(currentText)}:${currentText.length}` : "";
       if (
@@ -481,12 +720,22 @@
       }
 
       const ai = isAiMessage(root);
-      const showButton = !!settings.translationShowMessageButtons;
-      const auto = ai ? !!settings.translationAutoAi : !!settings.translationAutoUser;
+      const greetingEnabled = isGreeting && (!!settings.translationGreetingButton || !!settings.translationAutoGreeting);
+      const showButton = !!settings.translationShowMessageButtons || provider() === "external" || (greetingEnabled && !!settings.translationGreetingButton);
+      const autoGreeting = greetingEnabled && !!settings.translationAutoGreeting;
+      const normalAuto = provider() !== "external" && (ai ? !!settings.translationAutoAi : !!settings.translationAutoUser);
+      const auto = autoGreeting || normalAuto;
 
       if (showButton || auto) {
         const block = ensureBlock(root);
-        if (block) block.querySelector(".ds-translation-actions").hidden = !showButton;
+        if (block) {
+          block.querySelector(".ds-translation-actions").hidden = !showButton && !autoGreeting;
+          const button = block.querySelector(".ds-translation-button");
+          if (button) {
+            button.hidden = !showButton;
+            if (isGreeting && !root.dataset.dsTranslationDone && !root.dataset.dsTranslationGreetingBusy && !root.dataset.dsTranslationPending) button.textContent = "Translate greeting";
+          }
+        }
       }
 
       if (
@@ -498,7 +747,7 @@
         !root.dataset.dsTranslationSkipped
       ) {
         root.dataset.dsTranslationPending = "1";
-        translateRoot(root).finally(() => delete root.dataset.dsTranslationPending);
+        (autoGreeting ? translateGreeting(root) : translateRoot(root)).finally(() => delete root.dataset.dsTranslationPending);
       }
     }
   };
@@ -535,5 +784,7 @@
     observerTimer = setTimeout(() => DS.scheduleMessageLane?.("translation-mutation"), 100);
   });
 
-  observer.observe(document.documentElement, { childList: true, characterData: true, subtree: true });
+  // Observed only while translation is enabled; removeBlocks disconnects it.
 })();
+
+}

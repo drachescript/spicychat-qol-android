@@ -324,7 +324,11 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   bool _startupFallbackRunning = false;
   int _startupFallbackAttempts = 0;
   int _startupFallbackVerified = 0;
-  bool _startupFallbackRetryAvailable = true;
+  int _startupAttemptsForNavigation = 0;
+  int _startupDocumentRecoveries = 0;
+  int _startupDeferredBusy = 0;
+  String _lastStartupStage = 'unknown';
+  DateTime? _healthBackoffUntil;
   bool _startupProgressSignalArmed = false;
   bool _lastInjectionVerified = false;
   int _blankHealthFailures = 0;
@@ -498,6 +502,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           'url=$_lastKnownUrl'));
       _routeHealthGeneration++;
       _visualGuardGeneration++;
+      _cancelStartupInjectionFallback();
       unawaited(_saveActiveAndroidTabState(includeTitle: false));
       // Flush once on leaving the app; ordinary lifecycle messages are batched.
       unawaited(_appLog.flush());
@@ -630,7 +635,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     bool retry = false,
   }) {
     if (!mounted || _rendererExitBlocksCurrentWebView) return;
-    if (!retry) _startupFallbackRetryAvailable = true;
+    if (_startupAttemptsForNavigation >= 3 || _startupFallbackRunning) return;
+    if (_startupFallbackTimer != null && !retry && trigger != 'load-start') return;
     _startupFallbackTimer?.cancel();
     final serial = ++_startupFallbackSerial;
     _startupFallbackTimer = Timer(delay, () {
@@ -649,6 +655,16 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     }
     // A page commit may represent a new document even with a stale
     // _lastInjectedDocumentToken. The page-global token decides deduplication.
+    if (_rendererUnresponsiveSince != null || _injectionInProgressToken != null) {
+      _startupDeferredBusy++;
+      _startupAttemptsForNavigation++;
+      if (_startupAttemptsForNavigation < 3) {
+        _armStartupInjectionFallback('busy-$trigger', delay: const Duration(seconds: 12), retry: true);
+      }
+      return;
+    }
+    if (_startupAttemptsForNavigation >= 3) return;
+    _startupAttemptsForNavigation++;
     _startupFallbackRunning = true;
     _startupFallbackAttempts++;
     final fallbackClock = Stopwatch()..start();
@@ -680,8 +696,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       if (!_isSpicyChat(parsed)) {
         return;
       }
+      final documentWasLoading = _isLoading || _progress < 1;
       final verified = await _injectScripts(controller);
-      needsLaterCheck = !verified;
+      needsLaterCheck = !verified && !(const {'disabled','worker','missing-modules','error'}.contains(_lastStartupStage));
       if (!mounted || serial != _startupFallbackSerial || _webViewKey != recoveryKey ||
           _webController != controller || _rendererExitBlocksCurrentWebView) {
         return;
@@ -696,23 +713,24 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           _progress = 1;
         });
       }
-      _restorePendingAndroidTabScroll(controller);
-      _scheduleHealthCheck('startup-fallback', delay: const Duration(seconds: 5));
-      _scheduleVisualGuardForCurrentPage('startup-fallback');
-      _scheduleActiveAndroidTabTitleRefresh();
+      _startupDocumentRecoveries++;
+      if (documentWasLoading) {
+        _restorePendingAndroidTabScroll(controller);
+        _scheduleHealthCheck('startup-fallback', delay: const Duration(seconds: 5));
+        _scheduleVisualGuardForCurrentPage('startup-fallback');
+        _scheduleActiveAndroidTabTitleRefresh();
+      }
       if (verified) _startupFallbackVerified++;
       unawaited(_appLog.log(
         'Injection',
-        'Ready document recovered without onLoadStop; trigger=$trigger; '
+        'Document responsive; trigger=$trigger; startupStage=$_lastStartupStage; '
         'qolVerified=$verified; nav=$_navigationSequence; '
         'fallbackElapsedMs=${fallbackClock.elapsedMilliseconds}; '
         'route=${_isChatUrl(href) ? "chat" : "other"}',
         level: verified ? 'INFO' : 'WARN',
       ));
     } catch (error, stackTrace) {
-      if (_webViewKey == recoveryKey && _rendererReplacementPending) {
-        needsLaterCheck = true;
-      }
+      needsLaterCheck = _webViewKey == recoveryKey && !_lastInjectionVerified;
       if (_shouldPersistDiagnostic('startup-fallback-error',
           cooldown: const Duration(seconds: 30))) {
         unawaited(_appLog.log(
@@ -724,10 +742,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _startupFallbackRunning = false;
       // At most one delayed recheck if the renderer is still loading or if
       // QoL is settling. Never re-evaluate a bundle marked for this document.
-      if (needsLaterCheck && _startupFallbackRetryAvailable && mounted &&
+      if (needsLaterCheck && _startupAttemptsForNavigation < 3 && mounted &&
           _appIsResumed && !_rendererExitBlocksCurrentWebView &&
           serial == _startupFallbackSerial) {
-        _startupFallbackRetryAvailable = false;
         _armStartupInjectionFallback('settle-$trigger',
             delay: const Duration(seconds: 9), retry: true);
       }
@@ -739,7 +756,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     Duration delay = const Duration(seconds: 5),
   }) {
     final generation = ++_routeHealthGeneration;
-    Future<void>.delayed(delay, () async {
+    final settledDelay = _listingHealthRoute && delay < const Duration(seconds: 15)
+        ? const Duration(seconds: 15) : delay;
+    Future<void>.delayed(settledDelay, () async {
       if (!mounted ||
           !_appIsResumed ||
           generation != _routeHealthGeneration) {
@@ -1557,6 +1576,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _rendererUnresponsiveSince = null;
                   _lastProgressPercent = -1;
                   _startupProgressSignalArmed = false;
+                  _startupAttemptsForNavigation = 0;
+                  _lastStartupStage = 'unknown';
+                  _healthBackoffUntil = null;
                   _armStartupInjectionFallback('load-start');
                   _lastSpaRouteUrl = null;
                   _lastSpaRouteAt = null;
@@ -4134,7 +4156,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&_documentQolVersion=='0.3.22'&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4210,7 +4232,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             String? ledgerAccount;
-            if(_documentQolVersion=='0.3.22'&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
+            if(const {'0.3.22','0.3.23'}.contains(_documentQolVersion)&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
               try {
                 final observed=await controller.callAsyncJavaScript(functionBody:
                     'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));
@@ -4784,8 +4806,9 @@ $source
   ) async {
     // The WebView is responsive again; never evaluate JS on an unresponsive
     // renderer. Give it a short recovery window and avoid large DOM traversals.
-    await Future<void>.delayed(const Duration(milliseconds: 450));
-    if (!mounted) return;
+    final key = _webViewKey, nav = _navigationSequence, spa = _spaRouteSequence;
+    await Future<void>.delayed(Duration(milliseconds: _listingHealthRoute ? 3000 : 450));
+    if (!mounted || !_ownsForeground || !_appIsResumed || key != _webViewKey || nav != _navigationSequence || spa != _spaRouteSequence || _rendererUnresponsiveSince != null) return;
     try {
       final result = await controller.evaluateJavascript(
         source: r'''(() => {
@@ -4796,8 +4819,6 @@ $source
               available: false,
               reason: "QoL diagnostic hook not installed",
               path: location.pathname,
-              mountedMessages: document.querySelectorAll("div[id^='message-']").length,
-              documentElements: document.getElementsByTagName("*").length,
               pageHidden: document.hidden
             });
           } catch (_) {
@@ -4805,10 +4826,10 @@ $source
           }
         })()''',
       );
-      if (result is! String || result.trim().isEmpty) return;
+      if (!mounted || key != _webViewKey || nav != _navigationSequence || spa != _spaRouteSequence || result is! String || result.trim().isEmpty) return;
       await _appLog.log(
         'RendererContext',
-        'Post-freeze Android chat snapshot: $result',
+        'Post-freeze Android snapshot; instance=$_webViewInstance; nav=$nav; spa=$spa; $result',
       );
     } catch (_) {
       // The renderer may have navigated or exited during recovery; do not
@@ -5710,7 +5731,7 @@ $source
     final key = _webViewKey;
     final nav = _navigationSequence;
     bool current() => mounted && key == _webViewKey && nav == _navigationSequence &&
-        !_rendererExitBlocksCurrentWebView;
+        _ownsForeground && _appIsResumed && controller == _webController && !_rendererExitBlocksCurrentWebView;
     final attempts = allowSettling ? 3 : 1;
     for (var attempt = 0; attempt < attempts; attempt++) {
       if (!current()) return false;
@@ -5731,6 +5752,7 @@ $source
         final decoded = raw is String ? jsonDecode(raw) : raw;
         if (!current()) return false;
         if (decoded is Map && decoded['token'] == token) {
+          _lastStartupStage = const {'ready','loading','disabled','worker','missing-modules','error'}.contains(decoded['startupStage']) ? decoded['startupStage'].toString() : 'unknown';
           _lastInjectionBridgeReady = decoded['bridge'] == true;
           _lastInjectionQolPresent = decoded['qol'] == true;
           final runtimeReady = decoded['hasStartup'] == true
@@ -6613,12 +6635,19 @@ $source
     }
   }
 
-  Future<Map<String, dynamic>?> _probeWebView() async {
+  bool get _listingHealthRoute {
+    final route = _safeRouteCategory(_lastKnownUrl);
+    final path = Uri.tryParse(_lastKnownUrl)?.path ?? '';
+    return const {'home','favorites','recommendations','my-creations','chat-list'}.contains(route) ||
+        path.startsWith('/discover') || path.startsWith('/creator/');
+  }
+
+  Future<Map<String, dynamic>?> _probeWebView({bool lightweight = false}) async {
     final controller = _webController;
     if (controller == null) return null;
 
     final raw = await controller.evaluateJavascript(
-      source: r'''(() => {
+      source: lightweight ? r'''(() => JSON.stringify({href:location.href,readyState:document.readyState,meaningful:!!document.body&&document.body.children.length>0,lightweight:true}))()''' : r'''(() => {
         const body = document.body;
         const html = document.documentElement;
         const style = body ? getComputedStyle(body) : null;
@@ -6725,6 +6754,11 @@ $source
 
   bool _healthProbeInFlight = false;
   Future<void> _runWebViewHealthCheck({String trigger = 'timer'}) async {
+    if (_healthBackoffUntil?.isAfter(DateTime.now()) == true) return;
+    if (_listingHealthRoute && _lastSpaRouteAt != null &&
+        DateTime.now().difference(_lastSpaRouteAt!) < const Duration(seconds: 15)) {
+      return;
+    }
     if (_healthProbeInFlight || _nativeBackBusy || _handoffInProgress ||
         _optionsPageOpen || _quickMenuOpen || _storageRefreshRunning ||
         _foregroundRestoreDepth > 0 ||
@@ -6808,9 +6842,23 @@ $source
 
     try {
       if (!current()) return;
-      final probe = await _probeWebView();
+      if (_rendererUnresponsiveSince != null) return;
+      final probe = await _probeWebView(lightweight: _listingHealthRoute);
       if (!current()) return;
+      if (probe?['lightweight'] == true) {
+        // Responsive document evidence, not a rendered-surface verification.
+        _blankHealthFailures = 0;
+        if (!_lastInjectionVerified && _startupAttemptsForNavigation < 3) {
+          _armStartupInjectionFallback('responsive-document', delay: const Duration(seconds: 5));
+        }
+        return;
+      }
       if (probe == null) {
+        if (_listingHealthRoute) {
+          _healthBackoffUntil = DateTime.now().add(const Duration(seconds: 30));
+          _blankHealthFailures = 0;
+          return;
+        }
         if (_shouldPersistDiagnostic('native-surface-unresponsive',
             cooldown: const Duration(seconds: 60))) {
           unawaited(_inspectNativeSurface(trigger: trigger));
@@ -6893,6 +6941,12 @@ $source
       }
     } catch (e, stackTrace) {
       if (!current()) return;
+      _healthBackoffUntil = DateTime.now().add(const Duration(seconds: 30));
+      if (e is TimeoutException) {
+        _blankHealthFailures = 0;
+        unawaited(_appLog.log('Health', 'Probe timed out; no blank or renderer-exit inference; trigger=$trigger; route=${_safeRouteCategory(_lastKnownUrl)}; backoffMs=30000', level: 'WARN'));
+        return;
+      }
       if (chatRoute) {
         _blankHealthFailures = 0;
         unawaited(
@@ -7049,6 +7103,36 @@ $source
   const optional = window.DragonScriptQoL?.optionalModuleLoader;
   const status = optional?.getStatus?.() || {};
   return JSON.stringify({
+    inspectorLite: (()=>{
+      if(window.__dsAndroidInspectorLiteEnabled!==true)return {schemaVersion:1,enabled:false};
+      const sampleStart=performance.now();
+      const DS=window.DragonScriptQoL,p=DS?.state?.runtimePerformance||{};
+      const numbers=(source,keys)=>Object.fromEntries(keys.filter(k=>typeof source[k]==='number'&&Number.isFinite(source[k])&&source[k]>=0).map(k=>[k,source[k]]));
+      const models=window.__DSQ_MODEL_STORAGE_METRICS__||{};
+      const entries=performance.getEntriesByType?.('resource')||[],byEndpoint=Object.create(null);
+      let observed=0,statusUnknown=0,rateLimited=0;
+      for(const entry of entries.slice(-200)){
+        try{
+          const u=new URL(entry.name),host=u.hostname;
+          if(!['prod.nd-api.com','ts-lb.nd-api.com','spicychat.ai','www.spicychat.ai','cdn.nd-api.com'].includes(host))continue;
+          const endpoint=host==='cdn.nd-api.com'?'media':host==='spicychat.ai'||host==='www.spicychat.ai'?'frontend':(/\/memories(?:\/|$)/.test(u.pathname)?'memory':/\/conversations?(?:\/|$)/.test(u.pathname)?'conversation':/\/users(?:\/|$)/.test(u.pathname)?'users':/\/characters(?:\/|$)/.test(u.pathname)?'characters':/\/lorebooks(?:\/|$)/.test(u.pathname)?'lorebooks':/\/rulebooks(?:\/|$)/.test(u.pathname)?'rulebooks':'other-api');
+          const r=byEndpoint[endpoint]||=( {count:0,totalMs:0,maxMs:0,status2xx:0,status4xx:0,status5xx:0,statusOther:0,statusUnknown:0,rateLimited:0} );
+          observed++;r.count++;const ms=Number.isFinite(entry.duration)?Math.max(0,Math.round(entry.duration)):0;r.totalMs+=ms;r.maxMs=Math.max(r.maxMs,ms);
+          const status=Number(entry.responseStatus||0);
+          if(status>=200&&status<300)r.status2xx++;
+          else if(status>=400&&status<500){r.status4xx++;if(status===429){r.rateLimited++;rateLimited++;}}
+          else if(status>=500&&status<600)r.status5xx++;
+          else if(!status){r.statusUnknown++;statusUnknown++;}else r.statusOther++;
+        }catch{}
+      }
+      const version=document.querySelector('meta[name="app-version"]')?.content||'';
+      const generation=window.__dsAndroidInspectorLiteGeneration?.()||null;
+      const network={source:'retained-resource-timing-tail',retainedEntries:entries.length,sampledEntries:Math.min(200,entries.length),observed,statusUnknown,rateLimited,byEndpoint,complete:false,apiVersion:'not-observed',frontendVersion:/^\d+\.\d+\.\d+(?:[-+][a-z0-9.]{1,24})?$/i.test(version)?version:null};
+      return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
+        runtime:numbers(p,['mutations','schedules','criticalSchedules','slowSchedules','messageLaneRuns','hiddenSkips','chatExportApiRuns','chatExportApiLastMessages','chatExportApiLastExpected','chatExportApiLastPages','chatExportApiLastMs','chatExportApiLastNetworkMs','chatExportApiLastRequestMs','chatExportApiLastProcessingMs','chatExportApiLastRetries','adaptiveGenerationObservedStarts','adaptiveGenerationObservedEnds']),
+        modelStorage:numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures']),
+        coverage:'Resource timing is incomplete; generation end is request terminal, not verified reply success; model counters are observed fields; correlation is not attribution'};
+    })(),
     chatFill: (() => {
       try {
         const row = window.__dsAndroidChatFillMetrics?.();
@@ -7067,7 +7151,7 @@ $source
   });
 })()''').timeout(const Duration(seconds: 2));
         if (raw is String && raw.isNotEmpty) {
-          loader = raw.length > 1100 ? raw.substring(0, 1100) : raw;
+          loader = raw.length > 12000 ? 'summary-exceeds-limit' : raw;
         }
       }
     } catch (_) {
@@ -7075,6 +7159,7 @@ $source
     }
     await _appLog.log('QolCompatibility',
         '${updates.androidCompatibilityReport}; loader=$loader; '
+        'diagnosticSchema=2; instance=$_webViewInstance; nativeNav=$_navigationSequence; spa=$_spaRouteSequence; route=${_safeRouteCategory(_lastKnownUrl)}; '
         'assetLoad=${widget.bundleService.lastAssetLoadTiming}; '
         'hashVerification=${updates.lastHashVerificationTiming}');
     await _appLog.log('NativeStorage', 'Session read summary: ${AndroidReadDiagnostics.instance.summary}');
@@ -7090,6 +7175,7 @@ $source
         'confirmedCrashes=$_nativeConfirmedCrashes; counterScope=webview-renderer-only; '
         'liveTabPool=${widget._host?.summary ?? "legacy"}; '
         'startupFallbackAttempts=$_startupFallbackAttempts; startupFallbackVerified=$_startupFallbackVerified; '
+        'startupDocumentRecoveries=$_startupDocumentRecoveries; startupDeferredBusy=$_startupDeferredBusy; startupStage=$_lastStartupStage; '
         'recoveryAttempts=$_nativeRecoveryRequests; '
         'bridgeUnready=$_nativeBridgeUnready; '
         'bridgeStale=$_nativeBridgeStale; '
@@ -7130,37 +7216,31 @@ $source
 
   // The Android Storage Access Framework is used directly. file_picker 8.x can
   // report a chosen filename even if zero bytes were saved by the provider.
+  bool _diagnosticExportBusy = false;
   Future<void> _exportDiagnosticLog() async {
+    if (_diagnosticExportBusy) return;
+    _diagnosticExportBusy = true;
+    String? stagePath;
+    final exportClock = Stopwatch()..start();
     try {
       await _logAndroidCompatibilitySnapshot();
-      final log = await _appLog.readAll();
-      if (log.trim().isEmpty) {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('App Log is empty; nothing to export. Try Copy App Log to investigate.')),
-          );
-        }
-        return;
-      }
-      final timestamp = DateTime.now()
-          .toIso8601String()
-          .replaceAll(':', '-')
-          .split('.')
-          .first;
-      final filename = 'spicychat-qol-android-log-$timestamp.txt';
-      final expectedBytes = utf8.encode(log).length;
-
+      final stage = await _appLog.stageDiagnosticExport();
+      if (stage == null) return;
+      stagePath = stage['path'] as String;
+      final timestamp = DateTime.now().toIso8601String().replaceAll(':', '-').split('.').first;
+      final compressed = stage['gzip'] == true;
+      final filename = 'spicychat-qol-android-log-$timestamp.txt${compressed ? ".gz" : ""}';
+      final expectedBytes = stage['bytes'] as int;
       final result = await const MethodChannel('uk.drache.spicychatqol/app_info')
-          .invokeMapMethod<String, dynamic>('exportDiagnosticLog', {
-        'filename': filename,
-        'content': log,
+          .invokeMapMethod<String, dynamic>('saveStagedChatExport', {
+        'filename': filename, 'stageName': stage['name'], 'bytes': expectedBytes,
+        'sha256': stage['sha256'], 'mimeType': compressed ? 'application/gzip' : 'text/plain',
       });
-      if (result?['cancelled'] == true) return;
-      if (result?['ok'] != true ||
-          result?['verified'] != true ||
-          result?['bytes'] != expectedBytes) {
+      if (result?['canceled'] == true || result?['cancelled'] == true) return;
+      if (result?['ok'] != true || result?['verified'] != true || result?['bytes'] != expectedBytes) {
         throw StateError('App Log export was not byte-verified (expected $expectedBytes bytes).');
       }
+      await _appLog.log('DiagnosticExport', 'verified=true; schema=2; gzip=$compressed; originalBytes=${stage['originalBytes']}; deliveredBytes=$expectedBytes; durationMs=${exportClock.elapsedMilliseconds}');
 
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -7181,6 +7261,14 @@ $source
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('App Log export failed: $e. Try Copy App Log instead.')),
         );
+      }
+    } finally {
+      _diagnosticExportBusy = false;
+      if (stagePath != null) {
+        try {
+          final file = File(stagePath);
+          if (await file.exists()) await file.delete();
+        } catch (_) { /* App-private stage cleanup only. */ }
       }
     }
   }

@@ -1,3 +1,5 @@
+// Keep a paused tab free of extension DOM work and runtime initialization.
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -27,13 +29,27 @@
       bulkOperations: true,
       backgroundWorkers: true
     }),
+    ios: Object.freeze({
+      styling: true,
+      editing: true,
+      currentPageTools: true,
+      // Orion's preliminary iOS WebExtensions support does not guarantee
+      // helper tabs or persistent background workers. Fail closed for jobs
+      // that depend on them; keep all saved preferences untouched.
+      realBrowserTabs: false,
+      helperTabs: false,
+      bulkOperations: true,
+      backgroundWorkers: false
+    }),
     android: Object.freeze({
       styling: true,
       editing: true,
       currentPageTools: true,
       realBrowserTabs: false,
       helperTabs: false,
-      bulkOperations: false,
+      // Selection and local/current-page bulk actions do not require tabs.
+      // Helpers, real browser tabs and background workers stay restricted.
+      bulkOperations: true,
       backgroundWorkers: false
     })
   });
@@ -55,6 +71,8 @@
     duplicateTabFocusExisting: ["realBrowserTabs"],
     duplicateTabKeepMode: ["realBrowserTabs"],
     pauseQolInHiddenTabs: ["realBrowserTabs"],
+    adaptiveTabLifecycle: ["realBrowserTabs"],
+    adaptiveTabLifecyclePace: ["realBrowserTabs"],
     hideTabNotificationBadge: ["realBrowserTabs"],
     autoReadNotifications: ["realBrowserTabs", "backgroundWorkers"],
     botEditorSaveChatNewTab: ["realBrowserTabs"],
@@ -66,27 +84,32 @@
     autoFillTargetCards: ["helperTabs"],
     autoFillMaxClicks: ["helperTabs"],
     quickPanelShowFillNow: ["helperTabs"],
-    showRandomChatButton: ["helperTabs"],
-    randomChatUseLastHomeFilters: ["helperTabs"],
-    randomChatIncludeOpened: ["helperTabs"],
-    randomChatIncludeLater: ["helperTabs"],
-    randomChatIncludeFavorites: ["helperTabs"],
+    showRandomChatButton: ["backgroundWorkers"],
+    randomChatUseLastHomeFilters: ["backgroundWorkers"],
+    randomChatIncludeOpened: ["backgroundWorkers"],
+    randomChatIncludeLater: ["backgroundWorkers"],
+    randomChatIncludeFavorites: ["backgroundWorkers"],
     quickDislikeOnBlock: ["helperTabs"],
     quickDislikeIdleEnabled: ["helperTabs"],
     quickDislikeIdleMinutes: ["helperTabs"],
     showQuickDislikeButtons: ["helperTabs"],
 
+    creatorToolsIntegrationEnabled: ["backgroundWorkers"],
+    creatorToolsDiagnostics: ["backgroundWorkers"],
     // Desktop background checks/notifications.
     enableCreatorBotNotifications: ["backgroundWorkers"],
     creatorBotCheckMinutes: ["backgroundWorkers"],
     creatorBotBrowserNotifications: ["backgroundWorkers"],
 
-    // "Load all" is intentionally treated as a bulk operation on Android.
+    // In-page bulk listing actions can run on Android.
     quickPanelShowLoadAll: ["bulkOperations"],
     autoLoadAllOpenedChats: ["bulkOperations"],
 
     // Despite the historical "Bulk" name these are normal single-editor
     // clipboard helpers, not multi-item jobs. Keep them available on Android.
+    // Favorites bulk selection runs in the active page and uses native
+    // Favorite buttons / local lists. It needs no desktop helper tab.
+    showFavoritesBulkSelect: [],
     lorebookBulkKeywordPaste: [],
     botTagBulkPaste: []
   });
@@ -97,7 +120,7 @@
     "quick-dislike": { requires: ["helperTabs"], mode: "all" },
     "blocked-bulk-dislike": { requires: ["bulkOperations", "helperTabs"], mode: "all" },
     "bulk-card-blocking": { requires: ["bulkOperations"], mode: "all" },
-    "random-chat": { requires: ["helperTabs"], mode: "all" },
+    "random-chat": { requires: ["backgroundWorkers"], mode: "all" },
     "bot-status-center": { requires: ["bulkOperations", "helperTabs"], mode: "partial" },
     "saved-bots-hub": { requires: ["bulkOperations"], mode: "partial" },
     "chat-organizer": { requires: ["bulkOperations"], mode: "partial" },
@@ -132,6 +155,7 @@
   function detectEnvironment() {
     const ua = String(root.navigator?.userAgent || "");
     const explicitAndroid = !!(
+      root.DSQAndroidLifecycle?.managed || root.__dsAndroidTabLifecycle ||
       root.__spicyChatQolAndroidWebView ||
       root.__spicyChatQolAndroidApp ||
       root.AndroidBridge ||
@@ -143,16 +167,21 @@
       /;\s*wv\)/i.test(ua) ||
       /Version\/4\.0.*Chrome\/\d+.*Mobile Safari/i.test(ua)
     );
-    const platform = android ? "android" : "desktop";
+    const ios = !android && (/iPhone|iPad|iPod/i.test(ua) ||
+      (/Macintosh/i.test(ua) && Number(root.navigator?.maxTouchPoints || 0) > 1));
+    const platform = android ? "android" : ios ? "ios" : "desktop";
     const capabilities = PLATFORM_CAPABILITIES[platform];
     return {
       schemaVersion,
       platform,
       android,
+      ios,
+      mobile: android || ios,
       webview,
-      desktop: !android,
+      desktop: !android && !ios,
       capabilities: { ...capabilities },
-      label: android ? (webview ? "Android app / WebView" : "Android browser") : "Desktop browser"
+      label: android ? (webview ? "Android app / WebView" : "Android browser") :
+        ios ? "iOS/iPadOS WebKit browser" : "Desktop browser"
     };
   }
 
@@ -217,7 +246,7 @@
   function reasonForMissing(missing) {
     const set = new Set(missing || []);
     if (set.has("helperTabs")) return "Needs a second/helper browser tab, which the Android app does not provide.";
-    if (set.has("bulkOperations")) return "Bulk operations are desktop-only in QoL for now.";
+    if (set.has("bulkOperations")) return "This bulk action is not supported on this device.";
     if (set.has("realBrowserTabs")) return "Manages real browser tabs and is unavailable in the Android app.";
     if (set.has("backgroundWorkers")) return "Relies on desktop background/browser automation and is unavailable in the Android app.";
     return "Not supported on this device.";
@@ -282,12 +311,17 @@
     const base = compatibilityFromRule({ requires }, env);
     const androidSupport = compatibilityFromRule({ requires }, { ...env, platform: "android", android: true, desktop: false, capabilities: PLATFORM_CAPABILITIES.android });
     const desktopSupport = compatibilityFromRule({ requires }, { ...env, platform: "desktop", android: false, desktop: true, capabilities: PLATFORM_CAPABILITIES.desktop });
+    const iosSupport = compatibilityFromRule({ requires }, { ...env, platform: "ios", android: false, ios: true, desktop: false, capabilities: PLATFORM_CAPABILITIES.ios });
     const partialOnAndroid = mode === "partial" && !androidSupport.supported && desktopSupport.supported;
-    const partial = partialOnAndroid && env.platform === "android";
+    const partialOnIos = mode === "partial" && !iosSupport.supported && desktopSupport.supported;
+    const partial = (partialOnAndroid && env.platform === "android") || (partialOnIos && env.platform === "ios");
 
     let kind = "all";
-    let label = "Desktop + Android";
-    if (!androidSupport.supported && desktopSupport.supported) {
+    let label = "Desktop + Android + iOS";
+    if (env.platform === "ios" && !iosSupport.supported && desktopSupport.supported) {
+      kind = partialOnIos ? "partial-ios" : "desktop-only";
+      label = partialOnIos ? "Partial on iOS" : "Desktop only";
+    } else if (!androidSupport.supported && desktopSupport.supported) {
       kind = partialOnAndroid ? "partial-android" : "desktop-only";
       label = partialOnAndroid ? "Partial on Android" : "Desktop only";
     } else if (androidSupport.supported && !desktopSupport.supported) {
@@ -301,9 +335,11 @@
       fullySupported: base.supported,
       partial,
       partialOnAndroid,
+      partialOnIos,
       kind,
       label,
       androidSupported: androidSupport.supported || partialOnAndroid,
+      iosSupported: iosSupport.supported || partialOnIos,
       desktopSupported: desktopSupport.supported,
       reason: partial ? `${base.reason} The rest of this feature still works here.` : base.reason
     };
@@ -379,16 +415,15 @@
 
   root.SpicyChatQoLPlatform = Object.freeze(api);
 
-  // Android/WebView can still receive synced desktop preferences. Guard the
-  // small number of QoL actions that have no individual setting (for example
-  // Select chats / Load all) so a preserved desktop preference cannot start a
-  // bulk/helper-tab workflow on mobile. Capture phase runs before feature
-  // handlers and does no background polling or DOM observation.
+  // Android/WebView can still receive synced desktop preferences. Guard only
+  // actions requiring unavailable helper tabs, real browser tabs, or background
+  // workers; selecting bots and other in-page bulk actions remain usable.
+  // Capture phase runs before feature handlers without polling or observers.
   const initialEnvironment = detectEnvironment();
   try {
     root.document?.documentElement?.setAttribute?.("data-ds-platform", initialEnvironment.platform);
   } catch {}
-  if (initialEnvironment.android && root.document?.addEventListener) {
+  if ((initialEnvironment.android || initialEnvironment.ios) && root.document?.addEventListener) {
     root.document.addEventListener("click", event => {
       const target = event.target instanceof Element
         ? event.target.closest("button, a, [role='button'], input[type='button'], input[type='submit']")
@@ -400,7 +435,9 @@
       event.stopPropagation();
       event.stopImmediatePropagation?.();
       target.setAttribute?.("title", compatibility.reason);
-      try { root.DragonScriptQoL?.setQuickStatus?.(`Desktop only: ${compatibility.reason}`); } catch {}
+      try { root.DragonScriptQoL?.setQuickStatus?.(`Unavailable on this device: ${compatibility.reason}`); } catch {}
     }, true);
   }
 })();
+
+}

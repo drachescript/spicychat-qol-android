@@ -260,6 +260,16 @@ class SettingsService extends ChangeNotifier {
   bool _largeStorageReadIncomplete = false;
   final Set<String> _uncertainRemovals = <String>{};
   final _readRevision = AndroidStorageRevision();
+  final _projectionReuse = AndroidProjectionReuse();
+  bool _androidProjectionForeground = true;
+  void setAndroidProjectionForeground(bool foreground) {
+    if (_androidProjectionForeground == foreground) return;
+    _androidProjectionForeground = foreground;
+    _projectionReuse.clear();
+  }
+  bool get _canReuseProjection => _androidProjectionForeground &&
+      _projectionClock.elapsedMilliseconds >= _projectionPressureUntil;
+
   final _readFlights = AndroidProjectionFlights<({String response, int queueMs,
       int workerMs, int dispatchMs})>();
   final Stopwatch _projectionClock = Stopwatch()..start();
@@ -269,6 +279,7 @@ class SettingsService extends ChangeNotifier {
   int get _readFlightLimit => _projectionClock.elapsedMilliseconds < _projectionPressureUntil ? 1 : 4;
   void noteAndroidMemoryPressure() {
     _projectionPressureUntil = _projectionClock.elapsedMilliseconds + 120000;
+    _projectionReuse.clear();
   }
   String get androidProjectionSummary => '${_readFlights.summary}; '
       'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
@@ -276,7 +287,8 @@ class SettingsService extends ChangeNotifier {
       'cachedRawLargeKeys=${_largeStringValues.length}; '
       'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
       'memoryFallbackKeys=${_memoryFallback.length}; readFlightLimit=$_readFlightLimit; '
-      'rawCharsAreNotHeapBytes=true';
+      'completedProjectionHits=${_projectionReuse.hits}; completedProjectionChars=${_projectionReuse.chars}; '
+      'completedProjectionEvictions=${_projectionReuse.evictions}; rawCharsAreNotHeapBytes=true';
 
   void _recordProjection(int input, String output) {
     _projectionInputChars += input;
@@ -1051,6 +1063,13 @@ class SettingsService extends ChangeNotifier {
     // Default-value objects may differ even with the same keys. Do not share
     // those requests or stringify their potentially large defaults for a key.
     final flightKey = keys is Map ? null : '$revision:local:${jsonEncode(keyList)}';
+    final reuseEpoch = _projectionReuse.epoch;
+    final cached = flightKey != null && keys != null && _canReuseProjection ? _projectionReuse.lookup(flightKey) : null;
+    if (cached != null) {
+      if (!current()) throw const AndroidReadCanceled('storage-changed');
+      return (response: cached, keyCount: raw.length, mutationWaitMs: mutationWaitMs, snapshotMs: snapshotMs,
+          queueMs: 0, workerMs: 0, dispatchMs: 0, sharedProjection: true);
+    }
     final flight = await _readFlights.run(key: flightKey, current: current,
         maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
       if (!wanted()) throw const AndroidReadCanceled('storage-changed');
@@ -1061,6 +1080,9 @@ class SettingsService extends ChangeNotifier {
           .clamp(0, clock.elapsedMilliseconds).toInt();
       _recordProjection(chars, result.response);
       if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+      if (flightKey != null && keys != null && _canReuseProjection) {
+        _projectionReuse.put(flightKey, result.response, reuseEpoch);
+      }
       return (response: result.response, queueMs: queueMs,
           workerMs: result.workerMs, dispatchMs: dispatchMs);
     }));
@@ -1085,8 +1107,15 @@ class SettingsService extends ChangeNotifier {
     }
     final revision = await _stableReadRevision();
     bool current() => _readRevision.matches(revision) && (isCurrent?.call() ?? true);
+    final flightKey = '$revision:records:${jsonEncode([key, clean])}';
+    final reuseEpoch = _projectionReuse.epoch;
+    final cached = _canReuseProjection ? _projectionReuse.lookup(flightKey) : null;
+    if (cached != null) {
+      if (!current()) throw const AndroidReadCanceled('storage-changed');
+      return cached;
+    }
     final flight = await _readFlights.run(
-      key: '$revision:records:${jsonEncode([key, clean])}', current: current,
+      key: flightKey, current: current,
       maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
         if (!wanted()) throw const AndroidReadCanceled('storage-changed');
         final raw = await _checkedNativeLargeRaw(key);
@@ -1095,6 +1124,7 @@ class SettingsService extends ChangeNotifier {
         final result = await compute(projectNativeStorageRecords, <String, dynamic>{'raw': raw, 'ids': clean});
         _recordProjection(raw is String ? raw.length : 0, result);
         if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        if (_canReuseProjection) _projectionReuse.put(flightKey, result, reuseEpoch);
         return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0);
       }));
     return flight.value.response;
@@ -1221,6 +1251,7 @@ class SettingsService extends ChangeNotifier {
   // All ordinary storage mutations and record merges share the same lane.
   // A read-modify-write merge cannot overwrite a concurrent Options write.
   Future<T> _mutateInOrder<T>(Future<T> Function() task) {
+    _projectionReuse.clear();
     _readRevision.mutationAdmitted();
     final result = Completer<T>();
     _pendingWebStorageDelta = _pendingWebStorageDelta.then((_) async {
@@ -1399,8 +1430,18 @@ class SettingsService extends ChangeNotifier {
           AndroidNativeEvidence.scope(ledgerAccount)&&AndroidNativeEvidence.id(ledgerConversation)&&current()) {
         final rows=(request['rows'] as List).where((row)=>row is Map&&row['accountScope']==ledgerAccount&&
             row['conversationId']==ledgerConversation).toList();
-        try {result['ledgerSaved']=await _backlogEvidence().retainModels(rows,current);}
-        catch(_){result['ledgerSaved']=0;result['ledgerStatus']='unavailable';}
+        final requested = rows.where((row) => row is Map && AndroidNativeEvidence.eligible(row)).length;
+        var complete = false;
+        var committed = 0;
+        try {
+          committed = await _backlogEvidence().retainModels(rows,current);
+          complete = committed == requested;
+        } catch (_) {
+          result['ledgerStatus']='unavailable';
+          result['ledgerError']=true;
+        }
+        result['ledgerSaved']=committed;
+        result['ledgerAck']={'schemaVersion':1,'requested':requested,'committed':committed,'complete':complete};
       }
       return result;
     } catch (_) {
@@ -1545,6 +1586,7 @@ class SettingsService extends ChangeNotifier {
     Map<String, dynamic> obj,
   ) {
     if (obj.isEmpty) return Future<Map<String, dynamic>>.value(<String, dynamic>{});
+    _projectionReuse.clear();
     _readRevision.mutationAdmitted();
     final result = Completer<Map<String, dynamic>>();
     _pendingWebStorageDelta = _pendingWebStorageDelta.then((_) async {

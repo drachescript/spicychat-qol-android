@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -20,7 +21,10 @@
     editLayoutOriginalStyles: new WeakMap(),
     editLayoutTouchedNodes: new Set(),
     editLayoutDiagRoots: new WeakSet(),
-    pendingComposerHeightRepairs: new WeakSet()
+    pendingComposerHeightRepairs: new WeakSet(),
+    mobileScanEditsPending: false,
+    lastMobileRoute: "",
+    lastMobileViewportWidth: 0
   };
 
   function settings() {
@@ -51,7 +55,13 @@
   function getMessageTextareas() {
     return DS.qsa("textarea")
       .filter(isMessageTextarea)
-      .filter(textarea => !textarea.closest("#ds-qol-panel, #ds-chat-export-modal"));
+      // SpicyChat V2's hidden sizing textarea is a measurement instrument,
+      // not an editable composer. Never force-enable or observe it.
+      .filter(textarea => textarea.getAttribute("data-testid") !== "MarkdownTextarea-AutosizeMeasure" &&
+        textarea.getAttribute("aria-hidden") !== "true")
+      // Message edit textareas are owned by SpicyChat's edit flow. Never
+      // force-enable or restyle them as though they were the chat composer.
+      .filter(textarea => !textarea.closest("[id^='message-'], #ds-qol-panel, #ds-chat-export-modal"));
   }
 
   function isPrimaryComposerTextarea(textarea) {
@@ -66,6 +76,11 @@
   function composerHeightLooksCollapsed(textarea) {
     if (!isPrimaryComposerTextarea(textarea)) return false;
 
+    // React updates inline autosize on nearly every input. A healthy explicit
+    // height cannot represent the 0px-collapse bug; avoid a synchronous
+    // layout read for every mobile keyboard stroke.
+    const inlineHeight = Number.parseFloat(String(textarea.style.height || ""));
+    if (Number.isFinite(inlineHeight) && inlineHeight > 18) return false;
     const rect = textarea.getBoundingClientRect?.();
     if (!rect || rect.width < 120) return false;
 
@@ -73,7 +88,6 @@
     try { computed = getComputedStyle(textarea); } catch {}
     if (computed && (computed.display === "none" || computed.visibility === "hidden")) return false;
 
-    const inlineHeight = Number.parseFloat(String(textarea.style.height || ""));
     const rectCollapsed = rect.height > 0 && rect.height < 18;
     const inlineCollapsed = Number.isFinite(inlineHeight) && inlineHeight <= 4;
     return inlineCollapsed || rectCollapsed;
@@ -91,6 +105,7 @@
     // leave the textarea at 0px while the surrounding composer remains mounted,
     // making the whole input bar look like a thin line. Only repair clearly
     // collapsed, visible main composers; normal autosizing remains native.
+    if (textarea.style.height === `${wantedHeight}px`) return false;
     textarea.style.height = `${wantedHeight}px`;
 
     DS.diagEvent?.("composer-control", "collapsed-height-repaired", {
@@ -103,7 +118,9 @@
   }
 
   function scheduleComposerHeightRepair(textarea) {
-    if (!composerHeightLooksCollapsed(textarea)) return;
+    if (!isPrimaryComposerTextarea(textarea)) return;
+    // Textarea autosize uses inline styles on every input. No geometry reads
+    // or style writes until one coalesced animation frame checks it.
     if (state.pendingComposerHeightRepairs.has(textarea)) return;
     state.pendingComposerHeightRepairs.add(textarea);
 
@@ -116,8 +133,17 @@
     });
   }
 
+  // Only known chat draft fields, not editors, modal controls, autosize mirrors or account locks.
+  function lockableComposerTextarea(textarea) {
+    if (!isTypingGuardComposer(textarea) || textarea.closest('[inert],[hidden],[aria-hidden="true"],fieldset:disabled,[role="dialog"],[aria-modal="true"]')) return false;
+    return textarea.matches('[data-testid="ChatV2MessageBox-Textarea-Input"]') ||
+      !!textarea.closest('[data-testid="ChatComposer"],[data-testid="ChatMessageBox"]');
+  }
+  function getLockableComposerTextareas() {
+    return Array.from(document.querySelectorAll('[data-testid="ChatV2MessageBox-Textarea-Input"], [data-testid="ChatComposer"] textarea, [data-testid="ChatMessageBox"] textarea')).filter(lockableComposerTextarea);
+  }
   function forceEnableTextarea(textarea) {
-    if (!shouldKeepComposerEnabled() || !textarea) return;
+    if (!shouldKeepComposerEnabled() || !lockableComposerTextarea(textarea)) return;
 
     if (textarea.disabled) textarea.disabled = false;
     if (textarea.hasAttribute("disabled")) textarea.removeAttribute("disabled");
@@ -134,16 +160,27 @@
     return enabled() && settings().keepChatPositionWhileTyping === true;
   }
 
-  function getChatScrollContainer(textarea = null) {
-    const message = DS.qs?.("[id^='message-']");
-    const candidates = [
-      textarea?.closest?.(".overflow-auto, .custom-scroll"),
-      message?.closest?.(".overflow-auto, .custom-scroll"),
-      DS.qs?.(".custom-scroll.overflow-auto"),
-      DS.qs?.("div.absolute.h-full.overflow-auto")
-    ].filter(Boolean);
+  function isTypingGuardComposer(el) {
+    if (!el?.isConnected || el.tagName !== "TEXTAREA" ||
+        el.closest('[id^="message-"], [data-testid="ChatMessageItem"], [role="dialog"], [aria-hidden="true"], #ds-qol-panel') ||
+        el.matches('[data-testid="MarkdownTextarea-AutosizeMeasure"], [hidden]')) return false;
+    if (el.matches('[data-testid="ChatV2MessageBox-Textarea-Input"]')) return !!el.closest('[data-testid="ChatV2MessageBox"]');
+    // Legacy composer: require an actual message field, not every textarea in #root.
+    return !!el.closest('[data-testid="ChatComposer"], [data-testid="ChatMessageBox"], form, [data-testid="ChatPage"]') &&
+      /message/i.test(el.getAttribute("placeholder") || "");
+  }
 
-    return candidates.find(el => el.scrollHeight > el.clientHeight + 20) || null;
+  function getChatScrollContainer(textarea) {
+    const page = textarea.closest('[data-testid="ChatPage"]') || document;
+    const list = page.querySelector('[data-testid="ChatMessageList"], [data-testid="ChatMessages"]') ||
+      page.querySelector('[id^="message-"]');
+    // V2's scrollport is an ancestor of the list, not the composer or its
+    // textarea autosize mirror. Do not select an unrelated sidebar scrollport.
+    for (let el = list; el && el !== document.body && el !== document.documentElement; el = el.parentElement) {
+      if (el.contains(textarea)) break;
+      if (el.scrollHeight > el.clientHeight + 24 && /^(auto|scroll|overlay)$/.test(getComputedStyle(el).overflowY)) return el;
+    }
+    return null;
   }
 
   function distanceFromBottom(container) {
@@ -151,81 +188,90 @@
   }
 
   function stopTypingScrollGuard() {
+    state.guardContainer?.removeEventListener("scroll", runTypingScrollGuard);
     state.guardUntil = 0;
     state.guardContainer = null;
+    state.guardField = null;
+    state.guardRoute = "";
     cancelAnimationFrame(state.guardRaf);
     clearTimeout(state.guardTimer);
+    state.guardRaf = 0;
+  }
+
+  function guardCurrent() {
+    return shouldKeepChatPositionWhileTyping() && !document.hidden && !DS.isQolPausedForTab?.() &&
+      DS.canStartForegroundWork?.() !== false && state.guardRoute === location.href &&
+      state.guardContainer?.isConnected && state.guardField?.isConnected && performance.now() < state.guardUntil;
   }
 
   function runTypingScrollGuard() {
-    cancelAnimationFrame(state.guardRaf);
-
-    const tick = () => {
+    if (!guardCurrent()) { stopTypingScrollGuard(); return; }
+    if (state.guardRaf) return;
+    state.guardRaf = requestAnimationFrame(() => {
+      state.guardRaf = 0;
+      if (!guardCurrent()) { stopTypingScrollGuard(); return; }
       const container = state.guardContainer;
-      if (!container || performance.now() >= state.guardUntil) {
-        stopTypingScrollGuard();
-        return;
-      }
-
-      if (Math.abs(container.scrollTop - state.guardTop) > 1) {
-        container.scrollTop = state.guardTop;
-      }
-
-      state.guardRaf = requestAnimationFrame(tick);
-    };
-
-    state.guardRaf = requestAnimationFrame(tick);
-    clearTimeout(state.guardTimer);
-    state.guardTimer = setTimeout(stopTypingScrollGuard, 320);
+      const target = Math.max(0, Math.min(state.guardTop, container.scrollHeight - container.clientHeight));
+      if (Math.abs(container.scrollTop - target) > 1) container.scrollTop = target;
+    });
   }
 
   function armTypingScrollGuard(textarea) {
-    if (!shouldKeepChatPositionWhileTyping()) return;
-
-    const container = getChatScrollContainer(textarea);
-    if (!container || distanceFromBottom(container) <= 120) return;
-
-    state.guardContainer = container;
-    state.guardTop = container.scrollTop;
-    state.guardUntil = performance.now() + 260;
+    if (!shouldKeepChatPositionWhileTyping() || !isTypingGuardComposer(textarea) || document.hidden ||
+        DS.isQolPausedForTab?.() || DS.canStartForegroundWork?.() === false) return;
+    const existing = guardCurrent() && state.guardField === textarea;
+    if (!existing) {
+      stopTypingScrollGuard();
+      const container = getChatScrollContainer(textarea);
+      if (!container || distanceFromBottom(container) <= 32) return;
+      state.guardContainer = container;
+      state.guardTop = container.scrollTop;
+      state.guardField = textarea;
+      state.guardRoute = location.href;
+      container.addEventListener("scroll", runTypingScrollGuard, { passive: true });
+    }
+    // Keep the pre-focus/pre-input anchor if a native jump has already begun.
+    // A short event-driven window covers delayed rendering/keyboard resizing;
+    // no continuous frame loop while reading or typing.
+    state.guardUntil = performance.now() + 800;
+    clearTimeout(state.guardTimer);
+    state.guardTimer = setTimeout(stopTypingScrollGuard, 810);
     runTypingScrollGuard();
   }
 
   function installTypingScrollGuard() {
     if (state.listenersInstalled) return;
     state.listenersInstalled = true;
-
-    document.addEventListener("beforeinput", event => {
-      const textarea = event.target;
-      if (!isMessageTextarea(textarea)) return;
-      armTypingScrollGuard(textarea);
-    }, true);
-
+    const focusIntent = event => {
+      if (isTypingGuardComposer(event.target)) armTypingScrollGuard(event.target);
+      else stopTypingScrollGuard();
+    };
+    // Capture before native focus/autoscroll; focusin covers keyboard and
+    // accessibility activation, beforeinput covers mobile IME and paste.
+    document.addEventListener("pointerdown", focusIntent, true);
+    document.addEventListener("touchstart", focusIntent, { capture: true, passive: true });
+    document.addEventListener("focusin", focusIntent, true);
+    document.addEventListener("beforeinput", event => armTypingScrollGuard(event.target), true);
     document.addEventListener("input", event => {
-      const textarea = event.target;
-      if (!isMessageTextarea(textarea)) return;
-      if (state.guardContainer) runTypingScrollGuard();
+      if (event.target === state.guardField) runTypingScrollGuard();
     }, true);
-
     document.addEventListener("keydown", event => {
-      const textarea = event.target;
-      if (!isMessageTextarea(textarea)) return;
-
-      if (event.key === "Enter" && !event.shiftKey) {
-        stopTypingScrollGuard();
-      } else {
-        armTypingScrollGuard(textarea);
-      }
+      if (!isTypingGuardComposer(event.target)) { stopTypingScrollGuard(); return; }
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) stopTypingScrollGuard();
+      else if (event.key.length === 1 || event.isComposing || ["Backspace", "Delete"].includes(event.key)) armTypingScrollGuard(event.target);
     }, true);
-
-    document.addEventListener("pointerdown", event => {
-      if (event.target?.closest?.("button[type='submit'], button[aria-label*='send' i]")) {
-        stopTypingScrollGuard();
-      }
+    document.addEventListener("click", event => {
+      if (event.target?.closest?.('button[aria-label="send-message"], button[type="submit"], [data-testid="ReplyActionRow-ContinueButton"], [data-testid="ReplyActionRow-RegenerateButton"]')) stopTypingScrollGuard();
     }, true);
-
+    document.addEventListener("submit", stopTypingScrollGuard, true);
+    document.addEventListener("focusout", stopTypingScrollGuard, true);
     document.addEventListener("wheel", stopTypingScrollGuard, { capture: true, passive: true });
-    document.addEventListener("touchstart", stopTypingScrollGuard, { capture: true, passive: true });
+    document.addEventListener("touchmove", stopTypingScrollGuard, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", stopTypingScrollGuard);
+    window.addEventListener("pagehide", stopTypingScrollGuard);
+    window.visualViewport?.addEventListener("resize", () => {
+      if (state.guardContainer) runTypingScrollGuard();
+    }, { passive: true });
   }
 
   function ensureComposerObserver() {
@@ -235,14 +281,15 @@
 
         for (const mutation of mutations) {
           const textarea = mutation.target;
-          if (!isMessageTextarea(textarea)) continue;
+          if (!lockableComposerTextarea(textarea)) continue;
           forceEnableTextarea(textarea);
-          if (mutation.attributeName === "style") scheduleComposerHeightRepair(textarea);
+          // forceEnableTextarea already coalesces style repairs. Avoid
+          // scheduling the same geometry check twice for one mutation.
         }
       });
     }
 
-    for (const textarea of getMessageTextareas()) {
+    for (const textarea of getLockableComposerTextareas()) {
       if (state.observedTextareas.has(textarea)) continue;
       state.observedTextareas.add(textarea);
       state.composerObserver.observe(textarea, {
@@ -265,6 +312,32 @@
     }
   }
 
+  // Firefox for Android positions its native textarea caret/selection handle
+  // independently of some flex sizing changes. Keep the native composer tree
+  // untouched there; the Android WebView and Chromium fixes still run.
+  function firefoxAndroidComposerCaretSafe() {
+    const ua = String(navigator.userAgent || "");
+    return /Android/i.test(ua) && /(?:Firefox|Fennec|Focus)\//i.test(ua);
+  }
+
+  let firefoxComposerCleaned = false;
+  function releaseFirefoxComposerOverrides() {
+    if (firefoxComposerCleaned) return;
+    firefoxComposerCleaned = true;
+    document.querySelectorAll('[data-ds-mobile-composer-row="1"]').forEach(node => {
+      node.removeAttribute("data-ds-mobile-composer-row");
+    });
+    document.querySelectorAll('[data-ds-mobile-composer-field="1"]').forEach(node => {
+      node.removeAttribute("data-ds-mobile-composer-field");
+    });
+    document.querySelectorAll('.ds-mobile-chat-send-wrapper').forEach(node => {
+      node.classList.remove('ds-mobile-chat-send-wrapper');
+    });
+    document.querySelectorAll('.ds-mobile-chat-send-button').forEach(node => {
+      node.classList.remove('ds-mobile-chat-send-button');
+    });
+  }
+
   function androidAppRuntime() {
     const env = DS.getRuntimeEnvironment?.() || DS.getAndroidEnvironment?.() || {};
     return !!(
@@ -282,6 +355,12 @@
 
   function normalizeMobileSendWrapper() {
     if (!mobileLayoutActive()) return;
+    // No forced flex basis, width, or button wrapper on Firefox Android.
+    // Native layout must remain authoritative while its IME is active.
+    if (firefoxAndroidComposerCaretSafe()) {
+      releaseFirefoxComposerOverrides();
+      return;
+    }
     const textarea = composerTextarea();
     if (!textarea) return;
 
@@ -291,11 +370,29 @@
       const label = String(button.getAttribute("aria-label") || button.title || "").toLowerCase();
       return button.type === "submit" || label.includes("send");
     });
+    // SpicyChat's flex message-field branch has w-full even though the
+    // composer also contains control columns. It must shrink as typing wraps;
+    // otherwise the final 1-4 characters are hidden behind Send on Android.
+    for (let row = textarea.parentElement; row && row !== document.body; row = row.parentElement) {
+      if (!row.classList?.contains("items-end") || !row.classList?.contains("w-full")) continue;
+      const branch = Array.from(row.children).find(child => child.contains(textarea));
+      if (!branch || branch === row) continue;
+      row.dataset.dsMobileComposerRow = "1";
+      branch.dataset.dsMobileComposerField = "1";
+      break;
+    }
     if (!send) return;
-
     DS.setClassState?.(send, "ds-mobile-chat-send-button", true);
     const wrapper = send.parentElement;
-    if (wrapper && wrapper !== scope) DS.setClassState?.(wrapper, "ds-mobile-chat-send-wrapper", true);
+    // Never stamp Send-only styles onto an attachment/OOC control column.
+    // Such a column can grow vertically after several lines of typing.
+    const soloWrapper = wrapper && wrapper !== scope &&
+      wrapper.querySelectorAll("button").length === 1 &&
+      !wrapper.querySelector("textarea, [contenteditable='true']");
+    document.querySelectorAll(".ds-mobile-chat-send-wrapper").forEach(node => {
+      if (node !== wrapper || !soloWrapper) node.classList.remove("ds-mobile-chat-send-wrapper");
+    });
+    if (soloWrapper) DS.setClassState?.(wrapper, "ds-mobile-chat-send-wrapper", true);
   }
 
   function buttonLabels(node) {
@@ -370,36 +467,12 @@
   function findMessageEditControls(textarea) {
     const messageRoot = textarea.closest("div[id^='message-']");
     if (!messageRoot) {
-      return {
-        messageRoot: null,
-        save: null,
-        cancel: null,
-        counter: null,
-        buttonGroup: null,
-        group: null
-      };
+      return { messageRoot: null, save: null, cancel: null, counter: null, group: null };
     }
 
     const buttons = Array.from(messageRoot.querySelectorAll("button"));
     const save = buttons.find(button => buttonDescriptor(button).includes("save")) || null;
     const cancel = buttons.find(button => buttonDescriptor(button).includes("cancel")) || null;
-
-    if (!save || !cancel) {
-      return {
-        messageRoot,
-        save,
-        cancel,
-        counter: null,
-        buttonGroup: null,
-        group: null
-      };
-    }
-
-    let buttonGroup = save;
-    while (buttonGroup && buttonGroup !== messageRoot && !buttonGroup.contains(cancel)) {
-      buttonGroup = buttonGroup.parentElement;
-    }
-    if (!(buttonGroup instanceof HTMLElement)) buttonGroup = null;
 
     const counter = Array.from(
       messageRoot.querySelectorAll("span, p, div")
@@ -410,7 +483,19 @@
       return /^\d+\s*\/\s*10000$/.test(value);
     }) || null;
 
-    let group = buttonGroup;
+    if (!save || !cancel) {
+      return { messageRoot, save, cancel, counter, group: null };
+    }
+
+    let group = save;
+    while (group && group !== messageRoot && !group.contains(cancel)) {
+      group = group.parentElement;
+    }
+
+    if (!(group instanceof HTMLElement)) group = null;
+
+    // Include the character counter only when it can be grouped with the
+    // buttons without swallowing the textarea itself.
     if (group && counter) {
       let candidate = group;
       while (
@@ -430,9 +515,8 @@
       }
     }
 
-    return { messageRoot, save, cancel, counter, buttonGroup, group };
+    return { messageRoot, save, cancel, counter, group };
   }
-
   function rememberEditLayoutStyle(node, property) {
     if (!(node instanceof HTMLElement)) return;
 
@@ -519,12 +603,15 @@
       setEditLayoutStyle(node, "margin-top", "0px");
     }
 
-    const verticalLayout =
+    // Only collapse justify-content spacing when it controls the vertical
+    // edit flow. Row flex containers are usually the actual Save/Cancel row;
+    // changing those can distort horizontal button placement.
+    const verticalFlow =
       style.display.includes("grid") ||
-      (style.display.includes("flex") && String(style.flexDirection || "row").startsWith("column"));
+      (style.display.includes("flex") && !/^row/.test(style.flexDirection || "row"));
 
     if (
-      verticalLayout &&
+      verticalFlow &&
       /space-between|space-around|space-evenly/.test(style.justifyContent)
     ) {
       setEditLayoutStyle(node, "justify-content", "flex-start");
@@ -537,73 +624,47 @@
       setEditLayoutStyle(node, "align-content", "flex-start");
     }
   }
-
-  function messageEditButtonsNeedRepair(textarea) {
-    const { save, cancel } = findMessageEditControls(textarea);
-    if (!save || !cancel) return false;
-
-    const textareaRect = textarea.getBoundingClientRect();
-    const saveRect = save.getBoundingClientRect();
-    const cancelRect = cancel.getBoundingClientRect();
-    if (!textareaRect.height || !saveRect.height || !cancelRect.height) return false;
-
-    const buttonTop = Math.min(saveRect.top, cancelRect.top);
-    const buttonBottom = Math.max(saveRect.bottom, cancelRect.bottom);
-    const actualGap = Math.max(0, buttonTop - textareaRect.bottom);
-    const viewportTop = Number(window.visualViewport?.offsetTop || 0);
-    const viewportHeight = Math.max(
-      1,
-      Number(window.visualViewport?.height || window.innerHeight || 640)
-    );
-    const viewportBottom = viewportTop + viewportHeight;
-
-    return actualGap > 36 || buttonBottom > viewportBottom - 8;
-  }
-
   function repairMessageEditAncestors(textarea, wantedHeight) {
     const shell = messageEditShell(textarea);
     const {
       messageRoot,
       save,
       cancel,
-      buttonGroup,
+      counter,
       group: controlsGroup
     } = findMessageEditControls(textarea);
 
     if (!messageRoot) return;
 
     const textareaRect = textarea.getBoundingClientRect();
-    const controlsRect = controlsGroup?.getBoundingClientRect?.() || null;
-    const measuredGap = controlsRect
-      ? Math.max(0, controlsRect.top - textareaRect.bottom)
-      : 0;
-
     const saveRect = save?.getBoundingClientRect?.() || null;
     const cancelRect = cancel?.getBoundingClientRect?.() || null;
-    const actualButtonTop = saveRect && cancelRect
-      ? Math.min(saveRect.top, cancelRect.top)
-      : 0;
-    const actualButtonBottom = saveRect && cancelRect
-      ? Math.max(saveRect.bottom, cancelRect.bottom)
-      : 0;
-    const actualButtonGap = actualButtonTop
-      ? Math.max(0, actualButtonTop - textareaRect.bottom)
-      : 0;
-    const viewportTop = Number(window.visualViewport?.offsetTop || 0);
-    const viewportHeight = Math.max(
-      1,
-      Number(window.visualViewport?.height || window.innerHeight || 640)
-    );
-    const viewportBottom = viewportTop + viewportHeight;
-    const buttonsBelowViewport = actualButtonBottom > viewportBottom - 8;
+    const counterRect = counter?.getBoundingClientRect?.() || null;
 
-    // Measure the actual Save/Cancel buttons, not only their outer footer.
-    // SpicyChat can keep the counter near the editor while an inner flex spacer
-    // pushes the buttons below the keyboard.
-    const gapIsHuge =
-      measuredGap > 56 ||
-      actualButtonGap > 36 ||
-      buttonsBelowViewport;
+    const buttonTops = [saveRect?.top, cancelRect?.top]
+      .filter(value => Number.isFinite(value));
+    const buttonTop = buttonTops.length ? Math.min(...buttonTops) : null;
+    const buttonGap = buttonTop == null
+      ? 0
+      : Math.max(0, buttonTop - textareaRect.bottom);
+    const counterGap = Number.isFinite(counterRect?.top)
+      ? Math.max(0, counterRect.top - textareaRect.bottom)
+      : 0;
+    const measuredGap = Math.max(buttonGap, counterGap);
+
+    // Keep Save/Cancel near the textarea, not at the bottom of a tall native
+    // flex container. Also repair when a soft keyboard pushes either control
+    // outside the visible part of the page, even if the measured gap is small.
+    const viewportBottom = Number(window.visualViewport?.height || window.innerHeight || 0);
+    const controlsBelowViewport = viewportBottom > 0 && [saveRect, cancelRect]
+      .some(rect => rect && rect.bottom > viewportBottom - 6);
+    const gapIsHuge = measuredGap > 28 || controlsBelowViewport;
+    const layoutReady = textarea.dataset.dsMobileMessageEditLayoutReady === "1";
+
+    // Once a stable edit layout has been repaired, normal typing only needs the
+    // cheap geometry check above. Avoid repeatedly walking/restyling ancestors
+    // on every character unless the controls drift away again.
+    if (!gapIsHuge && layoutReady) return;
 
     let node = textarea.parentElement;
     for (let depth = 0; node && depth < 10; depth++, node = node.parentElement) {
@@ -628,34 +689,39 @@
       if (node === messageRoot) break;
     }
 
-    if (gapIsHuge) {
-      const starts = [...new Set([controlsGroup, buttonGroup].filter(Boolean))];
+    if (gapIsHuge && controlsGroup) {
+      let controlNode = controlsGroup;
+      for (
+        let depth = 0;
+        controlNode && depth < 8;
+        depth++, controlNode = controlNode.parentElement
+      ) {
+        if (!(controlNode instanceof HTMLElement)) continue;
 
-      for (const start of starts) {
-        let controlNode = start;
-        for (
-          let depth = 0;
-          controlNode && depth < 8;
-          depth++, controlNode = controlNode.parentElement
-        ) {
-          if (!(controlNode instanceof HTMLElement)) continue;
+        controlNode.dataset.dsMobileMessageEditGap = "1";
+        compactMessageEditNode(controlNode);
 
-          controlNode.dataset.dsMobileMessageEditGap = "1";
-          compactMessageEditNode(controlNode);
+        if (controlNode === controlsGroup) {
+          setEditLayoutStyle(controlNode, "margin-top", "8px");
 
-          if (controlNode === start) {
-            setEditLayoutStyle(controlNode, "margin-top", "8px");
-            setEditLayoutStyle(controlNode, "align-self", "auto");
-
-            const style = getComputedStyle(controlNode);
-            if (style.position === "absolute" || style.position === "fixed") {
-              setEditLayoutStyle(controlNode, "position", "static");
-              setEditLayoutStyle(controlNode, "top", "auto");
-              setEditLayoutStyle(controlNode, "bottom", "auto");
-            }
+          const style = getComputedStyle(controlNode);
+          if (style.position === "absolute" || style.position === "fixed") {
+            setEditLayoutStyle(controlNode, "position", "static");
+            setEditLayoutStyle(controlNode, "top", "auto");
+            setEditLayoutStyle(controlNode, "bottom", "auto");
           }
+        }
 
-          if (controlNode === shell || controlNode === messageRoot) break;
+        if (controlNode === shell || controlNode === messageRoot) break;
+      }
+
+      // Kill any direct auto-margin that can push individual controls down even
+      // when their shared wrapper has already been compacted.
+      for (const control of [counter, cancel, save]) {
+        if (!(control instanceof HTMLElement)) continue;
+        const style = getComputedStyle(control);
+        if (style.marginTop === "auto") {
+          setEditLayoutStyle(control, "margin-top", control === counter ? "8px" : "0px");
         }
       }
 
@@ -665,17 +731,39 @@
         state.editLayoutDiagRoots.add(messageRoot);
         DS.diagEvent?.("composer-control", "message-edit-gap-compacted", {
           measuredGap: Math.round(measuredGap),
-          actualButtonGap: Math.round(actualButtonGap),
-          buttonsBelowViewport,
+          buttonGap: Math.round(buttonGap),
+          counterGap: Math.round(counterGap),
           wantedHeight: Math.round(wantedHeight)
         });
       }
     }
-  }
 
+    textarea.dataset.dsMobileMessageEditLayoutReady = "1";
+  }
   function resizeAndroidMessageEdit(textarea) {
-    if (!androidAppRuntime() || !mobileLayoutActive()) return false;
+    if (!mobileLayoutActive()) return false;
     if (!isMessageEditTextarea(textarea) || !textarea.isConnected) return false;
+
+    // New SpicyChat V2 edits use a text mirror for their caret/line layout.
+    // Resizing is safe, but overriding only the textarea's padding or
+    // line-height leaves the mirror unchanged and displaces the caret.
+    // Let SpicyChat own text metrics, width and height; only constrain
+    // overflow and gently compact the outer action row when necessary.
+    const mirrorHost = textarea.closest('[data-testid="MessageEditor-Input"]');
+    const nativeMirror = textarea.matches('.chatV2MarkdownTextarea-input') &&
+      !!mirrorHost?.querySelector('[data-testid="MessageEditor-Input-Mirror"], .chatV2MarkdownTextarea-mirror');
+    if (nativeMirror) {
+      const viewportHeight = Math.max(320, Number(window.visualViewport?.height || window.innerHeight || 640));
+      const maxHeight = Math.max(152, Math.min(260, viewportHeight * 0.38));
+      textarea.style.setProperty('max-height', `${maxHeight}px`, 'important');
+      textarea.style.setProperty('overflow-y', 'auto', 'important');
+      textarea.style.setProperty('overscroll-behavior', 'contain', 'important');
+      // Never set padding, line-height, box-sizing, or an explicit height here.
+      // Those values must match V2's unmodified native mirror.
+      repairMessageEditAncestors(textarea, Math.min(maxHeight, Math.ceil(textarea.getBoundingClientRect().height)));
+      textarea.dataset.dsMobileMessageEditFixed = 'native-mirror';
+      return true;
+    }
 
     const viewportHeight = Math.max(
       320,
@@ -683,15 +771,13 @@
     );
 
     const minHeight = 96;
-    // Grow enough to make editing comfortable, then stop. Keeping the editor
-    // below roughly half of the usable viewport prevents Save/Cancel from being
-    // pushed under the Android keyboard; longer edits scroll inside the field.
-    const maxHeight = Math.max(220, Math.min(360, viewportHeight * 0.46));
+    // Grow enough to make editing comfortable, then stop. Long edits scroll
+    // inside the textarea so Save/Cancel stay reachable above the keyboard.
+    const maxHeight = Math.max(152, Math.min(260, viewportHeight * 0.38));
     const previousScrollTop = Number(textarea.scrollTop || 0);
     const selectionEnd = Number(textarea.selectionEnd ?? textarea.value.length);
     const editingAtEnd = selectionEnd >= Math.max(0, textarea.value.length - 1);
 
-    // Measure from the content, not the previous explicit height.
     textarea.style.setProperty("height", "auto", "important");
     textarea.style.setProperty("min-height", `${minHeight}px`, "important");
     textarea.style.setProperty("max-height", `${maxHeight}px`, "important");
@@ -716,28 +802,9 @@
       "important"
     );
 
-    const previousLayoutHeight = Number.parseFloat(
-      textarea.dataset.dsMobileMessageEditLayoutHeight || ""
-    );
-    const previousCapped = textarea.dataset.dsMobileMessageEditCapped === "1";
-    const geometryChanged =
-      !Number.isFinite(previousLayoutHeight) ||
-      Math.abs(previousLayoutHeight - wantedHeight) > 1 ||
-      previousCapped !== capped;
-
     textarea.dataset.dsMobileMessageEditFixed = "1";
-    textarea.dataset.dsMobileMessageEditLayoutHeight = String(wantedHeight);
-    textarea.dataset.dsMobileMessageEditCapped = capped ? "1" : "0";
+    repairMessageEditAncestors(textarea, wantedHeight);
 
-    // While typing inside a capped long edit, avoid rewalking/restyling the
-    // whole message tree unless Save/Cancel actually drift out of place.
-    if (geometryChanged || messageEditButtonsNeedRepair(textarea)) {
-      repairMessageEditAncestors(textarea, wantedHeight);
-    }
-
-    // Once a long edit reaches the cap, keeping the textarea at the correct
-    // height is not enough: Android WebView can leave the newest line partly
-    // below the internal scroll viewport. Keep the active caret/end visible.
     const restoreEditScroll = () => {
       if (!textarea.isConnected) return;
       const maxScroll = Math.max(0, textarea.scrollHeight - textarea.clientHeight);
@@ -757,51 +824,60 @@
     requestAnimationFrame(restoreEditScroll);
     return true;
   }
-
   function normalizeAndroidMessageEditors() {
-    if (!androidAppRuntime() || !mobileLayoutActive()) return;
+    if (!mobileLayoutActive()) return;
 
     cleanupStaleMessageEditLayoutFixes();
 
-    document.querySelectorAll("textarea").forEach(textarea => {
+    // Only native message editors can need the compact Save/Cancel layout.
+    // Scanning every textarea also visits the composer and optional QoL dialogs.
+    document.querySelectorAll("[id^='message-'] textarea").forEach(textarea => {
       if (isMessageEditTextarea(textarea)) {
         resizeAndroidMessageEdit(textarea);
       }
     });
   }
 
-  function scheduleAndroidMessageEditResize(textarea = null) {
-    if (!androidAppRuntime() || !mobileLayoutActive()) return;
+  function scheduleAndroidMessageEditResize(textarea = null, reason = "mount") {
+    if (!mobileLayoutActive()) return;
+    // A keyboard resize without an active editor must not scan the whole chat.
+    // A newly mounted editor is discovered by the structural mutation path.
+    const editor = textarea?.isConnected && isMessageEditTextarea(textarea)
+      ? textarea
+      : (document.activeElement instanceof HTMLTextAreaElement && isMessageEditTextarea(document.activeElement)
+        ? document.activeElement : null);
+    if (!editor) return;
 
-    cancelAnimationFrame(state.editResizeRaf);
     clearTimeout(state.editResizeTimer);
+    if (reason === "typing" || reason === "viewport") {
+      // Critical: do not write multiple textarea styles, read scrollHeight,
+      // inspect Save/Cancel layout, or schedule rAF per keystroke/IME event.
+      // Only repair after the input or soft keyboard has settled.
+      cancelAnimationFrame(state.editResizeRaf);
+      state.editResizeRaf = 0;
+      state.editResizeTimer = setTimeout(() => {
+        state.editResizeTimer = 0;
+        if (editor.isConnected && isMessageEditTextarea(editor)) resizeAndroidMessageEdit(editor);
+      }, reason === "typing" ? 480 : 210);
+      return;
+    }
 
+    // New/focused editors still get an immediate initial repair.
+    if (state.editResizeRaf) return;
     state.editResizeRaf = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        if (textarea?.isConnected && isMessageEditTextarea(textarea)) {
-          resizeAndroidMessageEdit(textarea);
-        } else {
-          normalizeAndroidMessageEditors();
-        }
-      });
+      state.editResizeRaf = 0;
+      if (editor.isConnected && isMessageEditTextarea(editor)) resizeAndroidMessageEdit(editor);
     });
-
-    // SpicyChat/React can write its own height at the end of the input event.
-    // One bounded delayed pass fixes that race without an endless observer loop.
-    state.editResizeTimer = setTimeout(() => {
-      if (textarea?.isConnected && isMessageEditTextarea(textarea)) {
-        resizeAndroidMessageEdit(textarea);
-      } else {
-        normalizeAndroidMessageEditors();
-      }
-    }, 90);
   }
 
-  function scheduleMobileSendWrapperNormalize() {
-    cancelAnimationFrame(state.mobileNormalizeRaf);
+  function scheduleMobileSendWrapperNormalize(scanEdits = false) {
+    state.mobileScanEditsPending ||= scanEdits;
+    if (state.mobileNormalizeRaf) return;
     state.mobileNormalizeRaf = requestAnimationFrame(() => {
+      state.mobileNormalizeRaf = 0;
       normalizeMobileSendWrapper();
-      normalizeAndroidMessageEditors();
+      if (state.mobileScanEditsPending) normalizeAndroidMessageEditors();
+      state.mobileScanEditsPending = false;
     });
   }
 
@@ -811,6 +887,8 @@
 
     const mobileMutationTouchesComposer = records => records.some(record => {
       if (record.type !== "childList") return false;
+      // QoL's own edit-layout style changes are not child-list mutations; only
+      // native composer/editor mounts cause a repair. No periodic full-chat scan.
 
       const nodes = [
         ...Array.from(record.addedNodes || []),
@@ -830,16 +908,15 @@
         if (node.matches?.(selector)) return true;
         if (node.querySelector?.(selector)) return true;
 
-        // A composer/edit wrapper can be replaced while the actual textarea is
-        // a sibling rather than a descendant of the changed node.
-        const parent = node.parentElement;
-        return !!parent?.querySelector?.(selector);
+        // Never query the parent subtree of every changed node: an ordinary
+        // React re-render can give it the entire chat as parent.
+        return false;
       });
     });
 
     state.mobileObserver = new MutationObserver(records => {
       if (!mobileMutationTouchesComposer(records)) return;
-      scheduleMobileSendWrapperNormalize();
+      scheduleMobileSendWrapperNormalize(true);
     });
 
     const mobileObserveRoot = document.body || document.documentElement;
@@ -859,22 +936,35 @@
     document.addEventListener("input", event => {
       const textarea = event.target;
       if (!isMessageEditTextarea(textarea)) return;
-      scheduleAndroidMessageEditResize(textarea);
+      scheduleAndroidMessageEditResize(textarea, "typing");
     }, true);
 
     window.addEventListener("resize", () => {
-      scheduleMobileSendWrapperNormalize();
-      scheduleAndroidMessageEditResize();
+      // Soft keyboards usually change height, not width. A keyboard opening
+      // must not wake the full composer normalization path.
+      const width = Math.round(window.innerWidth || 0);
+      if (width !== state.lastMobileViewportWidth) {
+        state.lastMobileViewportWidth = width;
+        scheduleMobileSendWrapperNormalize(true);
+      }
+      scheduleAndroidMessageEditResize(null, "viewport");
     }, { passive: true });
 
     window.visualViewport?.addEventListener("resize", () => {
-      scheduleAndroidMessageEditResize();
+      scheduleAndroidMessageEditResize(null, "viewport");
     }, { passive: true });
   }
 
   DS.applyMobileChatLayoutFixes = function applyMobileChatLayoutFixes() {
     if (!enabled() || !mobileLayoutActive()) return;
+    const route = String(location.pathname || "");
+    const needsInitialPass = route !== state.lastMobileRoute || !state.mobileListenersInstalled;
+    state.lastMobileRoute = route;
+    state.lastMobileViewportWidth = Math.round(window.innerWidth || 0);
     installMobileChatLayoutFixes();
+    // Runtime slow passes can fire during typing and native edits. Once the
+    // observer is installed, structural changes request repairs themselves.
+    if (!needsInitialPass) return;
     normalizeMobileSendWrapper();
     normalizeAndroidMessageEditors();
   };
@@ -902,9 +992,207 @@
 
     DS.state.composerControlWasActive = true;
     ensureComposerObserver();
-    getMessageTextareas().forEach(textarea => {
+    getLockableComposerTextareas().forEach(textarea => {
       forceEnableTextarea(textarea);
       scheduleComposerHeightRepair(textarea);
     });
   };
+})();
+
+}
+
+// Bounded, explicitly started Continue presses. Native chat remains authoritative.
+// No API calls, retries, persistent run state, or idle polling.
+if (!window.__DSQ_TAB_GATE__?.paused) (() => {
+  'use strict';
+  const DS = window.DragonScriptQoL;
+  if (!DS) return;
+  const ID = 'ds-qol-continue-queue';
+  const BUTTON = 'button[data-testid="ReplyActionRow-ContinueButton"][aria-label="Continue"]';
+  const LIST = '[data-testid="ChatMessageList"]';
+  const CONTENT = '[data-testid="ChatBubble-Content"], [data-testid="ChatMessageContentV2"]';
+  const COMPOSER = '[data-testid="ChatV2MessageBox-Textarea-Input"]';
+  const CONTROLS = '[data-testid="ChatV2MessageBox-Controls"]';
+  const BOX = '[data-testid="ChatV2MessageBox"]';
+  const ERROR = '[data-testid="ChatBubbleRequestErrorAlert"], [data-testid="ChatSendErrorBanner"]';
+  const MAX = 10, TIMEOUT = 120000, INTERVAL = 250, SETTLE = 750;
+  let run = null, panel = null, timer = 0, count = 3, status = '', scope = '', listeners = null;
+  function route() {
+    const p = DS.getPageState?.();
+    return p?.isSingleChatPage && p.chatId && p.conversationId ? `${p.chatId}/${p.conversationId}` : '';
+  }
+  function wanted() {
+    return DS.state?.settings?.enabled === true && DS.state.settings.enableContinueQueue === true &&
+      !!route() && !DS.isQolPausedForTab?.() && !DS.isQolWorkerTab?.() && !DS.state?.qolBackgroundWorker &&
+      DS.canStartForegroundWork?.() !== false;
+  }
+  function visible(el) {
+    if (!el?.isConnected || !el.getClientRects().length || el.closest('[hidden], [aria-hidden="true"], [inert]')) return false;
+    const s = getComputedStyle(el);
+    return s.visibility !== 'hidden' && s.display !== 'none' && s.pointerEvents !== 'none' && s.opacity !== '0';
+  }
+  function snapshot() {
+    const list = document.querySelector(LIST);
+    // Only the latest native reply, never an earlier message or a similarly named control.
+    const item = list?.lastElementChild;
+    if (!item?.matches('[data-testid="ChatMessageItem"]')) return { ready:false };
+    const root = item.matches('[id^="message-"]') ? item : item.querySelector('[id^="message-"]');
+    const id = root?.id || '';
+    const content = item.querySelector(CONTENT);
+    if (!/^message-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || content?.closest('[data-chat-bubble-side="user"], [data-chat-side="user"]')) return { ready:false };
+    const text = content?.textContent || '';
+    const b = item.querySelector(BUTTON);
+    const ready = !!(id && id !== 'message-undefined' && text.trim() && b && visible(b) &&
+      !b.disabled && !b.matches('[aria-disabled="true"], :disabled') &&
+      !b.closest('[aria-busy="true"]') && !item.querySelector('textarea, [contenteditable="true"], [aria-busy="true"]'));
+    return { ready, id, text, button:b };
+  }
+  function blockingReason() {
+    if (document.hidden) return 'Tab hidden';
+    if (!wanted() || route() !== run?.scope || location.pathname !== run?.path) return 'Chat or settings changed';
+    if (DS.state?.bulkChatHistoryLoadActive) return 'History loading';
+    if (DS.isAutoImageJobRunning?.()) return 'Auto IMG job active';
+    if (run && !DS.foregroundWorkCurrent?.(run.owner) && DS.foregroundWorkCurrent) return 'Tab inactive';
+    if (Array.from(document.querySelectorAll(ERROR)).some(visible)) return 'Native generation error';
+    if (Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).some(visible)) return 'Native dialog opened';
+    if (Array.from(document.querySelectorAll('[role="alert"], [data-sonner-toast]')).some(el =>
+      visible(el) && !el.closest(LIST) && /rate.limit|daily limit|generation limit|try again later|quota|failed to generate|something went wrong|too many requests/i.test(el.textContent || ''))) return 'Native limit or error';
+    if (document.querySelector(COMPOSER)?.value?.trim()) return 'Message draft present';
+    return '';
+  }
+  function paint() {
+    if (!panel) return;
+    const active = !!run;
+    const input = panel.querySelector('input');
+    if(input.disabled!==active)input.disabled=active;
+    const start = panel.querySelector('[data-start]');
+    if(start.hidden!==active)start.hidden=active;
+    const text=`▶ ×${count}`;
+    if(start.textContent!==text)start.textContent=text;
+    const cancel = panel.querySelector('[data-cancel]');
+    if(cancel.hidden===active)cancel.hidden=!active;
+    const next = active ? `${run.sent}/${run.total} · ${run.pausedAt !== null?'Paused':run.inFlight?'Waiting':'Ready'}` : status;
+    const label = panel.querySelector('[role="status"]');
+    if (label.textContent !== next) label.textContent = next;
+    if (label.title !== next) label.title = next;
+  }
+  function finish(reason, complete = false) {
+    if (!run) return;
+    const done = run;
+    run = null;
+    if (timer) clearTimeout(timer);
+    timer = 0;
+    listeners?.abort(); listeners = null;
+    status = complete ? `Done · ${done.sent}/${done.total} replies observed` :
+      `${reason} · ${done.sent}/${done.total} pressed${done.inFlight?' (last reply may still finish)':''}`;
+    paint();
+    DS.diagEvent?.('continue-queue', complete?'complete':'stopped', { reason, requested:done.total, pressed:done.sent, confirmed:done.confirmed });
+  }
+  function schedule() { if (run && run.pausedAt === null && !timer) timer = setTimeout(() => {timer=0; tick();}, INTERVAL); }
+  function pauseHidden() {
+    if (!run || run.pausedAt !== null) return;
+    run.pausedAt=Date.now(); run.candidate=null;
+    if (timer) clearTimeout(timer);
+    timer=0; paint();
+    DS.diagEvent?.('continue-queue','paused',{reason:'tab-hidden',requested:run.total,pressed:run.sent,confirmed:run.confirmed});
+  }
+  function resumeVisible() {
+    if (!run || run.pausedAt === null || document.hidden) return;
+    // Keep the original owner and conversation. Explicit runtime suspension, navigation,
+    // or a lost Android ownership token still cancels rather than dispatching a stale run.
+    const reason=blockingReason();
+    if (reason) return finish(reason);
+    const elapsed=Date.now()-run.pausedAt;
+    run.pausedAt=null; run.candidate=null;
+    // Bound a paused sequence too; never start unexpectedly after a long absence.
+    if (elapsed>300000 || Date.now()>run.deadline+300000) return finish('Paused too long');
+    run.deadline+=elapsed;
+    DS.diagEvent?.('continue-queue','resumed',{reason:'tab-visible',requested:run.total,pressed:run.sent,confirmed:run.confirmed});
+    paint(); tick();
+  }
+  function tick() {
+    if (!run) return;
+    if (document.hidden) return pauseHidden();
+    if (run.pausedAt !== null) return resumeVisible();
+    const reason = blockingReason();
+    if (reason) return finish(reason);
+    if (Date.now() > run.deadline) return finish('Timed out waiting for native reply');
+    mount();
+    if (!run) return;
+    const now = snapshot();
+    if (!now.ready) { if (run.inFlight) run.sawBusy = true; run.candidate = null; return schedule(); }
+    if (run.inFlight) {
+      // Reappearance alone is insufficient: a native error or remount may expose the old button.
+      // Require changed reply evidence and either a busy transition or a new native message ID.
+      if ((now.id === run.before.id && now.text === run.before.text) ||
+          (!run.sawBusy && now.id === run.before.id)) { run.candidate=null; return schedule(); }
+    }
+    const t = Date.now();
+    if (!run.candidate || run.candidate.id !== now.id || run.candidate.text !== now.text || run.candidate.button !== now.button) {
+      run.candidate = { id:now.id, text:now.text, button:now.button, at:t };
+      return schedule();
+    }
+    if (t - run.candidate.at < SETTLE) return schedule();
+    if (run.inFlight) {
+      run.confirmed++; run.inFlight=false;
+      if (run.sent >= run.total) return finish('Complete', true);
+    }
+    // Revalidate immediately before the single native click. Never enable a disabled button.
+    const check = snapshot();
+    if (!check.ready || check.button !== now.button || check.id !== now.id || check.text !== now.text) { run.candidate=null; return schedule(); }
+    const finalReason = blockingReason();
+    if (finalReason) return finish(finalReason);
+    run.before = { id:check.id, text:check.text }; run.inFlight=true; run.sawBusy=false; run.candidate=null;
+    run.sent++; run.deadline=Date.now()+TIMEOUT; paint();
+    try { check.button.click(); } catch { return finish('Native Continue click failed'); }
+    schedule();
+  }
+  function start() {
+    if (run || !wanted() || document.hidden) return;
+    run = { scope:route(), path:location.pathname, owner:DS.foregroundWorkToken?.(), total:count, sent:0, confirmed:0, inFlight:false, sawBusy:false, candidate:null, before:null, pausedAt:null, deadline:Date.now()+TIMEOUT };
+    const reason = blockingReason();
+    if (reason) return finish(reason);
+    listeners = new AbortController(); const signal=listeners.signal;
+    document.addEventListener('visibilitychange', () => {if(document.hidden)pauseHidden();else resumeVisible();}, {signal});
+    window.addEventListener('pagehide', () => finish('Page left'), {signal});
+    window.addEventListener('popstate', () => finish('Chat changed'), {signal});
+    document.addEventListener('keydown', e => {if(e.isTrusted && e.key==='Escape')finish('Cancelled');else if(e.isTrusted && e.key==='Enter' && e.target?.matches?.(COMPOSER))finish('Manual action');}, {capture:true,signal});
+    document.addEventListener('input', e => {if(e.isTrusted && !panel?.contains(e.target))finish('Manual input');}, {capture:true,signal});
+    document.addEventListener('click', e => {
+      if (!e.isTrusted || panel?.contains(e.target)) return;
+      if (e.target?.closest?.('button, [role="button"], a[href], [role="menuitem"]')) finish('Manual action');
+    }, {capture:true,signal});
+    paint(); tick();
+  }
+  function makePanel() {
+    const el=document.createElement('div'); el.id=ID; el.dataset.dsOwned='1'; el.className='ds-continue-queue';
+    const input=document.createElement('input'); input.type='number'; input.min='1'; input.max=String(MAX); input.step='1'; input.value=String(count); input.setAttribute('aria-label','Number of Continue presses (1–10)');
+    input.addEventListener('change', () => {count=Math.max(1,Math.min(MAX,Math.trunc(Number(input.value)||3)));input.value=String(count);paint();});
+    const go=document.createElement('button');go.type='button';go.dataset.start='1';go.title='Start a finite sequence of native Continue presses. Each uses normal generation quota.';go.setAttribute('aria-label','Start Continue queue');
+    go.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();if(!e.isTrusted)return;count=Math.max(1,Math.min(MAX,Math.trunc(Number(input.value)||3)));input.value=String(count);start();});
+    const cancel=document.createElement('button');cancel.type='button';cancel.dataset.cancel='1';cancel.textContent='× Stop';cancel.setAttribute('aria-label','Cancel Continue queue');cancel.title='Stop future presses. The current native generation may finish.';cancel.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();finish('Cancelled');});
+    const label=document.createElement('span');label.setAttribute('role','status');label.setAttribute('aria-live','polite');
+    el.append(input,go,cancel,label);return el;
+  }
+  function mount() {
+    if (!wanted()) { DS.removeContinueQueue(); return; }
+    const nextScope=route();
+    if (scope!==nextScope) {if(run)finish('Chat changed');scope=nextScope;status='';}
+    const controls=document.querySelector(CONTROLS);
+    // Mount in a separate compact row above the input row, never INSIDE its
+    // non-wrapping flex layout. Both 4.13.8 captures use this exact container.
+    const row=controls?.parentElement;
+    const host=row?.parentElement;
+    if (!row || !host || !row.closest(BOX) || !row.querySelector(COMPOSER)) {
+      panel?.remove();
+      return;
+    }
+    if (!panel) panel=makePanel();
+    if (panel.parentElement!==host || panel.nextElementSibling!==row) row.before(panel);
+    paint();
+  }
+  DS.isContinueQueueRunning=()=>!!run;
+  DS.applyContinueQueue=mount;
+  DS.removeContinueQueue=()=>{finish('Stopped');panel?.remove();panel=null;scope='';status='';};
+  DS.androidLifecycle?.subscribe?.(()=>{if(run && DS.canStartForegroundWork?.()===false)finish('Tab inactive');});
 })();

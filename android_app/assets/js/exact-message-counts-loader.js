@@ -1,5 +1,22 @@
+// Avoid installing early API/network hooks on per-tab-disabled page loads.
+if (!(() => { try {
+    if (sessionStorage.getItem("ds-qol-tab-paused-v1") !== "1") return false;
+    return !(/dsQol(?:BotStatusWorker|RecommendationWorker|LorebookBackupWorker|ListingRefillWorker|QuickDislikeWorker|QuickLessLikeWorker)=1/i.test(location.search) || /^(?:bot-status|lorebook-backup|recommendation|listing-refill|quick-dislike|less-like)$/.test(String(sessionStorage.getItem("dsQolBackgroundWorkerKind") || "")));
+  } catch { return false; } })()) {
 (() => {
   "use strict";
+
+  const dislikeParams = new URLSearchParams(location.search || "");
+  const dislikeRoute = /^\/chat\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i.exec(location.pathname);
+  if (dislikeParams.get("dsQuickDislike") === "1" && dislikeRoute &&
+      dislikeParams.get("dsQuickBotId")?.toLowerCase() === dislikeRoute[1].toLowerCase() &&
+      !!dislikeParams.get("dsQuickJobId")) return;
+
+  // The dedicated owner-editor backup reads native hydrated controls only.
+  // Do not start unrelated bridges or settings listeners on every editor load.
+  if (/^\/chatbot\/edit\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(location.pathname) &&
+      new URLSearchParams(location.search).get("dsQolBotBackupWorker") === "1") return;
+
 
   const bootstrapParams = new URLSearchParams(location.search || "");
   const botStatusBootstrap = bootstrapParams.get("dsQolBotStatusWorker") === "1";
@@ -52,9 +69,15 @@
       sendState();
       return;
     }
+    const path = "content/exact-message-counts-bridge.js";
+    let url = globalThis.DSQBrowserApiCompat?.extensionUrl?.(path);
+    // Preserve older Android/WebExtension injectors without the helper.
+    if (!url) try { url = globalThis.chrome?.runtime?.getURL?.(path); } catch {}
+    if (!url) try { url = globalThis.browser?.runtime?.getURL?.(path); } catch {}
+    if (!url) return;
     injected = true;
     const script = document.createElement("script");
-    script.src = chrome.runtime.getURL("content/exact-message-counts-bridge.js");
+    script.src = url;
     script.async = false;
     script.dataset.dsQolExactMessageCountsBridge = "1";
     script.addEventListener("load", () => {
@@ -65,7 +88,8 @@
       injected = false;
       script.remove();
     }, { once: true });
-    (document.documentElement || document.head || document).appendChild(script);
+    try { (document.documentElement || document.head || document).appendChild(script); }
+    catch { injected = false; script.remove(); }
   }
 
   function setEnabled(next) {
@@ -75,19 +99,16 @@
   }
 
   function applySettings(settings) {
-    setEnabled(!!(settings?.enabled && (settings?.showExactMessageCounts || settings?.showBotCreationDates)));
+    setEnabled(!!(settings?.enabled && (settings?.showExactMessageCounts || settings?.showBotRatingScores || settings?.showBotCreationDates || settings?.showNewBotBadge)));
   }
 
-  // Install the MAIN-world bridge immediately at document_start. Waiting for
-  // chrome.storage.local.get() creates a race with SpicyChat's initial
-  // Typesense request, which can leave the exact-count cache empty until the
-  // page performs another search. The bridge only observes Typesense responses
-  // that SpicyChat already fetched; the settings still control whether exact
-  // counts and/or creation dates are displayed.
-  injectBridge();
+  // A disabled feature must not install a MAIN-world network bridge.
+  // Enabled users still get the bridge after settings hydrate; an initial
+  // Typesense request may precede that hydration and require a later listing
+  // request before the first count can be shown.
 
   const GRANULAR_SETTING_PREFIX = "dsSettingV1:";
-  const watchedSettingNames = ["enabled", "showExactMessageCounts", "showBotCreationDates"];
+  const watchedSettingNames = ["enabled", "showExactMessageCounts", "showBotRatingScores", "showBotCreationDates", "showNewBotBadge"];
   const watchedSettings = {};
 
   function settingStorageKey(name) { return `${GRANULAR_SETTING_PREFIX}${name}`; }
@@ -115,11 +136,14 @@
     return changed;
   }
 
-  try {
-    chrome.storage.local.get(["settings", ...watchedSettingNames.map(settingStorageKey)], result => applySettings(hydrateWatchedSettings(result || {})));
-    chrome.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== "local" || !applyWatchedChanges(changes)) return;
-      applySettings(watchedSettings);
-    });
-  } catch {}
+  const compat = globalThis.DSQBrowserApiCompat;
+  void compat?.readLocal?.(["settings", ...watchedSettingNames.map(settingStorageKey)]).then(result => {
+    if (result) applySettings(hydrateWatchedSettings(result));
+  }).catch(() => {});
+  compat?.watchLocal?.((changes, areaName) => {
+    if (areaName !== "local" || !applyWatchedChanges(changes)) return;
+    applySettings(watchedSettings);
+  });
 })();
+
+}

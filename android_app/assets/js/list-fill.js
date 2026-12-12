@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -18,6 +19,7 @@
   let refillFavoriteFrameUrl = "";
   let refillFavoriteFrameLoad = null;
   const FALLBACK_PAGE_KEY = "public_characters_alias/sort/_text_match(buckets: 3):desc,num_messages_24h:desc[page]";
+  const FALLBACK_LOREBOOK_PAGE_KEY = "lorebooks_public/sort/_text_match(buckets: 3):desc,createdAt:desc[page]";
   const LAST_HOME_DISCOVERY_URL_KEY = "dsLastHomeDiscoveryUrl";
   const LISTING_REFILL_WORKER = (() => {
     try { return new URLSearchParams(location.search || "").get("dsListingRefill") === "1"; }
@@ -129,7 +131,29 @@
     refillFavoriteFrameLoad = null;
   }
 
+  function clearJoinedGrid(parent) {
+    if (!parent) return;
+    parent.removeAttribute("data-ds-refill-joined");
+    parent.style.removeProperty("--ds-refill-columns");
+    parent.style.removeProperty("--ds-refill-gap");
+    for (const child of parent.children) child.removeAttribute("data-ds-refill-native");
+  }
+  function syncJoinedGrid(nativeGrid, extra) {
+    const parent = nativeGrid?.parentElement;
+    if (!parent || extra?.parentElement !== parent || parent.children.length !== 2 ||
+        nativeGrid.nextElementSibling !== extra || !nativeGrid.style.gridTemplateColumns ||
+        parent.closest('[role="dialog"], [data-testid="DiscoverRowTrack-ScrollArea"]')) {
+      if (parent?.hasAttribute("data-ds-refill-joined")) clearJoinedGrid(parent);
+      return;
+    }
+    const cols=nativeGrid.style.gridTemplateColumns,gap=nativeGrid.style.gap||'12px';
+    if(parent.style.getPropertyValue('--ds-refill-columns')!==cols)parent.style.setProperty('--ds-refill-columns',cols);
+    if(parent.style.getPropertyValue('--ds-refill-gap')!==gap)parent.style.setProperty('--ds-refill-gap',gap);
+    if(nativeGrid.dataset.dsRefillNative!=='1')nativeGrid.dataset.dsRefillNative='1';
+    if(parent.dataset.dsRefillJoined!=='1')parent.dataset.dsRefillJoined='1';
+  }
   function removeExtraCards() {
+    document.querySelectorAll('[data-ds-refill-joined="1"]').forEach(clearJoinedGrid);
     document.querySelectorAll(`.${EXTRA_GRID_CLASS}`).forEach(grid => grid.remove());
     removeRefillFavoriteFrame();
   }
@@ -228,6 +252,8 @@
     if (DS.isSingleChatPage?.()) return false;
     if (DS.isChatListPage?.()) return false;
     if (DS.isBotProfilePage?.()) return false;
+    if (DS.isFullFavoritesActive?.() || DS.isLaterFavoritesTabActive?.() ||
+        document.querySelector('[data-testid="FavoritesSelectBar-FloatingBar"]')) return false;
     if (DS.isFavoriteBotsPage?.() && DS.state.settings.neverHideFavorites !== false) return false;
     // Do not show Fill now on unrelated pages such as Persona/editor screens.
     // A real refill target needs an actual bot-card grid or listing pagination.
@@ -235,9 +261,18 @@
   }
 
   function uniqueTargets() {
-    const cards = DS.collectCards?.() || [];
     const targets = new Set();
 
+    if (listingKindForUrl() === "lorebook") {
+      const grid = cardGridInDocument(document);
+      if (!grid) return [];
+      for (const wrapper of wrappersFromFetchedDocument(document)) {
+        if (wrapper) targets.add(wrapper);
+      }
+      return [...targets];
+    }
+
+    const cards = DS.collectCards?.() || [];
     for (const { card } of cards) {
       const target = DS.getBestHideTarget?.(card) || card;
       if (target) targets.add(target);
@@ -304,8 +339,21 @@
 
   function listingNoResults() {
     const listing = document.querySelector("[data-testid='SearchClientCharacterListing']");
-    if (!listing) return false;
-    return /\bNo Results Found\b/i.test(listing.textContent || "");
+    if (listing && /\bNo Results Found\b/i.test(listing.textContent || "")) return true;
+    if (listingKindForUrl() === "lorebook") {
+      const text = String((document.querySelector("main, [role='main']") || document.body)?.textContent || "");
+      return /\b(?:No Results Found|0 results found)\b/i.test(text);
+    }
+    return false;
+  }
+
+  function isLorebookExploreUrl(urlLike = location.href) {
+    try {
+      const url = new URL(urlLike, location.href);
+      return /^\/lorebooks\/explore(?:\/|$)/i.test(url.pathname);
+    } catch {
+      return /^\/lorebooks\/explore(?:\/|$)/i.test(String(location.pathname || ""));
+    }
   }
 
   function pageKeyForUrl(url) {
@@ -313,11 +361,12 @@
       if (/\[page\]$/i.test(key)) return key;
     }
     for (const key of url.searchParams.keys()) {
-      if (!key.toLowerCase().includes("public_characters_alias")) continue;
+      const lower = key.toLowerCase();
+      if (!lower.includes("public_characters_alias") && !lower.includes("lorebooks_public")) continue;
       const bracket = key.indexOf("[");
       if (bracket > 0) return `${key.slice(0, bracket)}[page]`;
     }
-    return FALLBACK_PAGE_KEY;
+    return isLorebookExploreUrl(url.href) ? FALLBACK_LOREBOOK_PAGE_KEY : FALLBACK_PAGE_KEY;
   }
 
   function canonicalListingSignature(urlLike = location.href) {
@@ -337,7 +386,7 @@
       return keyOrder || String(left[1]).localeCompare(String(right[1]));
     });
 
-    return JSON.stringify(entries);
+    return JSON.stringify([url.origin, url.pathname, entries]);
   }
 
   function nativeTagRulesFromUrl(urlLike = location.href) {
@@ -363,8 +412,13 @@
     return { include: unique(include), exclude: unique(exclude) };
   }
 
+  let cachedNativeTagUrl='',cachedNativeTagRules=null;
   function currentNativeTagRules() {
-    return nativeTagRulesFromUrl(location.href);
+    const href=location.href;
+    if(cachedNativeTagRules && cachedNativeTagUrl===href)return cachedNativeTagRules;
+    cachedNativeTagUrl=href;
+    cachedNativeTagRules=nativeTagRulesFromUrl(href);
+    return cachedNativeTagRules;
   }
 
   function metadataTagSet(meta, wrapper) {
@@ -379,6 +433,9 @@
   }
 
   function nativeTagRejection(meta, wrapper, rules = currentNativeTagRules()) {
+    // Most listings have no native tag refinements. Avoid examining every
+    // candidate card's buttons in that case (especially on refill pages).
+    if(!(rules?.include?.length || rules?.exclude?.length))return '';
     const tags = metadataTagSet(meta, wrapper);
     if (!tags.size) return "";
 
@@ -386,8 +443,8 @@
     if (excluded) return `excluded tag "${excluded}"`;
 
     const includes = rules.include || [];
-    if (includes.length && !includes.some(tag => tags.has(String(tag).toLocaleLowerCase()))) {
-      return `missing included tag (${includes.join(" / ")})`;
+    if (includes.length && !includes.every(tag => tags.has(String(tag).toLocaleLowerCase()))) {
+      return `missing required included tag (${includes.filter(tag => !tags.has(String(tag).toLocaleLowerCase())).join(" + ")})`;
     }
     return "";
   }
@@ -428,6 +485,25 @@
     return DS.botIdFromHref?.(link?.href || "") || DS.chatIdFromHref?.(link?.href || "") || "";
   }
 
+  function lorebookIdFromLink(link) {
+    const href = String(link?.href || link?.getAttribute?.("href") || "");
+    return href.match(/\/lorebook\/([0-9a-f-]{20,})(?:[/?#]|$)/i)?.[1]?.toLowerCase?.() || "";
+  }
+
+  function listingKindForUrl(urlLike = location.href) {
+    return isLorebookExploreUrl(urlLike) ? "lorebook" : "bot";
+  }
+
+  function listingLinkSelector(kind = listingKindForUrl()) {
+    return kind === "lorebook"
+      ? "a[href*='/lorebook/']"
+      : "a[href*='/chat/'], a[href*='/chatbot/']";
+  }
+
+  function listingIdFromLink(link, kind = listingKindForUrl()) {
+    return kind === "lorebook" ? lorebookIdFromLink(link) : botIdFromLink(link);
+  }
+
   function currentBotIds() {
     const ids = new Set();
     for (const anchor of document.querySelectorAll("a[href*='/chat/'], a[href*='/chatbot/']")) {
@@ -437,17 +513,30 @@
     return ids;
   }
 
+  function currentListingIds(kind = listingKindForUrl()) {
+    if (kind !== "lorebook") return currentBotIds();
+    const ids = new Set();
+    for (const anchor of document.querySelectorAll(listingLinkSelector(kind))) {
+      const id = listingIdFromLink(anchor, kind);
+      if (id) ids.add(id);
+    }
+    return ids;
+  }
+
   function removeDuplicateExtraCards() {
     const extras = [...document.querySelectorAll(`[${EXTRA_CARD_ATTR}="1"]`)];
     if (!extras.length) return 0;
+
+    const kind = listingKindForUrl();
+    const selector = listingLinkSelector(kind);
 
     // Refill cards can be appended before SpicyChat finishes mounting its own
     // next batch. If the native card later appears, prefer the native React card
     // (it keeps all of SpicyChat's handlers) and remove the temporary refill copy.
     const nativeIds = new Set();
-    for (const anchor of document.querySelectorAll("a[href*='/chat/'], a[href*='/chatbot/']")) {
+    for (const anchor of document.querySelectorAll(selector)) {
       if (anchor.closest?.(`[${EXTRA_CARD_ATTR}="1"]`)) continue;
-      const id = botIdFromLink(anchor);
+      const id = listingIdFromLink(anchor, kind);
       if (id) nativeIds.add(id);
     }
 
@@ -455,8 +544,8 @@
     let removed = 0;
     for (const extra of extras) {
       if (!extra.classList.contains("ds-autofill-extra-card")) extra.classList.add("ds-autofill-extra-card");
-      const identity = extra.querySelector?.("a[href*='/chat/'], a[href*='/chatbot/']");
-      const id = botIdFromLink(identity);
+      const identity = extra.querySelector?.(selector);
+      const id = listingIdFromLink(identity, kind);
       if (!id) continue;
       if (nativeIds.has(id) || seenExtraIds.has(id)) {
         extra.remove();
@@ -467,7 +556,7 @@
     }
 
     document.querySelectorAll(`.${EXTRA_GRID_CLASS}`).forEach(grid => {
-      if (!grid.querySelector(`[${EXTRA_CARD_ATTR}="1"]`)) grid.remove();
+      if (!grid.querySelector(`[${EXTRA_CARD_ATTR}="1"]`)) { clearJoinedGrid(grid.parentElement); grid.remove(); }
     });
 
     if (removed) {
@@ -482,37 +571,43 @@
 
   DS.removeDuplicateListingRefillCards = removeDuplicateExtraCards;
 
-  function directBotLinksForGrid(grid) {
-    return [...grid.querySelectorAll("a[href*='/chat/'], a[href*='/chatbot/']")].filter(anchor => {
-      const href = String(anchor.getAttribute("href") || "");
-      if (!/\/(?:chat|chatbot)\/[0-9a-f-]{20,}/i.test(href)) return false;
+  function directListingLinksForGrid(grid, kind = listingKindForUrl(grid?.ownerDocument?.location?.href || location.href)) {
+    const selector = listingLinkSelector(kind);
+    return [...grid.querySelectorAll(selector)].filter(anchor => {
+      const id = listingIdFromLink(anchor, kind);
+      if (!id) return false;
       // SpicyChat's page shell is itself a CSS grid and contains the entire
       // listing farther down. Only count links whose nearest grid is this one,
       // otherwise the outer app-shell grid can tie the real card grid and be
-      // selected by mistake. Accept both chat and profile links so a card-layout
-      // change that drops one of those anchors does not break Refill detection.
+      // selected by mistake.
       return anchor.closest?.("div.grid") === grid;
     });
   }
 
   function cardGridInDocument(doc = document) {
+    const kind = listingKindForUrl(doc?.location?.href || location.href);
     const grids = [...doc.querySelectorAll("div.grid")]
-      .map(grid => ({ grid, links: directBotLinksForGrid(grid) }))
+      .filter(grid => !grid.classList.contains(EXTRA_GRID_CLASS) && !grid.closest(`[${EXTRA_CARD_ATTR}="1"], [role="dialog"], #ds-favorites-later-panel, #ds-favorites-full-panel`))
+      .map(grid => ({ grid, links: directListingLinksForGrid(grid, kind) }))
       .filter(entry => entry.links.length >= 3);
     grids.sort((a, b) => b.links.length - a.links.length);
     return grids[0]?.grid || null;
   }
 
   function extraGrid() {
-    let grid = document.querySelector(`.${EXTRA_GRID_CLASS}`);
-    if (grid) return grid;
     const nativeGrid = cardGridInDocument(document);
     if (!nativeGrid) return null;
+    let grid = document.querySelector(`.${EXTRA_GRID_CLASS}`);
+    if (grid && grid.parentElement !== nativeGrid.parentElement) {
+      clearJoinedGrid(grid.parentElement); grid.remove(); grid = null;
+    }
+    if (grid) { syncJoinedGrid(nativeGrid, grid); return grid; }
     grid = document.createElement("div");
     grid.className = `${nativeGrid.className || "grid"} ${EXTRA_GRID_CLASS}`.trim();
     grid.style.cssText = nativeGrid.style.cssText;
     grid.dataset.dsAutofillSource = "pagination";
     nativeGrid.insertAdjacentElement("afterend", grid);
+    syncJoinedGrid(nativeGrid, grid);
     return grid;
   }
 
@@ -530,15 +625,19 @@
   function wrappersFromFetchedDocument(doc) {
     const grid = cardGridInDocument(doc);
     if (!grid) return [];
+    const kind = listingKindForUrl(doc?.location?.href || location.href);
+    const selector = listingLinkSelector(kind);
     const out = [];
     const seen = new Set();
 
-    for (const anchor of grid.querySelectorAll("a[href*='/chat/'], a[href*='/chatbot/']")) {
-      const href = String(anchor.getAttribute("href") || "");
-      if (!/\/(?:chat|chatbot)\/[0-9a-f-]{20,}/i.test(href)) continue;
+    for (const anchor of grid.querySelectorAll(selector)) {
+      if (!listingIdFromLink(anchor, kind)) continue;
       const card = anchor.closest("div.relative.group.rounded-xl") || anchor.closest("div[class*='rounded-xl']");
       if (!card) continue;
-      const wrapper = card.parentElement && card.parentElement.parentElement === grid ? card.parentElement : card;
+      // Serialize the actual grid item, not just a nested card's content.
+      let wrapper = card;
+      while (wrapper.parentElement && wrapper.parentElement !== grid && grid.contains(wrapper.parentElement)) wrapper = wrapper.parentElement;
+      if (wrapper.parentElement !== grid) continue;
       if (seen.has(wrapper)) continue;
       seen.add(wrapper);
       out.push(wrapper);
@@ -557,17 +656,21 @@
   }
 
   function extractCardMetadata(wrapper, baseUrl = location.href) {
-    const chat = wrapper?.querySelector?.("a[href*='/chat/']");
-    const profile = wrapper?.querySelector?.("a[href*='/chatbot/']");
+    const lorebook = wrapper?.querySelector?.("a[href*='/lorebook/']");
+    const kind = lorebook ? "lorebook" : "bot";
+    const chat = kind === "bot" ? wrapper?.querySelector?.("a[href*='/chat/']") : null;
+    const profile = kind === "bot" ? wrapper?.querySelector?.("a[href*='/chatbot/']") : lorebook;
     const creator = wrapper?.querySelector?.("a[href*='/creator/']");
     const image = wrapper?.querySelector?.("img[src]");
-    const id = botIdFromLink(chat || profile);
+    const id = kind === "lorebook" ? lorebookIdFromLink(lorebook) : botIdFromLink(chat || profile);
     const tags = [...(wrapper?.querySelectorAll?.("button") || [])]
       .filter(isNativeTagPillButton)
       .map(button => String(button.getAttribute("aria-label") || button.textContent || "").replace(/\s+/g, " ").trim())
       .filter(Boolean);
     const uniqueTags = [...new Set(tags)];
-    const titleLink = wrapper?.querySelector?.("a[aria-label^='chat-with-'][title], a[href*='/chat/'][title]");
+    const titleLink = kind === "lorebook"
+      ? (wrapper?.querySelector?.("a[aria-label^='chat-with-'][href*='/lorebook/']") || lorebook)
+      : wrapper?.querySelector?.("a[aria-label^='chat-with-'][title], a[href*='/chat/'][title]");
     const descCandidates = [...(wrapper?.querySelectorAll?.("p") || [])]
       .filter(node => !node.closest("a[href*='/creator/']"))
       .filter(node => !node.closest("button"))
@@ -576,16 +679,39 @@
     const absolute = href => {
       try { return href ? new URL(href, baseUrl).href : ""; } catch { return String(href || ""); }
     };
+
+    let entryCount = 0;
+    if (kind === "lorebook") {
+      for (const el of wrapper?.querySelectorAll?.("p, span") || []) {
+        const value = String(el.textContent || "").trim();
+        if (!/^\d{1,6}$/.test(value)) continue;
+        if (el.parentElement?.querySelector?.("svg.lucide-book-open, svg[class*='lucide-book-open']")) {
+          entryCount = Number(value) || 0;
+          break;
+        }
+      }
+    }
+
+    const name = String(
+      titleLink?.getAttribute?.("title") ||
+      image?.getAttribute?.("alt") ||
+      titleLink?.getAttribute?.("aria-label")?.replace(/^chat-with-/i, "") ||
+      titleLink?.textContent ||
+      ""
+    ).replace(/\s+/g, " ").trim();
+
     return {
+      kind,
       id,
-      name: String(titleLink?.getAttribute("title") || titleLink?.textContent || "").replace(/\s+/g, " ").trim(),
+      name,
       creator: String(creator?.textContent || "").replace(/\s+/g, " ").trim(),
       creatorUrl: absolute(creator?.getAttribute("href")),
       chatUrl: absolute(chat?.getAttribute("href")),
       profileUrl: absolute(profile?.getAttribute("href")),
       image: absolute(image?.getAttribute("src")),
       tags: uniqueTags.slice(0, 40),
-      description: descCandidates.find(text => text.length > 2 && !uniqueTags.includes(text)) || ""
+      description: descCandidates.find(value => value.length > 2 && value !== name && !uniqueTags.includes(value)) || "",
+      entryCount
     };
   }
 
@@ -710,12 +836,13 @@
     await DS.saveFavoriteBots?.(store);
   }
 
-  function refillFavoriteCardInDocument(doc, botId) {
-    const id = String(botId || "").trim();
+  function refillFavoriteCardInDocument(doc, itemId) {
+    const id = String(itemId || "").trim();
     if (!id || !doc?.querySelectorAll) return null;
-    for (const anchor of doc.querySelectorAll("a[href*='/chat/'], a[href*='/chatbot/']")) {
-      if (botIdFromLink(anchor) !== id) continue;
-      const card = anchor.closest("div.relative.group.rounded-xl") || anchor.closest("div[class*='rounded-xl']") || DS.getCardFromChatLink?.(anchor);
+    const kind = listingKindForUrl(doc?.location?.href || location.href);
+    for (const anchor of doc.querySelectorAll(listingLinkSelector(kind))) {
+      if (listingIdFromLink(anchor, kind) !== id) continue;
+      const card = anchor.closest("div.relative.group.rounded-xl") || anchor.closest("div[class*='rounded-xl']") || (kind === "bot" ? DS.getCardFromChatLink?.(anchor) : null);
       if (findFavoriteActionButton(card)) return card;
     }
     return null;
@@ -775,6 +902,18 @@
     return frame;
   }
 
+  function nativeFavoriteRequestError(doc) {
+    // Only inspect native error toasts. Never infer success from HTTP 200 or
+    // from the card's optimistic React state when an error is visible.
+    const nodes = doc?.querySelectorAll?.('[role="alert"], [data-sonner-toast], [data-testid*="toast"], [class*="Toastify__toast"]') || [];
+    for (const node of nodes) {
+      const message = String(node?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 500);
+      if (/character favorite limit exceeded|favorite limit exceeded|maximum (?:number of )?favorites/i.test(message)) return "favorite-limit-exceeded";
+      if (/too many requests|rate limit exceeded/i.test(message)) return "rate-limited";
+    }
+    return "";
+  }
+
   async function syncRefillFavoriteInFrame({ sourceUrl, botId, active }) {
     const frame = await ensureRefillFavoriteFrame(sourceUrl);
     const started = Date.now();
@@ -802,6 +941,8 @@
       await DS.sleep?.(140);
       let doc = null;
       try { doc = frame.contentDocument; } catch {}
+      const requestError = nativeFavoriteRequestError(doc);
+      if (requestError) return { ok: false, status: requestError };
       const currentCard = refillFavoriteCardInDocument(doc, botId) || card;
       const currentButton = findFavoriteActionButton(currentCard) || button;
       if (favoriteButtonLooksActive(currentButton) === !!active) {
@@ -811,7 +952,7 @@
     return { ok: false, status: active ? "favorite-timeout" : "unfavorite-timeout" };
   }
 
-  function wireRefillFavoriteButton(root, id, sourceUrl) {
+  function wireRefillFavoriteButton(root, id, sourceUrl, kind = listingKindForUrl(sourceUrl)) {
     const button = findFavoriteActionButton(root);
     if (!button) return;
 
@@ -846,18 +987,25 @@
             targetActive,
             targetActive ? "Favorited on SpicyChat" : "Removed from SpicyChat Favorites"
           );
-          if (targetActive) {
+          if (targetActive && kind === "bot") {
             const anchor = root.querySelector("a[href*='/chat/'], a[href*='/chatbot/']");
             await rememberRefillFavoriteLocally(id, root, anchor);
           }
-          DS.setQuickStatus?.(targetActive ? "Bot favorited." : "Bot removed from Favorites.");
+          const label = kind === "lorebook" ? "Lorebook" : "Bot";
+          DS.setQuickStatus?.(targetActive ? `${label} favorited.` : `${label} removed from Favorites.`);
         } else {
           setRefillFavoriteVisual(button, previousActive, `Could not ${targetActive ? "favorite" : "unfavorite"}: ${response?.status || "helper failed"}`);
-          DS.setQuickStatus?.(`Could not ${targetActive ? "favorite" : "unfavorite"} filled bot: ${response?.status || "helper failed"}`);
+          const label = kind === "lorebook" ? "Lorebook" : "bot";
+          const friendlyError = response?.status === "favorite-limit-exceeded"
+            ? "SpicyChat's favorite limit was reached. Remove a favorite before adding another."
+            : response?.status === "rate-limited" ? "SpicyChat is rate-limiting favorite actions. Try again later."
+            : `Could not ${targetActive ? "favorite" : "unfavorite"} filled ${label}: ${response?.status || "helper failed"}`;
+          DS.setQuickStatus?.(friendlyError);
         }
       } catch (error) {
         setRefillFavoriteVisual(button, previousActive, `Could not ${targetActive ? "favorite" : "unfavorite"}: ${error?.message || "helper failed"}`);
-        DS.setQuickStatus?.(`Could not update filled bot favorite: ${error?.message || "helper failed"}`);
+        const label = kind === "lorebook" ? "Lorebook" : "bot";
+        DS.setQuickStatus?.(`Could not update filled ${label} favorite: ${error?.message || "helper failed"}`);
       } finally {
         button.disabled = false;
       }
@@ -878,6 +1026,8 @@
     const started = Date.now();
     while (Date.now() - started < 9000) {
       await DS.sleep?.(180);
+      const error = nativeFavoriteRequestError(document);
+      if (error) return { ok: false, status: error };
       const currentCard = workerCardForBotId(botId) || card;
       const currentButton = findFavoriteActionButton(currentCard) || button;
       if (favoriteButtonLooksActive(currentButton)) return { ok: true, status: "favorited" };
@@ -896,7 +1046,7 @@
         if (attr.name.startsWith("data-ds-")) node.removeAttribute(attr.name);
       });
     }
-    root.querySelectorAll(".ds-card-block-button, .ds-listing-refill-button, [id^='ds-qol-']").forEach(el => el.remove());
+    root.querySelectorAll(".ds-card-block-button, .ds-lorebook-block-button, .ds-listing-refill-button, [id^='ds-qol-']").forEach(el => el.remove());
   }
 
   function wrapperFromHtml(html) {
@@ -910,7 +1060,10 @@
     if (!wrapper) return null;
 
     // Do not append an arbitrary serialized element if SpicyChat/helper output
-    // changes unexpectedly. A refill payload must still identify a bot card.
+    // changes unexpectedly. A refill payload must still identify a bot or
+    // Public Lorebook card.
+    const lorebook = wrapper.querySelector?.("a[href*='/lorebook/']");
+    if (lorebook && lorebookIdFromLink(lorebook)) return wrapper;
     const identityLink = wrapper.querySelector?.("a[href*='/chat/'], a[href*='/chatbot/']");
     if (!botIdFromLink(identityLink)) return null;
     return wrapper;
@@ -922,15 +1075,16 @@
   }
 
   function hardBlockRefillReason(reason) {
-    return /^(?:blocked bot(?: id)?|blocked word|blocked tag|blocked creator):?/i.test(String(reason || ""));
+    return /^(?:blocked bot(?: id)?|blocked word|blocked tag|blocked creator|blocked lorebook(?: id| word| tag| creator)?):?/i.test(String(reason || ""));
   }
 
   function rejectionBucket(reason, kind = "") {
     const value = String(reason || "").toLowerCase();
-    if (/^blocked bot(?: id)?:/.test(value)) return "blockedBotRejected";
-    if (/^blocked creator:/.test(value)) return "blockedCreatorRejected";
-    if (/^blocked word:/.test(value)) return "blockedWordRejected";
-    if (/^blocked tag:/.test(value) || /excluded tag|missing included tag/.test(value)) return "blockedTagRejected";
+    if (/^blocked bot(?: id)?:/.test(value) || /^blocked lorebook id:/.test(value)) return "blockedBotRejected";
+    if (/^blocked creator:/.test(value) || /^blocked lorebook creator:/.test(value)) return "blockedCreatorRejected";
+    if (/^blocked word:/.test(value) || /^blocked lorebook word:/.test(value)) return "blockedWordRejected";
+    if (/^community theme:/.test(value)) return "archiveThemeRejected";
+    if (/^blocked tag:/.test(value) || /^blocked lorebook tag:/.test(value) || /excluded tag|missing included tag/.test(value)) return "blockedTagRejected";
     if (/^language:/.test(value)) return "languageRejected";
     if (/opened chat/.test(value)) return "openedRejected";
     if (/saved for later/.test(value)) return "laterRejected";
@@ -950,21 +1104,23 @@
   }
 
   function classifyLiveHiddenReason(reason) {
-    return rejectionBucket(String(reason || "").replace(/^card:/i, "").trim());
+    return rejectionBucket(String(reason || "").replace(/^card:/i, "").replace(/^lorebook:block:/i, "").trim());
   }
 
   function liveListingFilterCounts() {
     const out = {
       total: 0, blockedBotRejected: 0, blockedCreatorRejected: 0, blockedWordRejected: 0,
-      blockedTagRejected: 0, languageRejected: 0, openedRejected: 0, laterRejected: 0,
+      blockedTagRejected: 0, archiveThemeRejected: 0, languageRejected: 0, openedRejected: 0, laterRejected: 0,
       notInterestedRejected: 0, smartFilterRejected: 0, otherRejected: 0
     };
     const seen = new Set();
+    const kind = listingKindForUrl();
+    const selector = listingLinkSelector(kind);
     for (const target of document.querySelectorAll("[data-ds-hidden='1'], .ds-smart-filter-hidden")) {
       if (target.closest?.("#ds-qol-panel")) continue;
-      const link = target.querySelector?.("a[href*='/chat/'], a[href*='/chatbot/']");
+      const link = target.querySelector?.(selector);
       if (!link) continue;
-      const id = botIdFromLink(link);
+      const id = listingIdFromLink(link, kind);
       const key = id || target;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -1003,19 +1159,23 @@
     const live = liveListingFilterCounts();
     const stats = runStats();
     const total = live.total + Number(stats.filtered || 0);
-    let text = ` · QoL: ${total} bot${total === 1 ? "" : "s"} blocked/filtered`;
+    const lorebooks = listingKindForUrl() === "lorebook";
+    const noun = lorebooks ? `Lorebook${total === 1 ? "" : "s"}` : `bot${total === 1 ? "" : "s"}`;
+    let text = ` · QoL: ${total} ${noun} blocked/filtered`;
     if (settings.showListingFilterStatsDetails) {
       const sum = key => Number(live[key] || 0) + Number(stats[key] || 0);
       const bots = sum("blockedBotRejected");
       const creators = sum("blockedCreatorRejected");
       const tagsWords = sum("blockedTagRejected") + sum("blockedWordRejected");
+      const archiveThemes = sum("archiveThemeRejected");
       const language = sum("languageRejected");
       const savedOpened = sum("openedRejected") + sum("laterRejected") + sum("notInterestedRejected");
       const smartOther = sum("smartFilterRejected") + sum("otherRejected");
       const parts = [
-        bots ? `${bots} blocked bot${bots === 1 ? "" : "s"}` : "",
+        bots ? `${bots} blocked ${lorebooks ? `Lorebook${bots === 1 ? "" : "s"}` : `bot${bots === 1 ? "" : "s"}`}` : "",
         creators ? `${creators} creator${creators === 1 ? "" : "s"}` : "",
         tagsWords ? `${tagsWords} tag/word` : "",
+        archiveThemes ? `${archiveThemes} Archive theme${archiveThemes === 1 ? "" : "s"}` : "",
         language ? `${language} language` : "",
         savedOpened ? `${savedOpened} opened/saved` : "",
         smartOther ? `${smartOther} other` : ""
@@ -1023,7 +1183,17 @@
       if (parts.length) text += ` (${parts.join(", ")})`;
     }
     if (badge.textContent !== text) badge.textContent = text;
-    badge.title = "QoL-hidden cards currently on this listing plus Listing Refill candidates rejected before insertion.";
+    const archiveReasons = [];
+    if (DS.state?.settings?.archiveCommunityThemesEnabled && live.archiveThemeRejected) {
+      for (const target of document.querySelectorAll('[data-ds-reason^="card:community theme:"]')) {
+        const value = String(target.dataset?.dsReason || '').replace(/^card:community theme:/, '').trim();
+        if (value && !archiveReasons.includes(value)) archiveReasons.push(value);
+        if (archiveReasons.length >= 8) break;
+      }
+    }
+    const tooltip = "QoL-hidden cards currently on this listing plus Listing Refill candidates rejected before insertion." +
+      (archiveReasons.length ? `\nArchive evidence (reviewed/candidate labels are not interchangeable):\n${archiveReasons.join('\n')}` : "");
+    if (badge.title !== tooltip) badge.title = tooltip;
   }
 
   DS.updateListingFilterStats = updateListingFilterStats;
@@ -1075,8 +1245,13 @@
 
   function fastMetadataRejection(meta, known, rejectedIds, nativeRules) {
     const id = String(meta?.id || "").trim();
-    if (id && (known.has(id) || rejectedIds.has(id))) return { kind: "duplicate", reason: "duplicate bot id", id };
-    if (id && DS.state.blockedBotIdSet?.has(id)) return { kind: "blocked", reason: `blocked bot id: ${id}`, id };
+    const kind = String(meta?.kind || listingKindForUrl());
+    if (id && (known.has(id) || rejectedIds.has(id))) {
+      return { kind: "duplicate", reason: kind === "lorebook" ? "duplicate Lorebook id" : "duplicate bot id", id };
+    }
+    if (kind !== "lorebook" && id && DS.state.blockedBotIdSet?.has(id) && DS.pendingBlockedBotAdds?.get(id)?.state !== "pending") {
+      return { kind: "blocked", reason: `blocked bot id: ${id}`, id };
+    }
 
     const nativeReason = nativeTagRejection(meta, null, nativeRules);
     if (nativeReason) return { kind: "native", reason: nativeReason, id };
@@ -1120,6 +1295,12 @@
     const nativeReason = nativeTagRejection(meta, wrapper, nativeRules);
     if (nativeReason) return { kind: "native", reason: nativeReason };
 
+    const itemKind = String(meta?.kind || (lorebookIdFromLink(link) ? "lorebook" : "bot"));
+    if (itemKind === "lorebook") {
+      const lorebookReason = DS.getPublicLorebookBlockReason?.(meta || extractCardMetadata(wrapper)) || "";
+      return lorebookReason ? { kind: "blocked", reason: lorebookReason } : null;
+    }
+
     const cardReason = DS.shouldHideCard?.(wrapper, link, {
       discovery: true,
       home: refillHomeContext(),
@@ -1134,6 +1315,15 @@
     const smartReason = DS.getSmartFilterRefillRejection?.(wrapper, link) || "";
     if (smartReason) return { kind: "smart", reason: smartReason };
     return null;
+  }
+
+  async function applyPostRefillFilters() {
+    if (listingKindForUrl() === "lorebook") {
+      await DS.applyPublicLorebookQoL?.();
+      return;
+    }
+    await DS.applyCardHiding?.({ force: true });
+    await DS.applySmartFilterPresets?.();
   }
 
   function refillCandidateCacheStore() {
@@ -1213,7 +1403,7 @@
     const host = extraGrid();
     if (!host) return 0;
 
-    const known = currentBotIds();
+    const known = currentListingIds();
     const rejectedIds = DS.state.autoFillRejectedBotIds instanceof Set
       ? DS.state.autoFillRejectedBotIds
       : (DS.state.autoFillRejectedBotIds = new Set());
@@ -1251,8 +1441,9 @@
       const resolvedMeta = meta || extractCardMetadata(wrapper, payload.baseUrl || location.href);
       stripWorkerArtifacts(wrapper);
 
-      const link = wrapper.querySelector("a[href*='/chat/'], a[href*='/chatbot/']");
-      const id = botIdFromLink(link);
+      const kind = String(resolvedMeta?.kind || listingKindForUrl(payload.baseUrl || location.href));
+      const link = wrapper.querySelector(listingLinkSelector(kind));
+      const id = listingIdFromLink(link, kind);
       if (!id) continue;
       if (known.has(id) || rejectedIds.has(id)) {
         stats.duplicates = Number(stats.duplicates || 0) + 1;
@@ -1284,13 +1475,13 @@
         if (button === favoriteButton || isNativeTagPillButton(button)) return;
         button.remove();
       });
-      stats.tagsRestored += ensureTagPillsFromMetadata(clone, resolvedMeta);
+      if (kind !== "lorebook") stats.tagsRestored += ensureTagPillsFromMetadata(clone, resolvedMeta);
       clone.querySelectorAll("svg.lucide-ellipsis-vertical").forEach(svg => {
         const shell = svg.closest("div.relative");
         if (shell && !shell.querySelector("a[href]") && !shell.querySelector("button")) shell.remove();
         else svg.remove();
       });
-      wireRefillFavoriteButton(clone, id, payload.baseUrl || location.href);
+      wireRefillFavoriteButton(clone, id, payload.baseUrl || location.href, kind);
 
       stats.domNodesCreated = Number(stats.domNodesCreated || 0) + 1 + clone.querySelectorAll("*").length;
       host.appendChild(clone);
@@ -1313,8 +1504,7 @@
     }
 
     DS.bumpDomRevision?.();
-    await DS.applyCardHiding?.({ force: true });
-    await DS.applySmartFilterPresets?.();
+    await applyPostRefillFilters();
 
     let postRejected = 0;
     for (const clone of inserted) {
@@ -1427,7 +1617,7 @@
       return 0;
     }
 
-    const known = currentBotIds();
+    const known = currentListingIds();
     const rejectedIds = DS.state.autoFillRejectedBotIds instanceof Set
       ? DS.state.autoFillRejectedBotIds
       : (DS.state.autoFillRejectedBotIds = new Set());
@@ -1472,8 +1662,9 @@
       const meta = payload.meta || extractCardMetadata(wrapper, response.baseUrl || url);
       stripWorkerArtifacts(wrapper);
 
-      const link = wrapper.querySelector("a[href*='/chat/'], a[href*='/chatbot/']");
-      const id = botIdFromLink(link);
+      const kind = String(meta?.kind || listingKindForUrl(response.baseUrl || url));
+      const link = wrapper.querySelector(listingLinkSelector(kind));
+      const id = listingIdFromLink(link, kind);
       if (!id) continue;
       if (known.has(id) || rejectedIds.has(id)) {
         stats.duplicates = Number(stats.duplicates || 0) + 1;
@@ -1518,7 +1709,7 @@
         if (button === favoriteButton || isNativeTagPillButton(button)) return;
         button.remove();
       });
-      stats.tagsRestored += ensureTagPillsFromMetadata(clone, meta);
+      if (kind !== "lorebook") stats.tagsRestored += ensureTagPillsFromMetadata(clone, meta);
 
       clone.querySelectorAll("svg.lucide-ellipsis-vertical").forEach(svg => {
         const shell = svg.closest("div.relative");
@@ -1526,7 +1717,7 @@
         else svg.remove();
       });
 
-      wireRefillFavoriteButton(clone, id, response.baseUrl || url);
+      wireRefillFavoriteButton(clone, id, response.baseUrl || url, kind);
       stats.domNodesCreated = Number(stats.domNodesCreated || 0) + 1 + clone.querySelectorAll("*").length;
       host.appendChild(clone);
       insertedThisPage.push(clone);
@@ -1552,8 +1743,7 @@
     // remove a refill clone if a later/dynamic check still rejects it. Hidden
     // refill cards therefore do not accumulate in the live DOM.
     DS.bumpDomRevision?.();
-    await DS.applyCardHiding?.({ force: true });
-    await DS.applySmartFilterPresets?.();
+    await applyPostRefillFilters();
 
     let postRejected = 0;
     for (const clone of insertedThisPage) {
@@ -1589,7 +1779,7 @@
 
     DS.runtimeLog?.("info", "listing-refill", "Processed rendered helper-page cards", {
       page,
-      received: wrappers.length,
+      received: payloads.length,
       appended,
       visible: afterVisible,
       duplicates: stats.duplicates || 0,
@@ -1631,6 +1821,7 @@
     DS.state.autoFillRejectedBotIds = new Set();
     DS.state.autoFillUrl = location.href;
     DS.state.autoFillClicks = 0;
+    DS.state.autoFillTargetReached = false;
     // The caller owns the running flag. Resetting it here allowed a route-state
     // refresh inside an active refill step to make a second refill look idle.
     DS.state.autoFillLastClickAt = 0;
@@ -1649,9 +1840,15 @@
 
   DS.getListingAutoFillStatus = function getListingAutoFillStatus() {
     const stats = runStats();
+    // Defensive route guard: the Mini Panel and other status consumers must
+    // not launch native card discovery on a single-chat page.
+    const route = DS.getPageState?.() || {};
+    const offListing = !!(route.isSingleChatPage || route.isChatListPage);
+    // Build one target set per status update instead of collecting twice.
+    const targets = offListing ? [] : uniqueTargets();
     return {
-      visible: visibleCardCount(),
-      hidden: hiddenCardCount(),
+      visible: targets.filter(isVisible).length,
+      hidden: targets.filter(target => target.dataset?.dsHidden === "1" || target.classList?.contains("ds-hidden")).length,
       clicks: DS.state.autoFillClicks || 0,
       target: Math.max(1, Math.min(200, Number(DS.state.settings?.autoFillTargetCards || 50))),
       maxAttempts: Math.max(1, Math.min(30, Number(DS.state.settings?.autoFillMaxClicks || 8))),
@@ -1702,6 +1899,12 @@
   async function waitForListingGrowth(beforeCount, timeoutMs = 4800) {
     return new Promise(resolve => {
       let settled = false;
+      let timer;
+      const kind = listingKindForUrl();
+      const selector = listingLinkSelector(kind);
+      // One initial ID snapshot. Unrelated React/button mutations should not
+      // recount every listing card while a native Load More request is running.
+      const knownIds = currentListingIds(kind);
       const finish = result => {
         if (settled) return;
         settled = true;
@@ -1709,13 +1912,33 @@
         clearTimeout(timer);
         resolve(result);
       };
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver(mutations => {
+        let newLinkSeen = false;
+        for (const mutation of mutations) {
+          if (settled) break;
+          for (const node of mutation.addedNodes || []) {
+            if (!(node instanceof Element) || !node.isConnected) continue;
+            const links = node.matches?.(selector) ? [node] : node.querySelectorAll?.(selector);
+            for (const link of links || []) {
+              const id = listingIdFromLink(link, kind);
+              if (id && !knownIds.has(id)) {
+                knownIds.add(id);
+                newLinkSeen = true;
+              }
+            }
+          }
+        }
+        if (!newLinkSeen) return;
         const count = uniqueTargets().length;
         if (count > beforeCount) finish({ grew: true, count });
-        else if (!DS.findListingLoadMoreButton?.()) finish({ grew: false, count });
       });
       observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
-      const timer = setTimeout(() => {
+      const initialCount = uniqueTargets().length;
+      if (initialCount > beforeCount) {
+        finish({ grew: true, count: initialCount });
+        return;
+      }
+      timer = setTimeout(() => {
         const count = uniqueTargets().length;
         finish({ grew: count > beforeCount, count });
       }, timeoutMs);
@@ -1723,6 +1946,7 @@
   }
 
   async function runOneAutoFillStep({ manual = false } = {}) {
+    if (!DS.canStartForegroundWork() || DS.androidLifecycle?.managed) return false;
     const settings = DS.state.settings;
     DS.resetAutoFillIfUrlChanged?.();
 
@@ -1739,7 +1963,11 @@
     const target = Math.max(1, Math.min(200, Number(settings.autoFillTargetCards || 50)));
     const maxClicks = Math.max(1, Math.min(30, Number(settings.autoFillMaxClicks || 8)));
     const visible = visibleCardCount();
-    if (!manual && visible >= target) return false;
+    if (!manual && visible >= target) { DS.state.autoFillTargetReached = true; return false; }
+    if (!manual && DS.state.autoFillTargetReached && visible < target) {
+      DS.state.autoFillTargetReached = false;
+      DS.state.autoFillClicks = 0;
+    }
 
     // Reuse unused candidates from recently rendered page 2/page 3/etc. before
     // applying the page-attempt limit, because a cache hit does not open or
@@ -1747,7 +1975,9 @@
     // *current* block/filter state before it is inserted.
     const cachedAppended = await appendCachedRefillCandidates();
     if (cachedAppended > 0) {
-      DS.setQuickStatus?.(`Auto-fill reused ${cachedAppended} cached ${cachedAppended === 1 ? "bot" : "bots"}.`, true);
+      const kind = listingKindForUrl();
+      const noun = kind === "lorebook" ? (cachedAppended === 1 ? "Lorebook" : "Lorebooks") : (cachedAppended === 1 ? "bot" : "bots");
+      DS.setQuickStatus?.(`Auto-fill reused ${cachedAppended} cached ${noun}.`, true);
       return true;
     }
 
@@ -1767,7 +1997,7 @@
       DS.setQuickStatus?.(`Auto-fill loading more... ${DS.state.autoFillClicks}/${maxClicks}`, true);
       DS.realClick(loadMore, { scroll: manual });
       const result = await waitForListingGrowth(beforeTotal);
-      await DS.applyCardHiding?.();
+      await applyPostRefillFilters();
       DS.updateQuickPanel?.();
       if (!result.grew && manual) DS.setQuickStatus?.("Load More was clicked, but no new cards appeared.");
       return result.grew;
@@ -1806,6 +2036,7 @@
         if (!manual && pauseForPoorYield()) return false;
         return appended > 0 || (DS.state.autoFillHelperHasNext !== false && !DS.state.autoFillReachedEnd);
       } catch (error) {
+        if (DS.state.autoFillUrl === location.href) DS.state.autoFillNextPage = nextPage;
         runStats().helperFailures += 1;
         runStats().lastError = error?.message || String(error);
         runStats().lastPage = Number(nextPage) || 0;
@@ -1820,9 +2051,17 @@
   }
 
   DS.applyListingAutoFill = async function applyListingAutoFill() {
+    if (!DS.canStartForegroundWork() || DS.androidLifecycle?.managed) return;
     if (LISTING_REFILL_WORKER) return;
     if (document.hidden && DS.state?.settings?.pauseQolInHiddenTabs !== false) return;
     removeDuplicateExtraCards();
+    const extra = document.querySelector(`.${EXTRA_GRID_CLASS}`), nativeGrid = extra ? cardGridInDocument(document) : null;
+    if (extra && nativeGrid && extra.parentElement === nativeGrid.parentElement) syncJoinedGrid(nativeGrid, extra);
+    else if (extra && (!nativeGrid || extra.parentElement !== nativeGrid.parentElement)) { clearJoinedGrid(extra.parentElement); extra.remove(); }
+    // React may replace the original grid without changing the route.
+    for (const parent of document.querySelectorAll('[data-ds-refill-joined="1"]')) {
+      if (parent.children.length !== 2 || !parent.querySelector(':scope > [data-ds-refill-native="1"] + .ds-autofill-extra-grid')) clearJoinedGrid(parent);
+    }
     rememberCurrentHomeDiscoveryUrl();
     ensureListingRefillButton();
     updateListingFilterStats();
@@ -1835,7 +2074,9 @@
       const clicked = await runOneAutoFillStep({ manual: false });
       const target = Math.max(1, Math.min(200, Number(DS.state.settings.autoFillTargetCards || 50)));
       const maxClicks = Math.max(1, Math.min(30, Number(DS.state.settings.autoFillMaxClicks || 8)));
-      continuing = !!(clicked && !DS.state.autoFillStopRequested && visibleCardCount() < target && (DS.state.autoFillClicks || 0) < maxClicks);
+      const count = visibleCardCount();
+      if (count >= target) DS.state.autoFillTargetReached = true;
+      continuing = !!(clicked && !DS.state.autoFillStopRequested && count < target && (DS.state.autoFillClicks || 0) < maxClicks);
       if (continuing) {
         setTimeout(() => DS.applyListingAutoFill?.(), REFILL_AUTO_STEP_COOLDOWN_MS);
       } else {
@@ -1876,7 +2117,7 @@
       DS.state.autoFillResumeAfterScrollY = 0;
       resetRunStats();
       removeExtraCards();
-      await DS.applyCardHiding?.();
+      await applyPostRefillFilters();
 
       const target = Math.max(1, Math.min(200, Number(DS.state.settings.autoFillTargetCards || 50)));
       const maxClicks = Math.max(1, Math.min(30, Number(DS.state.settings.autoFillMaxClicks || 8)));
@@ -1922,15 +2163,15 @@
 
   function myCreationsFingerprint() {
     if (!isMyCreationsChatbotsPage()) return "";
-    const ids = [];
+    const ids = new Set();
     for (const anchor of document.querySelectorAll("a[href*='/chat/'], a[href*='/chatbot/']")) {
       const id = botIdFromLink(anchor);
-      if (!id || ids.includes(id)) continue;
-      ids.push(id);
+      if (id) ids.add(id);
     }
-    const head = ids.slice(0, 4).join(",");
-    const tail = ids.slice(-2).join(",");
-    return `${ids.length}|${head}|${tail}|${findMyCreationsLoadMoreButton() ? "more" : "end"}`;
+    const ordered = [...ids];
+    const head = ordered.slice(0, 4).join(",");
+    const tail = ordered.slice(-2).join(",");
+    return `${ordered.length}|${head}|${tail}|${findMyCreationsLoadMoreButton() ? "more" : "end"}`;
   }
 
   function resetMyCreationsAutoLoadState() {
@@ -1943,6 +2184,9 @@
   async function waitForMyCreationsGrowth(beforeCount, timeoutMs = 6500) {
     return new Promise(resolve => {
       let settled = false;
+      let timer;
+      const knownIds = currentBotIds();
+      const selector = "a[href*='/chat/'], a[href*='/chatbot/']";
       const finish = result => {
         if (settled) return;
         settled = true;
@@ -1950,15 +2194,32 @@
         clearTimeout(timer);
         resolve(result);
       };
-      const observer = new MutationObserver(() => {
+      const observer = new MutationObserver(mutations => {
+        let newLinkSeen = false;
+        for (const mutation of mutations) {
+          for (const node of mutation.addedNodes || []) {
+            if (!(node instanceof Element) || !node.isConnected) continue;
+            const links = node.matches?.(selector) ? [node] : node.querySelectorAll?.(selector);
+            for (const link of links || []) {
+              const id = botIdFromLink(link);
+              if (id && !knownIds.has(id)) {
+                knownIds.add(id);
+                newLinkSeen = true;
+              }
+            }
+          }
+        }
+        if (!newLinkSeen) return;
         const count = currentBotIds().size;
-        // SpicyChat can temporarily remove/disable Load More while its native
-        // request is in flight. Do not mistake that loading state for the end
-        // of the list; growth or the timeout decides the result.
         if (count > beforeCount) finish({ grew: true, count });
       });
       observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
-      const timer = setTimeout(() => {
+      const initialCount = currentBotIds().size;
+      if (initialCount > beforeCount) {
+        finish({ grew: true, count: initialCount });
+        return;
+      }
+      timer = setTimeout(() => {
         const count = currentBotIds().size;
         finish({ grew: count > beforeCount, count });
       }, timeoutMs);
@@ -2102,3 +2363,5 @@
   DS.removeListingRefillButton = removeListingRefillButton;
   installRefillScrollResume();
 })();
+
+}

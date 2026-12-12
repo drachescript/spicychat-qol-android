@@ -343,7 +343,7 @@
         return Promise.resolve(response);
       }
       // DS_ANDROID_NATIVE_BACKLOG: reviewed 0.3.22 read-only and private evidence contracts.
-      if (String(window.__spicyChatQolBundledVersion || "") === "0.3.22" &&
+      if (["0.3.22","0.3.23"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
           ["DSQ_MESSAGE_METADATA_LOOKUP", "DSQ_FAVORITES_SCAN_JOURNAL", "DS_NATIVE_MEMORY_PROBE", "DS_FAVORITES_RECOVERY_SEARCH", "DS_FETCH_PERSONA_IMAGE_DATA_URL"].includes(message?.type)) {
         const fail=()=>({ok:false,status:"native-evidence-unavailable",error:"Native evidence unavailable; existing data retained"});
         const operation=(async()=>{
@@ -355,8 +355,10 @@
           const before=await DS.readObservedAccountScope();
           if(!/^[a-f0-9]{64}$/.test(before?.scope||"")||!current())return fail();
           if(message.type==="DSQ_FAVORITES_SCAN_JOURNAL" && message.scope!==(before.importedScope||before.scope))return fail();
-          if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(message.type)&&message.accountScope!==before.scope)return fail();
-          const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(message),token);
+          const isNew=String(window.__spicyChatQolBundledVersion||"")==="0.3.23";
+          const payload=isNew&&message.type==="DS_NATIVE_MEMORY_PROBE"?{...message,accountScope:before.scope}:message;
+          if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(payload.type)&&payload.accountScope!==before.scope)return fail();
+          const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(payload),token);
           const after=await DS.readObservedAccountScope();
           if(!current()||after?.scope!==before.scope||after?.importedScope!==before.importedScope)return fail();
           return typeof raw==="string"?JSON.parse(raw):raw;
@@ -411,7 +413,7 @@
           if(window.top!==window)return {ok:false,error:"Top-level document required"};
           const token=String(window.__spicyChatQolAndroidDocumentToken||""),path=location.pathname;
           let payload=message;
-          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&String(window.__spicyChatQolBundledVersion||"")==="0.3.22"){
+          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23"].includes(String(window.__spicyChatQolBundledVersion||""))){
             let identity=null;
             // The caller cannot supply the admitted ledger account. Unscoped or
             // stale rows remain on the old bounded-cache/pending recovery path.

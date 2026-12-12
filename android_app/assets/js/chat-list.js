@@ -1,19 +1,42 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
   const DS = window.DragonScriptQoL;
 
+  // Native /chats search uses a separate Search button. Enter should perform
+  // the same native action, without poking React state or submitting a form.
+  // This is independent of the optional local Chat Index and chat list tools.
+  function nativeHistoryInput(input) {
+    return input instanceof HTMLInputElement
+      && input.matches('input[placeholder="Search conversations, names"]')
+      && !!input.closest('[data-testid="Input-Container"]');
+  }
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.repeat || event.isComposing || event.defaultPrevented
+        || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey
+        || !/^\/(?:[a-z]{2}\/)?chats\/?$/i.test(location.pathname)
+        || DS.state?.settings?.enabled !== true || DS.isQolPausedForTab?.()
+        || !nativeHistoryInput(event.target)) return;
+    const searchRow = event.target.closest('[data-testid="Input-Container"]')?.parentElement?.parentElement;
+    const searchButton = searchRow?.querySelector('button[aria-label="Search-button"]');
+    if (!searchButton || searchButton.disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    searchButton.click();
+  });
+
   const classText = el => DS.classText?.(el) || String(el?.className || "");
   const normalizedRowTextCache = new WeakMap();
   const messageCountCache = new WeakMap();
 
-  function normalizedRowText(row) {
+  function normalizedRowText(row, signature) {
     if (!(row instanceof Element)) return "";
     const raw = String(row.textContent || "");
     const cached = normalizedRowTextCache.get(row);
-    if (cached?.raw === raw) return cached.normalized;
+    if (cached?.raw === raw && cached.signature === signature) return cached.normalized;
     const normalized = DS.normalize(raw);
-    normalizedRowTextCache.set(row, { raw, normalized });
+    normalizedRowTextCache.set(row, { raw, normalized, signature });
     return normalized;
   }
 
@@ -140,11 +163,12 @@
 
   function orderAlreadyCorrect(host, sortedRows, marker) {
     const wanted = sortedRows.map(item => item.row);
+    const wantedSet = new Set(wanted);
     const current = [];
 
     for (const child of [...host.children]) {
       if (child === marker) break;
-      if (wanted.includes(child)) current.push(child);
+      if (wantedSet.has(child)) current.push(child);
     }
 
     if (current.length !== wanted.length) return false;
@@ -163,6 +187,7 @@
   DS.collectChatRows = function collectChatRows() {
     const rows = [];
     const seen = new Set();
+    const tested = new WeakMap(); // Per-pass cache, never reused after React mutations.
 
     DS.qsa("a[href*='/chat/']").forEach(anchor => {
       const id = DS.chatIdFromHref(anchor.href);
@@ -173,23 +198,28 @@
       for (let i = 0; el && i < 12; i++, el = el.parentElement) {
         if (el === document.body || el.id === "root") break;
 
-        const cls = classText(el);
-        const textLen = DS.normalize(el.textContent).length;
-        const chatLinks = DS.qsa("a[href*='/chat/']", el).filter(link => DS.chatIdFromHref(link.href));
-
-        const looksLikeRow =
-          cls.includes("rounded") &&
-          cls.includes("relative") &&
-          chatLinks.length >= 1 &&
-          chatLinks.length <= 3 &&
-          textLen > 10 &&
-          textLen < 2600;
+        let looksLikeRow = tested.get(el);
+        if (looksLikeRow === undefined) {
+          const cls = classText(el);
+          looksLikeRow = false;
+          if (cls.includes("rounded") && cls.includes("relative")) {
+            // Most ancestors are not rows. Avoid querying descendants and
+            // reading large text trees until they pass cheap class checks.
+            const chatLinks = DS.qsa("a[href*='/chat/']", el);
+            const validLinks = chatLinks.filter(link => DS.chatIdFromHref(link.href)).length;
+            if (validLinks >= 1 && validLinks <= 3) {
+              const textLen = DS.normalize(el.textContent).length;
+              looksLikeRow = textLen > 10 && textLen < 2600;
+            }
+          }
+          tested.set(el, looksLikeRow);
+        }
 
         if (looksLikeRow) {
           if (!seen.has(el)) {
             seen.add(el);
-            el.dataset.dsQolChatRow = "1";
-            el.dataset.dsQolChatId = id;
+            setRowDataset(el, "dsQolChatRow", "1");
+            setRowDataset(el, "dsQolChatId", id);
             rows.push({ row: el, anchor, id, index: rows.length });
           }
 
@@ -263,12 +293,124 @@
     return count;
   };
 
+  // The Mini Panel's DOM filter cannot find native cards which SpicyChat never mounted.
+  // Search compact locally imported metadata separately; no network, no extra cards.
+  const CHAT_INDEX_KEY = "dsQolChatIndexV1";
+  const CHAT_RESULTS_LIMIT = 12;
+  let importedSearchTimer = 0;
+  let importedSearchSerial = 0;
+  let importedIndexCache = null;
+  let importedIndexLoadedAt = 0;
+  let importedIndexPromise = null;
+  let importedLastQuery = "";
+  let importedLastRenderedAt = 0;
+  const searchNormalize = value => String(value ?? "").normalize("NFKC").toLocaleLowerCase().trim();
+  const uuidLike = value => /^[0-9a-f]{8}-[0-9a-f-]{20,}$/i.test(String(value || ""));
+  async function readImportCatalog() {
+    if (importedIndexCache && Date.now() - importedIndexLoadedAt < 12000) return importedIndexCache;
+    if (importedIndexPromise) return importedIndexPromise;
+    importedIndexPromise = Promise.resolve(DS.storageGet?.([CHAT_INDEX_KEY]))
+      .then(data => {
+        importedIndexCache = data?.[CHAT_INDEX_KEY]?.entries || {};
+        importedIndexLoadedAt = Date.now();
+        return importedIndexCache;
+      }).catch(() => ({})).finally(() => { importedIndexPromise = null; });
+    return importedIndexPromise;
+  }
+  function importedChatCandidates(entries, query) {
+    const results = new Map();
+    const normalizedQuery = searchNormalize(query);
+    const openedMeta = DS.state?.openedChatMeta || {};
+    for (const [conversationId, item] of Object.entries(entries || {})) {
+      const botId = String(item?.botId || "").toLowerCase();
+      if (!uuidLike(botId) || !uuidLike(conversationId)) continue;
+      const name = String((item?.name && item.name !== botId ? item.name : "") || openedMeta[botId]?.name || botId);
+      if (!searchNormalize(`${name} ${botId} ${conversationId}`).includes(normalizedQuery)) continue;
+      results.set(conversationId.toLowerCase(), { id: conversationId, botId, name,
+        url: `/chat/${botId}/${conversationId}`, messageCount: Number(item?.messageCount || 0), exact: true });
+    }
+    // Previous API imports stored bot metadata even when Chat Index was OFF.
+    // Reuse their exact conversation links until the user chooses an API refresh.
+    for (const [botId, item] of Object.entries(openedMeta)) {
+      if (!uuidLike(botId)) continue;
+      const name = String(item?.name || botId);
+      if (!searchNormalize(`${name} ${botId}`).includes(normalizedQuery)) continue;
+      const urls = [item?.chatUrl, ...(Array.isArray(item?.chatUrls) ? item.chatUrls : [])];
+      for (const rawUrl of urls.slice(0, 50)) {
+        let url;
+        try { url = new URL(rawUrl, location.origin); } catch { continue; }
+        if (url.origin !== location.origin) continue;
+        const found = url.pathname.match(/^\/chat\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/?$/i);
+        if (!found || found[1].toLowerCase() !== botId.toLowerCase()) continue;
+        const key = found[2].toLowerCase();
+        if (!results.has(key)) results.set(key, { id:key, botId, name, url:url.pathname,
+          messageCount:Number(item?.messageCount || 0), exact:true });
+      }
+    }
+    return [...results.values()].sort((a,b) =>
+      (searchNormalize(a.name).startsWith(normalizedQuery) ? -1 : 0) - (searchNormalize(b.name).startsWith(normalizedQuery) ? -1 : 0)
+      || b.messageCount - a.messageCount || a.name.localeCompare(b.name));
+  }
+  async function renderImportedChatMatches(serial) {
+    const container = document.getElementById("ds-qol-imported-chat-results");
+    const input = document.getElementById("ds-qol-chat-search");
+    if (!container || !input || !DS.isChatListPage?.() || DS.state?.settings?.showChatListTools !== true
+        || DS.state?.settings?.quickPanelShowChatSearch !== true) return;
+    const query = String(input.value || "").trim();
+    if (query.length < 2) { container.hidden = true; container.replaceChildren(); return; }
+    const records = await readImportCatalog();
+    if (serial !== importedSearchSerial || String(input.value || "").trim() !== query || !container.isConnected) return;
+    const matches = importedChatCandidates(records, query);
+    container.replaceChildren();
+    const status = document.createElement("div");
+    status.className = "ds-qol-small-note";
+    status.textContent = `${matches.length.toLocaleString()} matching imported conversations · ${Object.keys(records).length.toLocaleString()} indexed`;
+    container.append(status);
+    const list = document.createElement("div"); list.className = "ds-qol-imported-chat-list";
+    for (const match of matches.slice(0, CHAT_RESULTS_LIMIT)) {
+      const a = document.createElement("a");
+      a.href = match.url;
+      a.className = "ds-qol-imported-chat-link";
+      a.title = "Open exact conversation from local import";
+      a.textContent = `${match.name} · ${match.messageCount.toLocaleString()} msgs`;
+      list.append(a);
+    }
+    if (!matches.length) {
+      const hint = document.createElement("p"); hint.className = "ds-qol-small-note";
+      hint.textContent = "No locally saved match. API full rescan can rebuild the index; native cards may still be incomplete.";
+      list.append(hint);
+    } else if (matches.length > CHAT_RESULTS_LIMIT) {
+      const hint = document.createElement("p"); hint.className = "ds-qol-small-note";
+      hint.textContent = `Showing first ${CHAT_RESULTS_LIMIT} matches. Enable Chat Index to browse the whole catalog.`;
+      list.append(hint);
+    }
+    container.append(list); container.hidden = false;
+  }
+  DS.scheduleImportedChatMatches = function scheduleImportedChatMatches() {
+    const query = String(document.getElementById("ds-qol-chat-search")?.value || "").trim();
+    if (query === importedLastQuery && Date.now() - importedLastRenderedAt < 1500) return;
+    importedLastQuery = query;
+    importedLastRenderedAt = Date.now();
+    clearTimeout(importedSearchTimer);
+    const serial = ++importedSearchSerial;
+    importedSearchTimer = setTimeout(() => { void renderImportedChatMatches(serial); }, 180);
+  };
+  try {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local" || !changes[CHAT_INDEX_KEY]) return;
+      importedIndexCache = null; importedIndexLoadedAt = 0; importedLastRenderedAt = 0;
+      if (document.getElementById("ds-qol-chat-search")?.value) DS.scheduleImportedChatMatches();
+    });
+  } catch {}
+
   DS.applyChatListSearch = function applyChatListSearch(rows) {
     const input = document.getElementById("ds-qol-chat-search");
     const query = DS.normalize(input?.value || "");
+    const settings = DS.state?.settings || {};
+    const signature = [settings.textNormalizationEnabled !== false, settings.normalizeInvisibleCharacters !== false, settings.normalizeFancyUnicode !== false, settings.normalizePunctuation !== false, !!settings.normalizeDecorativeSymbols, !!settings.normalizeEmojis].join(":");
 
     for (const { row } of rows) {
-      const hidden = !!query && !normalizedRowText(row).includes(query);
+      const hidden = !!query && !normalizedRowText(row, signature).includes(query);
       setRowClass(row, "ds-chat-row-hidden-by-search", hidden);
     }
   };
@@ -299,21 +441,18 @@
 
   DS.applyChatListFilters = function applyChatListFilters(rows) {
     const settings = DS.state?.settings || {};
-    const openedFilter = document.getElementById("ds-qol-chat-opened-filter")?.value || settings.chatListOpenedFilter || "all";
     const messageFilter = document.getElementById("ds-qol-chat-message-filter")?.value || settings.chatListMessageFilter || "all";
     const savedFilter = document.getElementById("ds-qol-chat-saved-filter")?.value || settings.chatListSavedFilter || "all";
     const blockedFilter = document.getElementById("ds-qol-chat-blocked-filter")?.value || settings.chatListBlockedFilter || "all";
     let visible = 0;
 
     for (const item of rows) {
-      const opened = !!DS.state.openedChats?.has(item.id);
       const blocked = !!DS.state.blockedBotIdSet?.has(item.id);
-      const count = DS.getChatRowMessageCount(item.row);
-      const openedMatches = openedFilter === "all" || (openedFilter === "opened" ? opened : !opened);
+      const count = messageFilter === "all" ? NaN : DS.getChatRowMessageCount(item.row);
       const messagesMatch = matchesMessageFilter(count, messageFilter);
       const savedMatches = matchesSavedFilter(item.id, savedFilter);
       const blockedMatches = blockedFilter === "all" || (blockedFilter === "blocked" ? blocked : !blocked);
-      const matches = openedMatches && messagesMatch && savedMatches && blockedMatches;
+      const matches = messagesMatch && savedMatches && blockedMatches;
       setRowClass(item.row, "ds-qol-chat-row-blocked", blocked);
       setRowDataset(item.row, "dsQolBlocked", blocked ? "1" : "0");
       setRowClass(item.row, "ds-chat-row-hidden-by-filter", !matches);
@@ -350,10 +489,12 @@
 
       const oldParents = [...new Set(rows.map(item => item.row.parentElement).filter(Boolean))];
 
+      const byCount = mode === "messages-asc" || mode === "messages-desc";
+      const values = new Map(rows.map(item => [item, byCount ? DS.getChatRowMessageCount(item.row) : DS.getChatRowTitle(item.row).toLowerCase()]));
       const sorted = [...rows].sort((a, b) => {
         if (mode === "messages-asc" || mode === "messages-desc") {
-          const aCount = DS.getChatRowMessageCount(a.row);
-          const bCount = DS.getChatRowMessageCount(b.row);
+          const aCount = values.get(a);
+          const bCount = values.get(b);
           if (!Number.isFinite(aCount) && Number.isFinite(bCount)) return 1;
           if (Number.isFinite(aCount) && !Number.isFinite(bCount)) return -1;
           if (Number.isFinite(aCount) && Number.isFinite(bCount)) {
@@ -361,8 +502,8 @@
             if (diff !== 0) return diff;
           }
         } else {
-          const nameA = DS.getChatRowTitle(a.row).toLowerCase();
-          const nameB = DS.getChatRowTitle(b.row).toLowerCase();
+          const nameA = values.get(a);
+          const nameB = values.get(b);
           const diff = mode === "alpha-desc"
             ? nameB.localeCompare(nameA)
             : nameA.localeCompare(nameB);
@@ -393,10 +534,7 @@
     }
   };
 
-  const RANDOM_HOME_PAGE_KEY = "public_characters_alias/sort/_text_match(buckets: 3):desc,num_messages_24h:desc[page]";
   const LAST_HOME_DISCOVERY_URL_KEY = "dsLastHomeDiscoveryUrl";
-  const RANDOM_HOME_META_TTL = 10 * 60 * 1000;
-  let randomHomeMeta = null;
   let randomChatRunning = false;
 
   function runtimeMessage(message) {
@@ -410,188 +548,100 @@
     });
   }
 
-  function secureRandomInt(maxExclusive) {
-    const max = Math.floor(Number(maxExclusive) || 0);
-    if (max <= 1) return 0;
-    if (!globalThis.crypto?.getRandomValues) return Math.floor(Math.random() * max);
-    const limit = Math.floor(0x100000000 / max) * max;
-    const values = new Uint32Array(1);
-    do { crypto.getRandomValues(values); } while (values[0] >= limit);
-    return values[0] % max;
+  function randomChatScope() {
+    if (DS.isFavoriteBotsPage?.()) return "favorites";
+    const path = String(location.pathname || "/").replace(/\/+$/, "") || "/";
+    if (DS.isHomePage?.() || /^\/(?:recommended|recommended-bots)$/.test(path)) return "home";
+    return "";
   }
 
-  function shuffledRandom(items) {
-    const out = [...items];
-    for (let i = out.length - 1; i > 0; i -= 1) {
-      const j = secureRandomInt(i + 1);
-      [out[i], out[j]] = [out[j], out[i]];
-    }
-    return out;
-  }
-
-  function wrapperFromHtml(html) {
-    const source = String(html || "").trim();
-    if (!source) return null;
-
-    const parsed = new DOMParser().parseFromString(source, "text/html");
-    const wrapper = parsed.body.firstElementChild;
-    if (!wrapper) return null;
-
-    // Helper-tab markup comes from SpicyChat, but keep imported fragments inert
-    // before attaching them to the live page.
-    wrapper.querySelectorAll("script, iframe, object, embed").forEach(node => node.remove());
-    for (const node of [wrapper, ...wrapper.querySelectorAll("*")]) {
-      for (const attr of [...(node.attributes || [])]) {
-        if (/^on/i.test(attr.name)) node.removeAttribute(attr.name);
-      }
-    }
-
-    return document.importNode(wrapper, true);
-  }
-
-  function botIdFromLink(anchor) {
-    const href = String(anchor?.getAttribute?.("href") || anchor?.href || "");
-    return DS.botIdFromHref?.(href) || DS.chatIdFromHref?.(href) || "";
-  }
-
-  function randomHomeEntriesFromCards(cardHtml, pageUrl) {
-    const seen = new Set();
-    const entries = [];
-    for (const item of Array.isArray(cardHtml) ? cardHtml : []) {
-      const html = typeof item === "string" ? item : item?.html || "";
-      const wrapper = wrapperFromHtml(html);
-      if (!wrapper) continue;
-      const anchor = wrapper.querySelector("a[href*='/chat/']");
-      if (!anchor) continue;
-      try { anchor.href = new URL(anchor.getAttribute("href"), pageUrl).href; } catch {}
-      const id = botIdFromLink(anchor);
-      if (!id || seen.has(id)) continue;
-      const card = anchor.closest("div.relative.group.rounded-xl") || anchor.closest("div[class*='rounded-xl']") || wrapper.querySelector("div.relative.group.rounded-xl") || wrapper;
-      if (!card) continue;
-      seen.add(id);
-      entries.push({ id, href: anchor.href, anchor, card });
-    }
-    return entries;
-  }
-
-  async function loadRenderedRandomHomePage(page, pageKey = RANDOM_HOME_PAGE_KEY, baseUrl = `${location.origin}/`) {
-    const pageUrl = randomHomePageUrl(page, pageKey, baseUrl);
-    const response = await runtimeMessage({
-      type: "DS_LISTING_REFILL_PAGE",
-      url: pageUrl,
-      expectedPage: page
-    });
-    if (!response?.ok) throw new Error(response?.error || response?.status || "Home helper page failed");
-    return {
-      cards: response.cards || [],
-      page: Number(response.page || page) || page,
-      pageCount: Math.max(1, Number(response.lastPage || 1) || 1),
-      url: response.baseUrl || pageUrl
-    };
-  }
-
-  async function randomHomeBaseUrl() {
+  async function randomHomeSourceUrl() {
     const settings = DS.state?.settings || {};
     if (settings.randomChatUseLastHomeFilters === false) return `${location.origin}/`;
+    if (randomChatScope() === "home" && DS.isHomePage?.()) return location.href;
     try {
       const stored = await DS.storageGet?.([LAST_HOME_DISCOVERY_URL_KEY]);
       const raw = String(stored?.[LAST_HOME_DISCOVERY_URL_KEY] || "");
       const url = new URL(raw || `${location.origin}/`);
-      if (url.origin !== location.origin || (url.pathname.replace(/\/+$/, "") || "/") !== "/") return `${location.origin}/`;
-      url.searchParams.delete("dsListingRefill");
-      for (const key of [...url.searchParams.keys()]) {
-        if (/\[page\]$/i.test(key)) url.searchParams.delete(key);
-      }
+      if (url.origin !== location.origin) return `${location.origin}/`;
       return url.href;
     } catch {
       return `${location.origin}/`;
     }
   }
 
-  async function getRandomHomeMeta() {
-    const baseUrl = await randomHomeBaseUrl();
-    if (randomHomeMeta && randomHomeMeta.baseUrl === baseUrl && Date.now() - randomHomeMeta.loadedAt < RANDOM_HOME_META_TTL) return randomHomeMeta;
-    const firstUrl = randomHomePageUrl(1, RANDOM_HOME_PAGE_KEY, baseUrl);
-    const response = await runtimeMessage({ type: "DS_LISTING_REFILL_PAGE", url: firstUrl, expectedPage: 1 });
-    if (!response?.ok) throw new Error(response?.error || response?.status || "Home helper page failed");
-    randomHomeMeta = {
-      loadedAt: Date.now(),
-      pageCount: Math.max(1, Number(response.lastPage || 1) || 1),
-      pageKey: RANDOM_HOME_PAGE_KEY,
-      baseUrl
-    };
-    return randomHomeMeta;
-  }
-
-  function randomHomePageUrl(page, pageKey = RANDOM_HOME_PAGE_KEY, baseUrl = `${location.origin}/`) {
-    const url = new URL(baseUrl, location.origin);
-    url.searchParams.delete("dsListingRefill");
-    url.searchParams.set(pageKey, String(Math.max(1, Math.floor(Number(page) || 1))));
-    return url.href;
-  }
-
-  function randomEntryHideReason(entry) {
+  function localRandomCandidateAllowed(candidate, scope) {
     const settings = DS.state?.settings || {};
-    if (!entry?.card || !entry?.anchor) return "invalid card";
-    if (settings.randomChatIncludeLater === false && DS.state?.laterBotIdSet?.has(entry.id)) return "saved for Later";
-    if (settings.randomChatIncludeFavorites === false && DS.state?.favoriteBotIdSet?.has(entry.id)) return "favorite history";
-    return DS.shouldHideCard?.(entry.card, entry.anchor, {
-      discovery: true,
-      home: true,
-      ignoreOpened: settings.randomChatIncludeOpened !== false
-    }) || "";
+    const id = String(candidate?.id || "").trim().toLowerCase();
+    if (!id) return false;
+    if (DS.state?.blockedBotIdSet?.has?.(id) || DS.state?.blockedBotIds?.has?.(id)) return false;
+    if (settings.randomChatIncludeOpened === false && DS.state?.openedChats?.has?.(id)) return false;
+    if (settings.randomChatIncludeLater === false && DS.state?.laterBotIdSet?.has?.(id)) return false;
+    if (scope !== "favorites" && settings.randomChatIncludeFavorites === false && DS.state?.favoriteBotIdSet?.has?.(id)) return false;
+    return true;
   }
 
-  async function chooseTrueRandomHomeBot() {
-    let meta = await getRandomHomeMeta();
-    const attemptedPages = new Set();
-    const seenBots = new Set();
-    let refreshedMeta = false;
+  function visibleListingBotIds() {
+    const ids = [];
+    const seen = new Set();
+    for (const item of DS.collectCards?.() || []) {
+      const id = String(DS.botIdFromHref?.(item?.anchor?.href || "") || DS.chatIdFromHref?.(item?.anchor?.href || "") || "").trim().toLowerCase();
+      if (!id || seen.has(id)) continue;
+      const hiddenReason = DS.shouldHideCard?.(item?.card, item?.anchor, {
+        discovery: true,
+        home: randomChatScope() === "home",
+        ignoreOpened: true
+      });
+      if (hiddenReason) continue;
+      seen.add(id);
+      ids.push(id);
+    }
+    return ids;
+  }
 
-    for (let attempt = 0; attempt < Math.min(12, Math.max(4, meta.pageCount)); attempt += 1) {
-      if (attemptedPages.size >= meta.pageCount) {
-        if (refreshedMeta) break;
-        randomHomeMeta = null;
-        meta = await getRandomHomeMeta();
-        attemptedPages.clear();
-        refreshedMeta = true;
+  async function chooseApiRandomBot(scope) {
+    const settings = DS.state?.settings || {};
+    const visibleIds = visibleListingBotIds();
+    const favoriteIds = scope === "favorites"
+      ? [...new Set([...(DS.state?.favoriteBotIdSet || new Set()), ...visibleIds])]
+      : [];
+    const sourceUrl = scope === "home" ? await randomHomeSourceUrl() : "";
+    const excludedIds = new Set();
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const response = await runtimeMessage({
+        type: "DS_RANDOM_CHAT_PICK",
+        scope,
+        sourceUrl,
+        favoriteIds,
+        visibleIds: scope === "home" ? visibleIds : [],
+        excludeIds: [...excludedIds].slice(0, 200),
+        batchSize: 24
+      });
+      if (!response?.ok) throw new Error(response?.error || response?.status || "SpicyChat character API did not return a random bot");
+      const candidates = Array.isArray(response.candidates) ? response.candidates : [];
+      for (const candidate of candidates) {
+        const id = String(candidate?.id || "").trim().toLowerCase();
+        if (!id) continue;
+        excludedIds.add(id);
+        if (!localRandomCandidateAllowed(candidate, scope)) continue;
+        return { ...candidate, href: candidate.href || `${location.origin}/chat/${id}` };
       }
-
-      let page = 1;
-      do { page = secureRandomInt(meta.pageCount) + 1; } while (attemptedPages.has(page) && attemptedPages.size < meta.pageCount);
-      attemptedPages.add(page);
-      DS.setQuickStatus?.(`Random Chat: checking Home page ${page} of ${meta.pageCount}...`, true);
-
-      try {
-        const rendered = await loadRenderedRandomHomePage(page, meta.pageKey, meta.baseUrl);
-        if (rendered.pageCount > meta.pageCount) {
-          meta.pageCount = rendered.pageCount;
-          randomHomeMeta = { ...meta, loadedAt: Date.now() };
-        }
-        const candidates = shuffledRandom(randomHomeEntriesFromCards(rendered.cards, rendered.url))
-          .filter(entry => !seenBots.has(entry.id))
-          .filter(entry => !randomEntryHideReason(entry));
-        candidates.forEach(entry => seenBots.add(entry.id));
-        if (candidates.length) return { ...candidates[secureRandomInt(candidates.length)], page, pageCount: meta.pageCount };
-      } catch (error) {
-        DS.runtimeLog?.("warn", "random-chat", "Random Home helper page failed", { page, error: error?.message || String(error) });
-        // A single stale/failed pagination request should not kill the roulette.
-        // Try a different rendered Home page before reporting a failure.
-      }
+      if (!candidates.length) break;
     }
     return null;
   }
 
-  function findRandomChatButtonHost() {
-    const heading = [...document.querySelectorAll("h1, h2")].find(el => {
-      const text = DS.normalize?.(el.textContent || "") || String(el.textContent || "").trim().toLowerCase();
-      return text === "chats" || text === "chat";
+  function findRandomChatButtonHost(scope) {
+    const patterns = scope === "favorites"
+      ? [/favorite/i]
+      : [/recommended/i, /for you/i, /discover/i, /explore/i];
+    const heading = [...document.querySelectorAll("h1,h2,h3")].find(el => {
+      const text = String(el.textContent || "").replace(/\s+/g, " ").trim();
+      return patterns.some(pattern => pattern.test(text));
     });
     if (heading?.parentElement) return heading.parentElement;
-
-    const rows = DS.collectChatRows?.() || [];
-    const host = findChatListHost(rows);
-    return host?.parentElement || host || document.querySelector("main") || document.body;
+    return document.querySelector("main") || document.body;
   }
 
   function removeRandomChatButton() {
@@ -600,13 +650,14 @@
 
   function applyRandomChatButton() {
     const settings = DS.state?.settings || {};
-    if (!settings.enabled || !settings.showRandomChatButton || !DS.isChatListPage()) {
+    const scope = randomChatScope();
+    if (!settings.enabled || !settings.showRandomChatButton || !scope) {
       removeRandomChatButton();
       return;
     }
 
     let button = document.getElementById("ds-qol-random-chat");
-    const host = findRandomChatButtonHost();
+    const host = findRandomChatButtonHost(scope);
     if (!host) return;
 
     if (!button) {
@@ -615,26 +666,28 @@
       button.type = "button";
       button.className = "ds-qol-random-chat-button";
       button.textContent = "Random Chat";
-      button.title = "Pick a random bot from a random SpicyChat Home page";
       button.addEventListener("click", async event => {
         event.preventDefault();
         event.stopPropagation();
         if (randomChatRunning) return;
+        const currentScope = randomChatScope();
+        if (!currentScope) return;
         randomChatRunning = true;
         button.disabled = true;
         const originalText = button.textContent;
         button.textContent = "Picking...";
         try {
-          const choice = await chooseTrueRandomHomeBot();
+          const choice = await chooseApiRandomBot(currentScope);
           if (!choice?.href) {
-            DS.setQuickStatus?.("Random Chat could not find an eligible bot after several random Home pages.");
+            DS.setQuickStatus?.(currentScope === "favorites"
+              ? "Random Chat could not find an available bot in Favorites."
+              : "Random Chat could not find an eligible Home / Recommended bot.");
             return;
           }
-          DS.setQuickStatus?.(`Random Chat picked Home page ${choice.page}/${choice.pageCount}. Opening bot...`, true);
+          DS.setQuickStatus?.(`Random Chat picked ${choice.name || "a bot"}. Opening chat...`, true);
           location.href = choice.href;
         } catch (error) {
-          randomHomeMeta = null;
-          DS.setQuickStatus?.(`Random Chat failed: ${error?.message || "could not render SpicyChat Home"}`);
+          DS.setQuickStatus?.(`Random Chat failed: ${error?.message || "character API request failed"}`);
         } finally {
           randomChatRunning = false;
           if (button.isConnected) {
@@ -649,36 +702,387 @@
     const exclusions = [];
     if (settings.randomChatIncludeOpened === false) exclusions.push("opened");
     if (settings.randomChatIncludeLater === false) exclusions.push("Later");
-    if (settings.randomChatIncludeFavorites === false) exclusions.push("favorite-history");
-    const scope = settings.randomChatUseLastHomeFilters === false ? "all Home results" : "your last Home filters when available";
+    if (scope !== "favorites" && settings.randomChatIncludeFavorites === false) exclusions.push("favorite-history");
+    const pool = scope === "favorites" ? "your Favorites" : (settings.randomChatUseLastHomeFilters === false ? "the Home / Recommended API pool" : "your Home / Recommended API pool");
     button.title = exclusions.length
-      ? `Pick a random eligible bot from ${scope} (${exclusions.join(", ")} bots excluded)`
-      : `Pick a random eligible bot from ${scope}`;
+      ? `Pick a random eligible bot from ${pool} (${exclusions.join(", ")} bots excluded)`
+      : `Pick a random eligible bot from ${pool}`;
   }
 
   DS.applyRandomChatButton = applyRandomChatButton;
 
+  // Optional /chats shortcuts share the existing chat-list pass. No extra
+  // observer, polling or API calls; only newly mounted rows get buttons.
+  function removeChatListExtras() {
+    document.querySelectorAll(".ds-qol-chat-card-extras").forEach(el => el.remove());
+    document.querySelectorAll(".ds-qol-chat-row-with-extras").forEach(el => el.classList.remove("ds-qol-chat-row-with-extras"));
+    document.querySelectorAll(".ds-qol-chat-grid-two").forEach(el => el.classList.remove("ds-qol-chat-grid-two"));
+  }
+
+  function canOpenConversation(href) {
+    try {
+      const url = new URL(href, location.origin);
+      return url.origin === location.origin && /^\/chat\/[0-9a-f-]{36}\/[0-9a-f-]{36}\/?$/i.test(url.pathname) ? url.href : "";
+    } catch { return ""; }
+  }
+
+  function isNativeActionVisible(button) {
+    if (!button?.isConnected || button.disabled) return false;
+    const rect = button.getBoundingClientRect();
+    return !!(rect.width && rect.height) && getComputedStyle(button).visibility !== "hidden";
+  }
+
+  // React may recycle the row or replace its native anchor between passes.
+  function currentExtraTarget(row, expected) {
+    if (!expected || !row?.isConnected || !DS.isChatListPage?.() || !DS.state?.settings?.enabled || DS.isQolPausedForTab?.()) return false;
+    const links = new Set(Array.from(row.querySelectorAll("a[href*='/chat/']"), a => canOpenConversation(a.href)).filter(Boolean));
+    if (row.matches?.("a[href*='/chat/']")) links.add(canOpenConversation(row.href));
+    return links.size === 1 && links.has(expected);
+  }
+
+  async function requestNativeRename(row, expected) {
+    if (!currentExtraTarget(row, expected)) return;
+    const nativeMenu = row.querySelector('button[aria-label="EllipsisVertical-button"]');
+    if (!nativeMenu) { DS.setQuickStatus?.("Use SpicyChat's conversation menu to rename this chat."); return; }
+    nativeMenu.click();
+    // Only click a single, visibly mounted native action after opening this
+    // row's menu. Ambiguous or missing actions are left for the user to pick.
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 70));
+      if (!currentExtraTarget(row, expected) || !DS.state?.settings?.chatListRenameShortcut) return;
+      const actions = [...document.querySelectorAll('button[aria-label="Change Title"]')].filter(isNativeActionVisible);
+      if (actions.length === 1) { actions[0].click(); return; }
+      if (actions.length > 1) break;
+    }
+    DS.setQuickStatus?.("Use the open SpicyChat menu to choose Change Title.");
+  }
+
+  function applyChatListExtras(sharedRows) {
+    const settings = DS.state?.settings || {};
+    const enabled = settings.enabled && DS.isChatListPage?.() && !DS.isQolPausedForTab?.();
+    if (!enabled) { removeChatListExtras(); return; }
+    const grid = settings.chatListTwoColumns === true;
+    const popout = settings.chatListPopoutShortcut === true;
+    const rename = settings.chatListRenameShortcut === true;
+    if (!grid && !popout && !rename) { removeChatListExtras(); return; }
+    const rows = sharedRows || DS.collectChatRows?.() || [];
+    // Only grid actual direct-child conversation rows, never native search,
+    // load-more controls, or multi-group wrappers.
+    const host = rows.length >= 2 ? findChatListHost(rows) : null;
+    const safeGridHost = !!host && rows.every(item => item.row.parentElement === host);
+    for (const old of document.querySelectorAll(".ds-qol-chat-grid-two")) {
+      if (!grid || old !== host || !safeGridHost) old.classList.remove("ds-qol-chat-grid-two");
+    }
+    if (grid && safeGridHost) host.classList.add("ds-qol-chat-grid-two");
+    const present = new Set(rows.map(item => item.row));
+    for (const old of document.querySelectorAll(".ds-qol-chat-row-with-extras")) {
+      if (!present.has(old)) { old.querySelector(":scope > .ds-qol-chat-card-extras")?.remove(); old.classList.remove("ds-qol-chat-row-with-extras"); }
+    }
+    for (const item of rows) {
+      const href = canOpenConversation(item.anchor?.href);
+      const row = item.row;
+      let bar = row.querySelector(":scope > .ds-qol-chat-card-extras");
+      if (!href || (!popout && !rename)) {
+        bar?.remove(); row.classList.remove("ds-qol-chat-row-with-extras"); continue;
+      }
+      row.classList.add("ds-qol-chat-row-with-extras");
+      if (!bar) { bar = document.createElement("div"); bar.className = "ds-qol-chat-card-extras"; row.appendChild(bar); }
+      // Existing click handlers read the current decorated target, not a
+      // captured URL from the first rendering of this row.
+      setRowDataset(bar, "dsChatExtraHref", href);
+      const make = (name, label, symbol, action) => {
+        let button = bar.querySelector(`[data-ds-chat-extra="${name}"]`);
+        if (!button) {
+          button = document.createElement("button"); button.type = "button";
+          button.dataset.dsChatExtra = name; button.textContent = symbol;
+          button.title = label; button.setAttribute("aria-label", label);
+          button.addEventListener("click", event => {
+            event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation();
+            const target = bar.dataset.dsChatExtraHref;
+            if (!bar.isConnected || bar.parentElement !== row || !currentExtraTarget(row, target)) return;
+            if (name === "window" && !DS.state?.settings?.chatListPopoutShortcut) return;
+            if (name === "rename" && !DS.state?.settings?.chatListRenameShortcut) return;
+            action(target);
+          }, true);
+          bar.appendChild(button);
+        }
+      };
+      if (popout) make("window", "Open this chat in a separate window", "↗", target => {
+        window.open(target, "_blank", "noopener,noreferrer,width=1100,height=780");
+      });
+      else bar.querySelector('[data-ds-chat-extra="window"]')?.remove();
+      if (rename) make("rename", "Rename this conversation with SpicyChat", "✎", target => void requestNativeRename(row, target));
+      else bar.querySelector('[data-ds-chat-extra="rename"]')?.remove();
+    }
+  }
+
+  DS.applyChatListExtras = applyChatListExtras;
+
+  // Fill filtered native chat cards, not the separate API-backed Chat Index.
+  // One native request at a time; no new work in hidden/retained tabs.
+  const CHAT_FILL_TARGET = 25;
+  const CHAT_FILL_PAGE_BUDGET = 20;
+  const CHAT_FILL_TIMEOUT = 12000;
+  let chatFillSession = null, chatFillPending = null, chatFillTimer = null;
+  let chatFillTimerAt = 0, chatFillNextAt = 0;
+
+  function chatFillAllowed() {
+    const s = DS.state?.settings || {};
+    return !!s.enabled && !!(s.showChatListTools || s.enableChatOrganizer) &&
+      DS.isChatListPage?.() && !document.hidden && !DS.isQolPausedForTab?.() &&
+      DS.canStartForegroundWork?.() !== false && !DS.isQolWorkerTab?.() &&
+      !DS.state?.loadAllChats?.running;
+  }
+
+  function chatFillKey(item) {
+    try {
+      const url = new URL(item.anchor?.href || '', location.origin);
+      const match = url.pathname.match(/^\/(?:[a-z]{2}\/)?chat\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})\/?$/i);
+      if (url.origin === location.origin && match) return `/chat/${match[1]}/${match[2]}`.toLowerCase();
+    } catch {}
+    return '';
+  }
+
+  function chatFillRows(rows) {
+    const keys = new Set(), visible = new Set();
+    const countAll = !!DS.isDiagnosticTraceActive?.("normal");
+    for (const item of rows) {
+      const row = item.row, key = chatFillKey(item);
+      if (!key || !row?.isConnected || DS.isQolOwnedNode?.(row)) continue;
+      keys.add(key);
+      if (!row.hidden && !row.classList.contains('ds-chat-row-hidden-by-folder') &&
+          !row.classList.contains('ds-chat-row-hidden-by-filter') && !row.classList.contains('ds-chat-row-hidden-by-search') &&
+          (visible.size < CHAT_FILL_TARGET || countAll) && row.getClientRects().length) visible.add(key);
+    }
+    return {keys, visible: visible.size};
+  }
+
+  function chatFillPager(rows) {
+    // Exact native Load More label, not card expansion or QoL's own controls.
+    // If there is more than one candidate, do not guess which to click.
+    const candidates = DS.qsa('button').filter(button => {
+      if (!button.isConnected || button.hidden ||
+          (DS.normalize(button.textContent).trim().toLowerCase() !== 'load more' &&
+           !button.querySelector('[data-translate-key="common:loadMore"]'))) return false;
+      return !DS.isQolOwnedNode?.(button) &&
+          !button.closest('nav,[role="dialog"],dialog,[aria-modal="true"],#ds-chat-organizer-toolbar') &&
+          !rows.some(item => item.row?.contains(button)) && !!button.getClientRects().length;
+    });
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+
+  function clearChatFillTimer() {
+    if (chatFillTimer !== null) clearTimeout(chatFillTimer);
+    chatFillTimer = null; chatFillTimerAt = 0;
+  }
+
+  function scheduleChatFill(at) {
+    if (chatFillTimer !== null && chatFillTimerAt <= at) return;
+    clearChatFillTimer(); chatFillTimerAt = at;
+    chatFillTimer = setTimeout(() => {
+      chatFillTimer = null; chatFillTimerAt = 0;
+      if (chatFillAllowed()) DS.applyChatListTools?.();
+    }, Math.max(0, at - Date.now()));
+  }
+
+  function chatFillStatus(text, action = '') {
+    const old = document.getElementById('ds-chat-autofill-status');
+    const host = document.getElementById('ds-chat-organizer-toolbar') || document.getElementById('ds-qol-chat-filter-summary')?.parentElement;
+    if (!text || !host) { old?.remove(); return; }
+    const node = old || document.createElement('span');
+    if (!old) {
+      node.id = 'ds-chat-autofill-status'; node.dataset.dsOwned = '1';
+      node.className = 'ds-chat-org-count'; node.style.whiteSpace = 'normal';
+      node.style.flexBasis = '100%'; node.setAttribute('role', 'status');
+    }
+    if (node.parentElement !== host) host.append(node);
+    if (node.dataset.dsText === text && node.dataset.dsAction === action) return;
+    node.dataset.dsText = text; node.dataset.dsAction = action;
+    node.textContent = text;
+    if (action) {
+      const button = document.createElement('button'); button.type = 'button';
+      button.textContent = action; button.style.marginInlineStart = '8px';
+      button.addEventListener('click', () => {
+        if (!chatFillSession) return;
+        if (action === 'Stop auto-loading') chatFillSession.stopped = true;
+        else { chatFillSession.stopped = false; chatFillSession.pages = 0; chatFillSession.reason = ''; }
+        clearChatFillTimer();
+        if (chatFillAllowed()) DS.applyChatListTools?.();
+      });
+      node.append(button);
+    }
+  }
+
+  let chatFillDiag = null;
+  function fillDiagStart(trigger, counts, now) {
+    if (!DS.isDiagnosticTraceActive?.('normal')) return;
+    if (chatFillDiag && chatFillDiag.trigger !== trigger) fillDiagTerminal('trigger-changed');
+    if (!chatFillDiag) chatFillDiag = {trigger, startedAt:now, before:counts, last:counts, attemptedPages:0, completedPages:0};
+    chatFillDiag.attemptedPages++;
+    chatFillDiag.page = {before:counts, startedAt:now};
+  }
+  function fillDiagPage(outcome, counts) {
+    const d = chatFillDiag;
+    if (!d?.page) return;
+    if (outcome === 'completed') d.completedPages++;
+    if (counts) d.last = counts;
+    const p = d.page; d.page = null;
+    try { DS.traceEvent?.('chat-list','chat-fill-page',{
+      trigger:d.trigger, visibleBefore:p.before.visible, loadedBefore:p.before.loaded,
+      visibleAfter:counts?.visible ?? null, loadedAfter:counts?.loaded ?? null,
+      attemptedPages:d.attemptedPages, completedPages:d.completedPages,
+      durationMs:Math.max(0,Date.now()-p.startedAt), outcome
+    },{critical:true}); } catch {}
+  }
+  function fillDiagTerminal(outcome, counts) {
+    const d = chatFillDiag;
+    if (!d) return;
+    if (d.page) fillDiagPage(outcome, counts);
+    chatFillDiag = null;
+    try { DS.traceEvent?.('chat-list','chat-fill-terminal',{
+      trigger:d.trigger, visibleBefore:d.before.visible, loadedBefore:d.before.loaded,
+      visibleAfter:counts?.visible ?? null, loadedAfter:counts?.loaded ?? null,
+      attemptedPages:d.attemptedPages, completedPages:d.completedPages,
+      durationMs:Math.max(0,Date.now()-d.startedAt), outcome
+    },{critical:true}); } catch {}
+  }
+
+  function resetChatFill() {
+    fillDiagTerminal('reset');
+    clearChatFillTimer(); chatFillSession = null; chatFillPending = null; chatFillNextAt = 0;
+    chatFillStatus('');
+  }
+
+  function updateChatFill(rows) {
+    const s = DS.state?.settings || {};
+    if (!DS.isChatListPage?.() || !s.enabled || !(s.showChatListTools || s.enableChatOrganizer)) { resetChatFill(); return; }
+    if (!chatFillAllowed()) { clearChatFillTimer(); return; }
+    const folder = s.enableChatOrganizer ? DS.chatFolderViewState?.() : null;
+    const query = s.showChatListTools ? String(document.getElementById('ds-qol-chat-search')?.value || '').trim() : '';
+    const filters = s.showChatListTools ? ['message','saved','blocked'].map(kind => document.getElementById(`ds-qol-chat-${kind}-filter`)?.value || s[`chatList${kind[0].toUpperCase()}${kind.slice(1)}Filter`] || 'all') : [];
+    const active = (folder && folder.filter !== 'all') || !!query || filters.some(v => v !== 'all');
+    const now = Date.now();
+    // Drain our outstanding click even after the user changes a filter. Never
+    // start the new filter's next page while the preceding click is in flight.
+    if (!active && !chatFillPending) { resetChatFill(); return; }
+    const {keys, visible} = chatFillRows(rows);
+    const diagCounts = {visible:visible>=CHAT_FILL_TARGET&&!DS.isDiagnosticTraceActive?.("normal")?null:visible, loaded:keys.size};
+    const nativeQuery = document.querySelector('input[placeholder="Search conversations, names"]')?.value || '';
+    const nativeSort = DS.qsa('button').find(b => !DS.isQolOwnedNode?.(b) && /^(recent|most active|oldest|least active)$/i.test(String(b.textContent || '').trim()))?.textContent || '';
+    const scope = JSON.stringify([location.href, folder?.filter || 'all', query, filters, nativeQuery, nativeSort]);
+    if (chatFillSession?.scope !== scope) {
+      fillDiagTerminal('filter-changed');
+      chatFillSession = {scope, pages:0, stopped:false, reason:''};
+      chatFillNextAt = now + 400; // debounce filter changes
+    }
+    const session = chatFillSession;
+    if (chatFillPending) {
+      const grew = keys.size > chatFillPending.keys.size && [...keys].some(key => !chatFillPending.keys.has(key));
+      const pager = chatFillPager(rows);
+      const busy = pager && (pager.disabled || pager.getAttribute('aria-disabled') === 'true' || pager.getAttribute('aria-busy') === 'true');
+      if (grew && !busy) {
+        fillDiagPage('completed', diagCounts);
+        if (chatFillDiag?.trigger === 'manual') fillDiagTerminal('completed',diagCounts);
+        chatFillPending = null; chatFillNextAt = now + 400;
+      } else if (now >= chatFillPending.deadline) {
+        fillDiagPage('no-progress',diagCounts); fillDiagTerminal('no-progress',diagCounts);
+        session.reason = 'Load More did not return a new page. Use native Load More to retry.';
+        chatFillPending = null; chatFillNextAt = now + 400;
+      } else {
+        if (active) chatFillStatus(session.stopped ? `Auto-loading stopped. ${visible} matching chats; waiting for current page.` : `Loading more chats… ${visible}/${CHAT_FILL_TARGET} matching`, session.stopped ? '' : 'Stop auto-loading');
+        scheduleChatFill(chatFillPending.deadline); return;
+      }
+    }
+    if (!active) { resetChatFill(); return; }
+    if (visible >= CHAT_FILL_TARGET) { fillDiagTerminal('target-reached',diagCounts); clearChatFillTimer(); chatFillStatus(''); return; }
+    if (folder?.bulk) { fillDiagTerminal('bulk-selection',diagCounts); clearChatFillTimer(); chatFillStatus('Auto-loading paused while selecting chats.'); return; }
+    if (folder?.assignedKeys) {
+      if (!folder.assignedKeys.length) { fillDiagTerminal('empty-folder',diagCounts); clearChatFillTimer(); chatFillStatus('No chats assigned to this folder yet. Select All chat folders to add chats.'); return; }
+      if (folder.assignedKeys.every(key => keys.has(key))) { fillDiagTerminal('folder-loaded',diagCounts); clearChatFillTimer(); chatFillStatus(`${visible} matching chats. All locally assigned chats are loaded.`); return; }
+    }
+    if (session.stopped || session.reason || session.pages >= CHAT_FILL_PAGE_BUDGET) {
+      fillDiagTerminal(session.stopped ? 'stopped' : session.reason ? 'interrupted' : 'page-budget',diagCounts);
+      clearChatFillTimer();
+      chatFillStatus(session.reason || (session.stopped ? `Auto-loading stopped. ${visible} matching chats.` : `${visible} matching chats after ${session.pages} more pages.`), 'Continue auto-loading');
+      return;
+    }
+    if (now < chatFillNextAt) { scheduleChatFill(chatFillNextAt); return; }
+    // Require a rendered native list, and avoid a click while a modal is open.
+    if (!keys.size || document.querySelector('[role="dialog"][aria-modal="true"],dialog[open]')) { clearChatFillTimer(); return; }
+    const pager = chatFillPager(rows);
+    if (!pager) { fillDiagTerminal('pager-unavailable',diagCounts); clearChatFillTimer(); chatFillStatus(`${visible} matching chats. No available Load More button.`); return; }
+    if (pager.disabled || pager.getAttribute('aria-disabled') === 'true' || pager.getAttribute('aria-busy') === 'true') { clearChatFillTimer(); return; }
+    const ownership = DS.foregroundWorkToken?.();
+    if (!chatFillAllowed() || DS.foregroundWorkCurrent?.(ownership) === false) return;
+    // Record before dispatch so a synchronous DOM update cannot double-click.
+    chatFillPending = {keys, scope, deadline:now + CHAT_FILL_TIMEOUT};
+    session.pages++;
+    fillDiagStart('automatic',diagCounts,now);
+    try {
+      if (DS.realClick(pager, {scroll:false}) === false) throw new Error('click declined');
+    } catch {
+      fillDiagPage('click-failed',null); fillDiagTerminal('click-failed');
+      chatFillPending = null; session.reason = 'Load More could not be clicked.';
+      chatFillStatus(session.reason, 'Continue auto-loading'); return;
+    }
+    chatFillStatus(`Loading more chats… ${visible}/${CHAT_FILL_TARGET} matching`, 'Stop auto-loading');
+    if (chatFillPending) scheduleChatFill(chatFillPending.deadline);
+  }
+
+  // The user remains free to click the native pager. Observe that request so
+  // the next automatic pass cannot race it; never intercept native clicks.
+  document.addEventListener('click', event => {
+    if (!event.isTrusted || !chatFillSession || !chatFillAllowed()) return;
+    const button = event.target?.closest?.('button');
+    if (!button || (DS.normalize(button.textContent).trim().toLowerCase() !== 'load more' &&
+        !button.querySelector('[data-translate-key="common:loadMore"]'))) return;
+    const rows = DS.collectChatRows();
+    if (button !== chatFillPager(rows)) return;
+    const observed = chatFillRows(rows);
+    // Do not overwrite the diagnostic for an already outstanding request.
+    if (!chatFillPending) fillDiagStart('manual',{visible:observed.visible,loaded:observed.keys.size},Date.now());
+    chatFillPending = {keys:observed.keys, scope:chatFillSession.scope, deadline:Date.now()+CHAT_FILL_TIMEOUT};
+    scheduleChatFill(chatFillPending.deadline);
+  }, true);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) clearChatFillTimer();
+    else if (chatFillSession && chatFillAllowed()) scheduleChatFill(Date.now()+400);
+  });
+  window.addEventListener('pagehide', () => { fillDiagTerminal('page-hidden'); clearChatFillTimer(); });
+  window.addEventListener('popstate', () => { if (!DS.isChatListPage?.()) resetChatFill(); });
+  DS.resetFilteredChatFill = resetChatFill;
+
   DS.applyChatListTools = function applyChatListTools() {
     const { settings } = DS.state;
-    applyRandomChatButton();
-
-    if (!settings.enabled || !settings.showChatListTools || !DS.isChatListPage()) {
-      DS.applyChatOrganizer?.();
+    const onList = settings.enabled && DS.isChatListPage();
+    const needsRows = onList && (settings.showChatListTools || settings.enableChatOrganizer || settings.chatListTwoColumns || settings.chatListPopoutShortcut || settings.chatListRenameShortcut);
+    const sharedRows = needsRows ? DS.collectChatRows() : undefined;
+    DS.applyChatListExtras?.(sharedRows);
+    if (!onList || !settings.showChatListTools) {
+      DS.applyChatOrganizer?.(sharedRows);
       if (DS.state.chatListToolsWasActive) {
         DS.qsa(".ds-chat-row-hidden-by-search").forEach(row => row.classList.remove("ds-chat-row-hidden-by-search"));
         DS.qsa(".ds-chat-row-hidden-by-filter").forEach(row => row.classList.remove("ds-chat-row-hidden-by-filter"));
         unhideOldSortContainers();
       }
       DS.state.chatListToolsWasActive = false;
+      updateChatFill(onList && settings.enableChatOrganizer ? sharedRows || [] : []);
       return;
     }
 
     DS.state.chatListToolsWasActive = true;
-    const rows = DS.collectChatRows();
+    const rows = sharedRows || DS.collectChatRows();
     DS.applyChatListSearch(rows);
     DS.applyChatListFilters(rows);
     DS.sortChatRows(rows);
-    DS.applyChatOrganizer?.();
+    const mode = document.getElementById("ds-qol-chat-sort")?.value || settings.chatListSortMode || "default";
+    DS.applyChatOrganizer?.(mode === "default" ? rows : undefined);
+    if (mode === "default" && settings.enableChatOrganizer && DS.applyChatOrganizer) {
+      const perf=DS.state.runtimePerformance||(DS.state.runtimePerformance={});
+      perf.chatListSharedRowCollections=Number(perf.chatListSharedRowCollections||0)+1;
+    }
+    updateChatFill(rows);
     DS.updateQuickPanel?.();
   };
 })();
+}

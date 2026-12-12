@@ -361,6 +361,8 @@ class MainActivity : FlutterActivity() {
                             val runtime = Runtime.getRuntime()
                             val sample = mapOf<String, Any>(
                                 "scope" to "app-process-only",
+                                "rendererPssAvailable" to false,
+                                "rendererPssReason" to "not-accessible-via-app-memory-sample",
                                 "pid" to android.os.Process.myPid(),
                                 "elapsedRealtimeMs" to android.os.SystemClock.elapsedRealtime(),
                                 "appPssKiB" to appMemory.totalPss,

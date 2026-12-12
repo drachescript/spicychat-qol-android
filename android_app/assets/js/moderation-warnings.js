@@ -1,10 +1,11 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
-  // Community-reported moderation triggers from the SpicyChat Discord thread.
+  // Unverified community wording reports; not a guardrail trigger list.
   // Advisory only: the thread itself contains inconsistent reports and false positives.
-  // Follow-up posts specifically contradicted plain number words and "class" as standalone
-  // triggers, while "minor" was demonstrated as the actual cause in that Lorebook example.
+  // Earlier reports disagree about standalone words. On 2026-12-11 SpicyChat staff
+  // clarified that CNC and consent are not themselves chat guardrail triggers.
   // Bypass/loophole instructions from the thread are intentionally not represented here.
   const GROUPS = {
     "Underage": [
@@ -206,14 +207,55 @@
     return matches;
   }
 
-  function warningHostFor(field) {
-    const direct = field.parentElement;
-    if (!direct) return null;
-    if (direct.classList.contains("ds-moderation-warning-wrap")) return direct;
+  // A native editor may use a fixed-height/relative shell for its textarea,
+  // spellcheck overlay and controls. The warning belongs in the surrounding
+  // form flow, not inside that shell. Keep ownership per field, not per parent.
+  const warningHosts = new Map();
+  const editableSelector = "textarea, input[type='text'], [contenteditable='true']";
 
-    const wrap = document.createElement("div");
-    wrap.className = "ds-moderation-warning-wrap";
-    field.insertAdjacentElement("afterend", wrap);
+  function warningAnchorFor(field) {
+    let anchor = field;
+    for (let depth = 0; depth < 6; depth++) {
+      const parent = anchor.parentElement;
+      if (!parent || parent.matches("body, html, form, fieldset, [role='dialog']")) break;
+      const fields = [...parent.querySelectorAll(editableSelector)].filter(other =>
+        other === field || (!field.contains(other) && !shouldIgnoreField(other)));
+      if (fields.some(other => other !== field)) break;
+      const style = getComputedStyle(parent);
+      const anchorStyle = getComputedStyle(anchor);
+      const constrained = parent.matches("label") ||
+        /^(absolute|fixed)$/.test(anchorStyle.position) ||
+        style.position !== "static" ||
+        /^(hidden|clip|scroll|auto)$/.test(style.overflowY) ||
+        style.display.includes("grid") ||
+        (style.display.includes("flex") && !style.flexDirection.startsWith("column"));
+      // Always escape a dedicated immediate editor wrapper, even if its
+      // computed style looks normal (e.g. native fixed-height block wrappers).
+      if (!constrained && depth !== 0) break;
+      anchor = parent;
+    }
+    return anchor;
+  }
+
+  function removeFieldWarning(field) {
+    warningHosts.get(field)?.remove();
+    warningHosts.delete(field);
+    field.removeAttribute("data-ds-moderation-warned");
+  }
+
+  function warningHostFor(field) {
+    const anchor = warningAnchorFor(field);
+    if (!anchor.parentElement) return null;
+    let wrap = warningHosts.get(field);
+    if (!wrap) {
+      wrap = document.createElement("div");
+      wrap.className = "ds-moderation-warning-wrap";
+      warningHosts.set(field, wrap);
+    }
+    if (wrap.parentElement !== anchor.parentElement ||
+        anchor.nextElementSibling !== wrap) {
+      anchor.insertAdjacentElement("afterend", wrap);
+    }
     return wrap;
   }
 
@@ -239,38 +281,39 @@
     const groups = [...new Set(matches.map(match => match.group))];
     const groupLine = document.createElement("span");
     groupLine.className = "ds-moderation-warning-groups";
-    groupLine.textContent = `Reported categories: ${groups.join(" · ")}`;
+    groupLine.textContent = `Local review categories: ${groups.join(" · ")}`;
     warning.appendChild(groupLine);
   }
 
   function renderWarning(field) {
     if (!field?.isConnected) return;
-    const existing = field.parentElement?.querySelector?.(":scope > .ds-moderation-warning-wrap");
     const matches = scanText(fieldText(field));
 
     if (!matches.length) {
-      existing?.remove();
-      field.removeAttribute("data-ds-moderation-warned");
+      removeFieldWarning(field);
       return;
     }
 
-    const host = existing || warningHostFor(field);
+    const host = warningHostFor(field);
     if (!host) return;
 
+    const signature = JSON.stringify([settingsMode(), matches]);
+    if (host.dataset.dsWarningSignature === signature && host.firstElementChild) return;
+    host.dataset.dsWarningSignature = signature;
     const uniqueCount = new Set(matches.map(match => match.word.toLowerCase())).size;
     const warning = document.createElement("div");
     warning.className = "ds-moderation-warning";
     warning.setAttribute("role", "status");
 
     const title = document.createElement("strong");
-    title.textContent = `This wording might trigger moderation (${uniqueCount})`;
+    title.textContent = `Local wording review (${uniqueCount})`;
     warning.appendChild(title);
     appendTermSummary(warning, matches);
 
     const note = document.createElement("small");
     note.textContent = settingsMode() === "balanced"
-      ? "Community-reported warning only. Balanced mode ignores very broad standalone words unless they appear in a stronger context; SpicyChat moderation can still depend on surrounding text."
-      : "Community-reported warning only. All reported terms mode is intentionally broad and can produce false positives; SpicyChat moderation can depend on context.";
+      ? "Unverified community reports and any custom terms, not a moderation diagnosis. Balanced mode is a local review heuristic. Chat guardrails and creator moderation are distinct; this cannot predict either."
+      : "Unverified community reports and any custom terms, not confirmed triggers. This local review cannot predict chat guardrails or creator moderation.";
     warning.appendChild(note);
 
     host.replaceChildren(warning);
@@ -306,7 +349,7 @@
         text.insertAdjacentElement("afterend", warning);
       }
       const visible = words.slice(0, 5);
-      warning.textContent = `⚠ Might trigger moderation: ${visible.join(", ")}${words.length > visible.length ? ` +${words.length - visible.length}` : ""}`;
+      warning.textContent = `⚠ Wording review: ${visible.join(", ")}${words.length > visible.length ? ` +${words.length - visible.length}` : ""}`;
       warning.title = `${words.join(", ")}\nCommunity-reported warning only. ${settingsMode() === "balanced" ? "Balanced mode suppresses broad standalone terms." : "All reported terms mode is intentionally broad."}`;
       active.add(warning);
     }
@@ -316,11 +359,29 @@
     });
   }
 
+  let moderationRevision = 0;
+  let lastAppliedRoute = "";
+  let lastAppliedSignature = "";
+
+  function moderationSettingsSignature() {
+    const settings = DS.state?.settings || {};
+    return [
+      settings.creatorModerationWarnings ? 1 : 0,
+      settings.creatorModerationWarningsChatbots ? 1 : 0,
+      String(settings.creatorModerationWarningMode || "balanced"),
+      String(settings.creatorModerationWarningIgnoredTerms || ""),
+      String(settings.creatorModerationWarningCustomTerms || "")
+    ].join("|");
+  }
+
   function cleanup() {
     DS.state.creatorModerationWarningsWasActive = false;
+    warningHosts.clear();
     document.querySelectorAll(".ds-moderation-warning-wrap").forEach(el => el.remove());
     document.querySelectorAll("[data-ds-moderation-warned]").forEach(el => el.removeAttribute("data-ds-moderation-warned"));
     document.querySelectorAll(".ds-moderation-list-warning").forEach(el => el.remove());
+    lastAppliedRoute = "";
+    lastAppliedSignature = "";
   }
 
   let scanTimer = null;
@@ -330,13 +391,28 @@
   }
 
   DS.applyCreatorModerationWarnings = function applyCreatorModerationWarnings() {
+    if (DS.nativePngImportQuiet?.()) return;
     if (!featureEnabledForPage()) {
       cleanup();
       return;
     }
 
+    // Main can be re-entered for many unrelated React mutations. Do not rescan
+    // every creator/editor field unless the relevant DOM/content/settings have
+    // actually changed. Input/relevant-field mutations advance the revision.
+    const route = `${location.pathname}${location.search}`;
+    const signature = `${moderationRevision}|${moderationSettingsSignature()}`;
+    if (route === lastAppliedRoute && signature === lastAppliedSignature) return;
+    lastAppliedRoute = route;
+    lastAppliedSignature = signature;
+
     DS.state.creatorModerationWarningsWasActive = true;
-    for (const field of editableFields()) renderWarning(field);
+    const fields = editableFields();
+    const activeFields = new Set(fields);
+    for (const field of warningHosts.keys()) {
+      if (!activeFields.has(field)) removeFieldWarning(field);
+    }
+    for (const field of fields) renderWarning(field);
     renderLorebookListWarnings();
   };
 
@@ -353,18 +429,24 @@
   document.addEventListener("input", event => {
     const field = event.target?.closest?.("textarea, input[type='text'], [contenteditable='true']");
     if (!field || shouldIgnoreField(field) || !featureEnabledForPage()) return;
+    moderationRevision += 1;
     scheduleScan();
   }, true);
 
   const observer = new MutationObserver(mutations => {
     if (!featureEnabledForPage()) return;
-    const relevant = mutations.some(mutation => [...mutation.addedNodes].some(node => {
+    const relevant = mutations.some(mutation => [...mutation.addedNodes, ...mutation.removedNodes].some(node => {
       if (!(node instanceof Element)) return false;
       return node.matches?.("textarea, input[type='text'], [contenteditable='true']") ||
         !!node.querySelector?.("textarea, input[type='text'], [contenteditable='true']");
     }));
-    if (relevant) scheduleScan();
+    if (relevant) {
+      moderationRevision += 1;
+      scheduleScan();
+    }
   });
 
   observer.observe(document.documentElement, { childList: true, subtree: true });
 })();
+
+}

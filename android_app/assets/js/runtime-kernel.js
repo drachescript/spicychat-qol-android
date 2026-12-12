@@ -1,3 +1,4 @@
+if (!window.__DSQ_TAB_GATE__?.paused) {
 (() => {
   "use strict";
 
@@ -49,6 +50,7 @@
     "soundscape cleanup": "interface",
     "premium cleanup": "interface",
     "advert banners": "interface",
+    "archive website links": "interface",
     "notifications": "interface",
     "animation controls": "interface",
     "animation cleanup": "interface",
@@ -63,6 +65,11 @@
     "chat top bar": "chat",
     "chat top bar cleanup": "chat",
     "chat backgrounds": "chat",
+    // Rulebook Explore is its own route, not a bot-listing route. The build
+    // feature map still gates this optional listing module in Custom builds.
+    "public rulebook blocking": "core",
+    "rulebook diagnostics": "chat",
+    "rulebook diagnostics cleanup": "chat",
     "chat background cleanup": "chat",
     "chat background button placement": "chat",
     "chat UI": "chat",
@@ -118,6 +125,7 @@
     "NSFW toggle": "listings",
     "tag template": "listings",
     "tag template button": "listings",
+    "excluded tag grouping": "listings",
     "recommendation helpers": "listings",
     "recommendation helper cleanup": "listings",
     "card hiding": "listings",
@@ -138,7 +146,7 @@
     "later buttons": "listings",
     "bot organizer": "listings",
     "bot organizer settled": "listings",
-    "bot organizer context": "profiles",
+    "bot organizer context": "botOrganizerContext",
     "bot organizer cleanup": "listings",
     "card workflow": "listings",
     "card workflow cleanup": "listings",
@@ -203,6 +211,12 @@
 
   function canRunRouteGroup(plan, group) {
     if (!group || group === "core" || group === "global") return true;
+    // Bot Organizer context is shared by the chat and profile routes. Keep
+    // the lifecycle active in either; a profile-only group tears it down on
+    // every chat pass, then the very same pass mounts it again.
+    if (group === "botOrganizerContext") {
+      return canRunRouteGroup(plan, "chat") || canRunRouteGroup(plan, "profiles");
+    }
     if (BUNDLE_BITS[group]) {
       if (!isBundleAvailable(group)) return false;
       if (Number.isFinite(plan?.bundleMask)) return !!(plan.bundleMask & BUNDLE_BITS[group]);
@@ -216,25 +230,36 @@
     const resolvedGroup = group || taskGroupForName(name);
     const perf = counters();
 
+    if (DS.featureBuildProfile?.isTaskInstalled?.(name) === false) {
+      await DS.featureLifecycle?.stop?.(name, "not-installed");
+      perf.uninstalledFeatureStepSkips = Number(perf.uninstalledFeatureStepSkips || 0) + 1;
+      return null;
+    }
+
     if (BUNDLE_BITS[resolvedGroup] && !isBundleAvailable(resolvedGroup)) {
+      await DS.featureLifecycle?.stop?.(name, "build-unavailable");
       perf.buildBundleStepSkips = Number(perf.buildBundleStepSkips || 0) + 1;
       return null;
     }
 
     if (plan && !canRunRouteGroup(plan, resolvedGroup)) {
+      await DS.featureLifecycle?.stop?.(name, "route-unavailable");
       perf.routeFeatureStepSkips = Number(perf.routeFeatureStepSkips || 0) + 1;
       return null;
     }
 
     const resolvedWanted = typeof wanted === "function" ? !!wanted() : !!wanted;
-    if (deepSleep && !resolvedWanted) {
+    if (!resolvedWanted) {
+      await DS.featureLifecycle?.stop?.(name, "disabled");
       perf.disabledFeatureStepSkips = Number(perf.disabledFeatureStepSkips || 0) + 1;
       return null;
     }
 
     perf.runtimeKernelRuns = Number(perf.runtimeKernelRuns || 0) + 1;
     const runner = typeof execute === "function" ? execute : (fn => fn());
-    return runner(run, name);
+    const result = await runner(run, name);
+    DS.featureLifecycle?.markActive?.(name, resolvedGroup);
+    return result;
   }
 
   DS.RUNTIME_BUNDLE_ORDER = BUNDLE_ORDER;
@@ -246,7 +271,9 @@
     id: String(rawProfile.id || "full"),
     label: String(rawProfile.label || rawProfile.id || "Full"),
     generated: !!rawProfile.generated,
-    bundles: BUNDLE_ORDER.filter(name => isBundleAvailable(name))
+    revision: /^[a-f0-9]{7,64}$/i.test(String(rawProfile.sourceRevision || rawProfile.sourceCommit || rawProfile.revision || "")) ? String(rawProfile.sourceRevision || rawProfile.sourceCommit || rawProfile.revision) : "unknown",
+    bundles: BUNDLE_ORDER.filter(name => isBundleAvailable(name)),
+    features: DS.featureBuildProfile?.features || undefined
   });
   DS.isRuntimeBundleAvailable = isBundleAvailable;
   DS.runtimeTaskGroupForName = taskGroupForName;
@@ -258,3 +285,5 @@
     profileMask
   });
 })();
+
+}
