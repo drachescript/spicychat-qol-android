@@ -328,6 +328,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   int _startupDocumentRecoveries = 0;
   int _startupDeferredBusy = 0;
   String _lastStartupStage = 'unknown';
+  int _startupNativeAdmissionRetries = 0;
+  bool _exportModalVisible = false;
+  int _exportModalSequence = 0;
   DateTime? _healthBackoffUntil;
   bool _startupProgressSignalArmed = false;
   bool _lastInjectionVerified = false;
@@ -1578,6 +1581,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _startupProgressSignalArmed = false;
                   _startupAttemptsForNavigation = 0;
                   _lastStartupStage = 'unknown';
+                  _exportModalVisible = false;
+                  _exportModalSequence = 0;
                   _healthBackoffUntil = null;
                   _armStartupInjectionFallback('load-start');
                   _lastSpaRouteUrl = null;
@@ -2211,7 +2216,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 : androidUi.controlsPosition,
           ),
       floatingActionButton:
-          (useSpicyChatTopBarGear && !androidTabs.enabled)
+          (_exportModalVisible || (useSpicyChatTopBarGear && !androidTabs.enabled))
               ? null
               : Padding(
         padding: androidUi.controlsAtTop
@@ -3929,6 +3934,34 @@ $source
       },
     );
 
+    // Export modal notification: exact document, trusted top-level page,
+    // ordered events. No polling, content inspection or clipboard payloads.
+    controller.addJavaScriptHandler(
+      handlerName: 'androidExportModalVisibility',
+      callback: (args) async {
+        if (args.length != 3 || args[0] is! String || args[1] is! int ||
+            args[2] is! bool) {
+          return false;
+        }
+        final token = args[0] as String, sequence = args[1] as int;
+        final visible = args[2] as bool;
+        final nav = _navigationSequence;
+        if (sequence <= 0 || !await _isCurrentUrlTrusted(controller, allowBackground: true) ||
+            !mounted || !_slotAlive || controller != _webController ||
+            nav != _navigationSequence || token.isEmpty ||
+            token != _lastInjectedDocumentToken ||
+            _documentQolVersion != '0.3.24' || sequence <= _exportModalSequence ||
+            (visible && !_foregroundBridge)) {
+          return false;
+        }
+        _exportModalSequence = sequence;
+        if (_exportModalVisible != visible) {
+          setState(() => _exportModalVisible = visible);
+        }
+        return true;
+      },
+    );
+
     // Handle chrome.storage.local.get()
     controller.addJavaScriptHandler(
       handlerName: 'storageGet',
@@ -3951,7 +3984,29 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final result = await settingsService.storageGetJson(keys, isCurrent: current);
+          final initialStartupRead = _documentQolVersion == '0.3.24' &&
+              !_lastInjectionVerified && keys is List &&
+              keys.contains('settings') &&
+              keys.contains('generationMetadataDefaultsMigrationV01841');
+          final result = await (() async {
+            try {
+              return await settingsService.storageGetJson(keys, isCurrent: current);
+            } on AndroidReadCanceled catch (e) {
+              // One extra native admission retry per injected document. QoL
+              // owns the longer retry schedule; do not retry writes or restore.
+              if (!initialStartupRead || e.reason != 'projection-busy' ||
+                  _startupNativeAdmissionRetries != 0 || !current() ||
+                  !_foregroundBridge || _lastInjectionVerified) {
+                rethrow;
+              }
+              _startupNativeAdmissionRetries++;
+              await Future<void>.delayed(const Duration(milliseconds: 150));
+              if (!current() || !_foregroundBridge) {
+                throw const AndroidReadCanceled('document-stale');
+              }
+              return await settingsService.storageGetJson(keys, isCurrent: current);
+            }
+          })();
           final response = result.response;
           final total = clock.elapsedMilliseconds;
           final stale = !current();
@@ -4156,7 +4211,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4232,7 +4287,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             String? ledgerAccount;
-            if(const {'0.3.22','0.3.23'}.contains(_documentQolVersion)&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
+            if(const {'0.3.22','0.3.23','0.3.24'}.contains(_documentQolVersion)&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
               try {
                 final observed=await controller.callAsyncJavaScript(functionBody:
                     'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));
@@ -5752,7 +5807,7 @@ $source
         final decoded = raw is String ? jsonDecode(raw) : raw;
         if (!current()) return false;
         if (decoded is Map && decoded['token'] == token) {
-          _lastStartupStage = const {'ready','loading','disabled','worker','missing-modules','error'}.contains(decoded['startupStage']) ? decoded['startupStage'].toString() : 'unknown';
+          _lastStartupStage = const {'core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','loading','disabled','worker','missing-modules','error'}.contains(decoded['startupStage']) ? decoded['startupStage'].toString() : 'unknown';
           _lastInjectionBridgeReady = decoded['bridge'] == true;
           _lastInjectionQolPresent = decoded['qol'] == true;
           final runtimeReady = decoded['hasStartup'] == true
@@ -5845,6 +5900,9 @@ $source
     }
     _injectionInProgressToken = token;
     _documentQolVersion = widget.bundleService.extensionVersion;
+    _startupNativeAdmissionRetries = 0;
+    _exportModalVisible = false;
+    _exportModalSequence = 0;
     _lastInjectionVerified = false;
     final started = DateTime.now();
     final bridgeClock = Stopwatch()..start();
@@ -7107,6 +7165,9 @@ $source
       if(window.__dsAndroidInspectorLiteEnabled!==true)return {schemaVersion:1,enabled:false};
       const sampleStart=performance.now();
       const DS=window.DragonScriptQoL,p=DS?.state?.runtimePerformance||{};
+      const startup=DS?.runtimeStartup||{};
+      const safeEnum=(value,allowed)=>allowed.includes(value)?value:null;
+      const startupDetails={failedPhase:safeEnum(startup.failedPhase,['loading-state','state-loaded','foreground-checks','page-observer','critical-pass','update-toast']),errorType:/^[A-Za-z][A-Za-z0-9]{0,63}$/.test(startup.errorType||'')?startup.errorType:null,failureKind:safeEnum(startup.failureKind,['storage-busy','storage-unavailable','storage-timeout','settings-projection-incomplete','foreground-required','other']),qolReadRetries:Number.isSafeInteger(p.androidStartupStorageRetries)&&p.androidStartupStorageRetries>=0?p.androidStartupStorageRetries:null};
       const numbers=(source,keys)=>Object.fromEntries(keys.filter(k=>typeof source[k]==='number'&&Number.isFinite(source[k])&&source[k]>=0).map(k=>[k,source[k]]));
       const models=window.__DSQ_MODEL_STORAGE_METRICS__||{};
       const entries=performance.getEntriesByType?.('resource')||[],byEndpoint=Object.create(null);
@@ -7129,8 +7190,8 @@ $source
       const generation=window.__dsAndroidInspectorLiteGeneration?.()||null;
       const network={source:'retained-resource-timing-tail',retainedEntries:entries.length,sampledEntries:Math.min(200,entries.length),observed,statusUnknown,rateLimited,byEndpoint,complete:false,apiVersion:'not-observed',frontendVersion:/^\d+\.\d+\.\d+(?:[-+][a-z0-9.]{1,24})?$/i.test(version)?version:null};
       return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
-        runtime:numbers(p,['mutations','schedules','criticalSchedules','slowSchedules','messageLaneRuns','hiddenSkips','chatExportApiRuns','chatExportApiLastMessages','chatExportApiLastExpected','chatExportApiLastPages','chatExportApiLastMs','chatExportApiLastNetworkMs','chatExportApiLastRequestMs','chatExportApiLastProcessingMs','chatExportApiLastRetries','adaptiveGenerationObservedStarts','adaptiveGenerationObservedEnds']),
-        modelStorage:numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures']),
+        startup:startupDetails,runtime:startup.stage==='ready'?numbers(p,['mutations','schedules','criticalSchedules','slowSchedules','messageLaneRuns','hiddenSkips','chatExportApiRuns','chatExportApiLastMessages','chatExportApiLastExpected','chatExportApiLastPages','chatExportApiLastMs','chatExportApiLastNetworkMs','chatExportApiLastRequestMs','chatExportApiLastProcessingMs','chatExportApiLastRetries','adaptiveGenerationObservedStarts','adaptiveGenerationObservedEnds']):null,
+        modelStorage:startup.stage==='ready'?numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures']):null,
         coverage:'Resource timing is incomplete; generation end is request terminal, not verified reply success; model counters are observed fields; correlation is not attribution'};
     })(),
     chatFill: (() => {
@@ -7175,7 +7236,7 @@ $source
         'confirmedCrashes=$_nativeConfirmedCrashes; counterScope=webview-renderer-only; '
         'liveTabPool=${widget._host?.summary ?? "legacy"}; '
         'startupFallbackAttempts=$_startupFallbackAttempts; startupFallbackVerified=$_startupFallbackVerified; '
-        'startupDocumentRecoveries=$_startupDocumentRecoveries; startupDeferredBusy=$_startupDeferredBusy; startupStage=$_lastStartupStage; '
+        'startupDocumentRecoveries=$_startupDocumentRecoveries; startupDeferredBusy=$_startupDeferredBusy; startupStage=$_lastStartupStage; startupNativeAdmissionRetries=$_startupNativeAdmissionRetries; '
         'recoveryAttempts=$_nativeRecoveryRequests; '
         'bridgeUnready=$_nativeBridgeUnready; '
         'bridgeStale=$_nativeBridgeStale; '

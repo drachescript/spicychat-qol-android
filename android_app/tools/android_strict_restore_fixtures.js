@@ -2,7 +2,7 @@
 // Exercise actual candidate core through the reviewed native adapter with stricter negative fixtures.
 const fs=require('node:fs'),assert=require('node:assert/strict'),crypto=require('node:crypto');
 const [dartPath,corePath]=process.argv.slice(2);
-const dart=fs.readFileSync(dartPath,'utf8'),raw=fs.readFileSync(corePath,'utf8').replace(/\r\n/g,'\n');
+const dart=fs.readFileSync(dartPath,'utf8').replace(/\r\n/g,'\n'),raw=fs.readFileSync(corePath,'utf8').replace(/\r\n/g,'\n');
 const block=dart.split("if (file.endsWith('/core.js')) {")[1].split("if (file.endsWith('/main.js'))")[0];
 const blob=crypto.createHash('sha1').update('blob '+Buffer.byteLength(raw)+'\0').update(raw).digest('hex');
 assert(block.includes("'"+blob+"'"));

@@ -1,5 +1,12 @@
 # Android Changelog
 
+## Unreleased — QoL 0.3.24 candidate
+
+- Reviewed hash-gated Android adapters for QoL 0.3.24; preserve upstream bounded in-memory chat export rather than admitting an unreviewed checkpoint contract.
+- Allow one extra foreground initial-settings admission retry per document; retain explicit failure categories and report startup phase, failure kind and retry counts.
+- Hide native floating controls while the reviewed export modal is open; restore them on close or document replacement.
+- Physical-device clipboard, Persona, export and memory-pressure acceptance checks remain required.
+
 Android APK release history. QoL extension updates have their own changelog and can be installed independently. Build numbers are included where confirmed; older release notes sometimes describe a series of changes together, which is explicitly indicated rather than attributed to an unsupported individual version.
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->

@@ -137,7 +137,7 @@ class QolUpdateService extends ChangeNotifier {
     if (relative == 'content/persona-reader.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      return hash == '8aee1d1fbb1aac91a7fbb1dca68c95efac550052' ? null : 'unreviewed Persona Reader source';
+      return const {'8aee1d1fbb1aac91a7fbb1dca68c95efac550052','d09023bf0bb422d93529552f965886f95f00eeab'}.contains(hash) ? null : 'unreviewed Persona Reader source';
     }
     if (relative == 'content/report-link-collector.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
