@@ -84,6 +84,84 @@ void main() {
     expect((await call('backup-acquire',url:listing,run:run2))['reason'],'import-uncertain');
   });
 
+  Future<String> startReplace({String policy='replace', int count=1}) async {
+    final reply=await call('start',data:{'policy':policy,'payload':{'entries':[
+      for(var i=0;i<count;i++) {'name':'Entry $i','content':'Test content','keywords':['entry']}
+    ]}});
+    expect(reply['ok'],true,reason:reply.toString());
+    return (reply['job'] as Map)['jobId'] as String;
+  }
+
+  test('replacement baseline persists and binds the actual destination receipt',() async {
+    final job=await startReplace();
+    const other='66666666-6666-4666-8666-666666666666';
+    final rows=[{'index':0,'id':entry,'digest':accountKey}];
+    expect((await call('update-baseline',data:{'jobId':job,'rows':rows}))['ok'],true);
+    expect((await call('update-baseline',data:{'jobId':job,'rows':rows}))['ok'],false);
+    expect((await begin(job))['ok'],false);
+    final write={'jobId':job,'index':0,'attemptId':attempt,'kind':'update','result':'replaced','digest':accountKey};
+    expect((await call('begin',data:write))['ok'],true);
+    service=AndroidLorebookJobs(root:root,clock:()=>now);
+    final saved=await call('get',doc:'document-two');
+    expect((saved['job'] as Map)['updateBaseline'],rows);
+    expect(((saved['job'] as Map)['pending'] as Map)['targetId'],entry);
+    expect((await call('resume',doc:'document-two',run:run2,data:{'jobId':job}))['ok'],true);
+    expect((await call('receipt',doc:'document-two',run:run2,data:{'jobId':job,'attemptId':attempt,'status':200,'entryId':other}))['ok'],true);
+    expect((await call('commit',doc:'document-two',run:run2,data:{'jobId':job,'index':0,'attemptId':attempt,'result':'replaced','entryId':other}))['ok'],false);
+    final retained=await call('get',doc:'document-two',run:run2);
+    expect((retained['job'] as Map)['nextIndex'],0);
+    expect((retained['job'] as Map)['pending'],isNotNull);
+  });
+
+  test('replacement reconciliation requires resume and preserves write attribution',() async {
+    final job=await startReplace();
+    expect((await call('baseline',data:{'jobId':job,'count':1,'ids':[entry]}))['ok'],true);
+    final rows=[{'index':0,'id':entry,'digest':accountKey}];
+    expect((await call('update-baseline',data:{'jobId':job,'rows':rows}))['ok'],true);
+    final data={'jobId':job,'index':0,'entryId':entry,'digest':accountKey};
+    expect((await call('reconcile-existing',data:data))['ok'],false);
+    expect((await call('stop',data:{'jobId':job,'phase':'paused','category':'field-verification-failed'}))['ok'],true);
+    service=AndroidLorebookJobs(root:root,clock:()=>now);
+    final resumed=await call('resume',doc:'document-two',run:run2,data:{'jobId':job});
+    expect((resumed['job'] as Map)['interruptionCategory'],'field-verification-failed');
+    expect((await call('reconcile-existing',doc:'document-two',run:run2,account:'other-account',data:data))['ok'],false);
+    expect((await call('reconcile-existing',doc:'document-two',run:run2,data:{...data,'digest':'bad'}))['ok'],false);
+    final result=await call('reconcile-existing',doc:'document-two',run:run2,data:data);
+    expect(result['ok'],true,reason:result.toString());
+    final saved=result['job'] as Map;
+    expect(saved['nextIndex'],1);
+    expect(saved['lastSuccess'],0);
+    expect(saved['pending'],isNull);
+    expect((saved['results'] as List).single['action'],'already-matched');
+    expect((saved['results'] as List).single['provenance'],'verified-live-match');
+    expect((await call('reconcile-existing',doc:'document-two',run:run2,data:data))['ok'],false);
+    expect((await call('finish',doc:'document-two',run:run2,data:{'jobId':job,'verifiedCount':1,'verificationMode':'ids'}))['ok'],true);
+  });
+
+  test('replacement baseline rejects malformed, duplicate and out-of-order rows',() async {
+    final job=await startReplace(count:2);
+    final row={'index':0,'id':entry,'digest':accountKey};
+    for(final rows in [
+      [row],
+      [row,{...row,'index':1}],
+      [row,{'index':2,'id':null,'digest':null}],
+      [row,{'index':1,'id':null,'digest':accountKey}],
+    ]){
+      expect((await call('update-baseline',data:{'jobId':job,'rows':rows}))['ok'],false);
+    }
+    expect((await call('update-baseline',data:{'jobId':job,'rows':[row,{'index':1,'id':null,'digest':null}]}))['ok'],true);
+  });
+
+  test('legacy resumed replacement can reconcile without a new baseline',() async {
+    final job=await startReplace();
+    expect((await call('baseline',data:{'jobId':job,'count':1,'ids':[entry]}))['ok'],true);
+    expect((await call('stop',data:{'jobId':job,'phase':'paused'}))['ok'],true);
+    expect((await call('resume',doc:'document-two',run:run2,data:{'jobId':job}))['ok'],true);
+    final result=await call('reconcile-existing',doc:'document-two',run:run2,data:{'jobId':job,'index':0,'entryId':entry,'digest':accountKey});
+    expect(result['ok'],true);
+    expect((result['job'] as Map)['nextIndex'],1);
+  });
+
   test('capture cache retains complete snapshot across interrupted replacement',() async {
     final data={'accountKey':accountKey,'total':1};
     final row={'id':entry,'name':'Entry','content':'Original','keywords':['one']};

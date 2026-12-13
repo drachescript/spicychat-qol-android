@@ -3950,7 +3950,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            _documentQolVersion != '0.3.24' || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -3984,7 +3984,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = _documentQolVersion == '0.3.24' &&
+          final initialStartupRead = const {'0.3.24','0.3.25'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4211,7 +4211,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4287,7 +4287,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             String? ledgerAccount;
-            if(const {'0.3.22','0.3.23','0.3.24'}.contains(_documentQolVersion)&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
+            if(const {'0.3.22','0.3.23','0.3.24','0.3.25'}.contains(_documentQolVersion)&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
               try {
                 final observed=await controller.callAsyncJavaScript(functionBody:
                     'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));

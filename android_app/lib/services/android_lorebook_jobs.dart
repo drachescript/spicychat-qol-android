@@ -226,6 +226,24 @@ class AndroidLorebookJobs {
     final total = j['total'] as int;
     final results = j['results'] as List;
     final receipt = _map(pending?['receipt']);
+    final updateBaseline = j['updateBaseline'];
+    _Json? targetAtCursor() {
+      if (updateBaseline == null) return null;
+      if (updateBaseline is! List) {
+        _fail('Saved replacement baseline is invalid.');
+      }
+      final matches = updateBaseline.where((row) => row is Map && row['index'] == cursor).toList();
+      if (matches.length != 1) {
+        _fail('Saved replacement destination is missing or ambiguous.');
+      }
+      final row = _map(matches.single);
+      if (row == null ||
+          !(row['id'] == null && row['digest'] == null ||
+            _isId(row['id']) && row['digest'] is String && _digest.hasMatch(row['digest'] as String))) {
+        _fail('Saved replacement destination is invalid.');
+      }
+      return row;
+    }
     switch (action) {
       case 'heartbeat':
         j['phase'] = pending != null ? 'waiting-for-save' : _short(m['phase'],'running',40);
@@ -236,12 +254,61 @@ class AndroidLorebookJobs {
         final ids = m['ids'];
         if (ids is List && ids.length == m['count'] && ids.every(_isId) && ids.toSet().length == ids.length && pending == null) j['baselineIds'] = ids;
         j['phase']='running'; return save();
+      case 'update-baseline':
+        final rows = m['rows'];
+        if (pending != null || !const ['replace','merge'].contains(j['policy']) ||
+            updateBaseline != null || rows is! List || rows.length != total - cursor) {
+          _fail('Invalid replacement baseline.');
+        }
+        final approved = <_Json>[];
+        final identities = <String>{};
+        for (var i = 0; i < rows.length; i++) {
+          final row = _map(rows[i]);
+          final id = row?['id'], hash = row?['digest'];
+          if (row == null || row['index'] != cursor + i ||
+              !(id == null && hash == null || _isId(id) && hash is String && _digest.hasMatch(hash))) {
+            _fail('Invalid replacement entry evidence.');
+          }
+          if (id is String && !identities.add(id)) {
+            _fail('Duplicate replacement destination identities.');
+          }
+          approved.add({'index':cursor+i,'id':id,'digest':hash});
+        }
+        j['updateBaseline'] = approved;
+        return save();
+      case 'reconcile-existing':
+        final id = m['entryId'], hash = m['digest'], baseline = j['baselineIds'];
+        if (pending != null || (j['resumes'] as int) < 1 || j['policy'] != 'replace' ||
+            m['index'] != cursor || cursor >= total || !_isId(id) ||
+            hash is! String || !_digest.hasMatch(hash) || baseline is! List ||
+            !baseline.contains(id) || results.any((r) => r is Map && r['id'] == id)) {
+          _fail('Invalid existing-entry reconciliation.');
+        }
+        final reconciliationTarget = targetAtCursor();
+        if (reconciliationTarget != null && reconciliationTarget['id'] != id) {
+          _fail('Replacement destination identity changed.');
+        }
+        // The shared editor has verified the live content, not a native save.
+        results.add({'index':cursor,'action':'already-matched','id':id,'digest':hash,
+          'at':now,'provenance':'verified-live-match'});
+        j['nextIndex'] = cursor + 1;
+        j['phase'] = 'running';
+        return save();
       case 'begin':
         final kind = m['kind'] == 'update' ? 'update' : 'create';
         if (pending != null || m['index'] != cursor || cursor >= total || !_isId(m['attemptId']) ||
             !const ['created','merged','replaced'].contains(m['result']) ||
             ((m['result'] == 'created') != (kind == 'create'))) { _fail('A previous write is unresolved or the import cursor changed.'); }
-        j['pending']={'index':cursor,'attemptId':m['attemptId'],'at':now,'kind':kind,'result':m['result'],'digest':m['digest']};
+        final target = targetAtCursor();
+        if (target != null && ((kind == 'update') != (target['id'] != null))) {
+          _fail('Replacement destination changed.');
+        }
+        if (target != null && (m['digest'] is! String || !_digest.hasMatch(m['digest'] as String))) {
+          _fail('Invalid replacement content digest.');
+        }
+        j['pending']={'index':cursor,'attemptId':m['attemptId'],'at':now,'kind':kind,
+          'result':m['result'],'digest':m['digest'],
+          if (target?['id'] != null) 'targetId':target!['id']};
         j['phase']='waiting-for-save'; return save();
       case 'not-sent':
         if (pending == null || pending['attemptId'] != m['attemptId'] || receipt != null) { _fail('Cannot clear an attempted write.'); }
@@ -263,6 +330,9 @@ class AndroidLorebookJobs {
           final duplicate = results.any((r) => r is Map && r['id'] == entryId) || (baseline is List && baseline.contains(entryId));
           if (pending == null || pending['attemptId'] != m['attemptId'] || !_isId(entryId) ||
               ((result == 'created') != (pending['kind'] == 'create')) || (result == 'created' && duplicate) || result != pending['result']) { _fail('Missing or conflicting server entry identity.'); }
+          if (pending['targetId'] != null && pending['targetId'] != entryId) {
+            _fail('Server receipt does not match the approved destination entry.');
+          }
           final status = receipt?['status'];
           final observed = status is int && status >= 200 && status < 300 && receipt?['entryId'] == entryId;
           final reconciled = m['reconciled'] == true && baseline is List && pending['kind'] == 'create';
@@ -279,7 +349,11 @@ class AndroidLorebookJobs {
         j['phase']='completed'; j['owner']=null; return save();
       case 'stop':
         j['phase']=m['phase']=='cancelled'&&pending==null?'cancelled':m['phase']=='paused'?'paused':'interrupted';
-        j['interruption']=_short(m['reason'],'Import stopped',240); j['owner']=null; return save();
+        j['interruption']=_short(m['reason'],'Import stopped',240);
+        j['interruptionCategory'] = const ['user-stop','native-step-failed','field-verification-failed',
+          'post-save-list-not-ready','cancelled-or-watchdog','import-stopped'].contains(m['category'])
+          ? m['category'] : 'import-stopped';
+        j['owner']=null; return save();
       default: _fail('Unknown import operation.');
     }
   }

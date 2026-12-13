@@ -1,5 +1,11 @@
 # Android Changelog
 
+## Unreleased — QoL 0.3.25 candidate
+
+- Preserve reviewed Android v0.3.24 startup, shared-state, native evidence and export adapters for QoL 0.3.25.
+- Support durable replacement baselines and exact existing-entry reconciliation in native Lorebook checkpoints without new native entry writes or retrying uncertain saves.
+- Retain upstream editor recovery and card-filter coalescing. Add native checkpoint regression coverage; live WebView verification remains required.
+
 ## Unreleased — QoL 0.3.24 candidate
 
 - Reviewed hash-gated Android adapters for QoL 0.3.24; preserve upstream bounded in-memory chat export rather than admitting an unreviewed checkpoint contract.
