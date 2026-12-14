@@ -3950,7 +3950,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -3984,7 +3984,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4211,7 +4211,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4286,17 +4286,46 @@ $source
                 foreground: _foregroundBridge);
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
+            final conversation=AndroidLocalFeatureStorage.conversation(uri);
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion)
+                && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
-            if(const {'0.3.22','0.3.23','0.3.24','0.3.25'}.contains(_documentQolVersion)&&metadata&&AndroidNativeEvidence.scope(ledgerScope)&&AndroidLocalFeatureStorage.conversation(uri)!=null){
+            var admission='scope-unverified';
+            if(ledgerRequired && AndroidNativeEvidence.scope(ledgerScope) && conversation!=null){
               try {
                 final observed=await controller.callAsyncJavaScript(functionBody:
                     'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));
-                if(authorized()&&observed?.value==ledgerScope)ledgerAccount=ledgerScope as String;
-              }catch(_){/* Retain the old bounded cache and pending recovery path. */}
+                if(authorized() && observed?.value==ledgerScope) {
+                  ledgerAccount=ledgerScope as String;
+                  admission='admitted';
+                } else {
+                  admission=authorized()?'scope-mismatch':'document-changed';
+                }
+              } on TimeoutException {
+                admission='scope-timeout';
+              } catch (_) {
+                admission='scope-unavailable';
+              }
             }
             final reply = await settingsService.androidLocalFeature(request, current: authorized,
-                ledgerAccount:ledgerAccount,ledgerConversation:ledgerAccount==null?null:AndroidLocalFeatureStorage.conversation(uri));
+                ledgerAccount:ledgerAccount,ledgerConversation:conversation,
+                requireLedger:ledgerRequired,ledgerAdmission:admission);
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Document changed; verify saved data'});
+            if(ledgerRequired && reply['ledgerStatus']=='complete') {
+              // A committed old-account row remains durable, but do not clear
+              // the caller's outbox after account/document ownership changes.
+              try {
+                final latest=await controller.callAsyncJavaScript(functionBody:
+                    'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;').timeout(const Duration(seconds:3));
+                if(!authorized() || latest?.value!=ledgerAccount) {
+                  settingsService.noteAndroidLedgerReply('post-commit-scope-changed');
+                  return jsonEncode({'ok':false,'code':'account-changed'});
+                }
+              } catch (_) {
+                settingsService.noteAndroidLedgerReply('post-commit-scope-unavailable');
+                return jsonEncode({'ok':false,'code':'account-unverified'});
+              }
+            }
             return jsonEncode(reply);
           }
           // DS_ANDROID_0313_OPENED: native route/owner, not synthetic chrome.tabs.
@@ -7191,7 +7220,7 @@ $source
       const network={source:'retained-resource-timing-tail',retainedEntries:entries.length,sampledEntries:Math.min(200,entries.length),observed,statusUnknown,rateLimited,byEndpoint,complete:false,apiVersion:'not-observed',frontendVersion:/^\d+\.\d+\.\d+(?:[-+][a-z0-9.]{1,24})?$/i.test(version)?version:null};
       return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
         startup:startupDetails,runtime:startup.stage==='ready'?numbers(p,['mutations','schedules','criticalSchedules','slowSchedules','messageLaneRuns','hiddenSkips','chatExportApiRuns','chatExportApiLastMessages','chatExportApiLastExpected','chatExportApiLastPages','chatExportApiLastMs','chatExportApiLastNetworkMs','chatExportApiLastRequestMs','chatExportApiLastProcessingMs','chatExportApiLastRetries','adaptiveGenerationObservedStarts','adaptiveGenerationObservedEnds']):null,
-        modelStorage:startup.stage==='ready'?numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures']):null,
+        modelStorage:startup.stage==='ready'?numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures','generationMetadataTransportFailures','generationMetadataRejectedReplies','generationMetadataRetentionUnconfirmed','generationMetadataLedgerAckRejected','generationMetadataCacheOnlyReplies','generationMetadataLedgerAckMissing','generationMetadataRecoveryQueued','generationMetadataRecoveryCommitted','generationMetadataRecoveryQueueFailures','generationMetadataRecoveryReadFailures','generationMetadataRecoveryNoticesSuppressed','generationMetadataLiveCaptured','generationMetadataLiveUnscoped','generationMetadataPendingDropped']):null,
         coverage:'Resource timing is incomplete; generation end is request terminal, not verified reply success; model counters are observed fields; correlation is not attribution'};
     })(),
     chatFill: (() => {

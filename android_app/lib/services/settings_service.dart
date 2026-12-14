@@ -274,6 +274,17 @@ class SettingsService extends ChangeNotifier {
       int workerMs, int dispatchMs})>();
   final Stopwatch _projectionClock = Stopwatch()..start();
   int _projectionPressureUntil = 0;
+  final _androidLedgerReplies = <String,int>{};
+  void noteAndroidLedgerReply(String status) {
+    // Only fixed native outcome categories; no message/account identifiers.
+    const allowed={'complete','scope-unverified','scope-mismatch','scope-timeout','scope-unavailable',
+      'invalid-evidence','document-changed','incomplete','ledger-unavailable','preference-unavailable',
+      'disabled','cache-unavailable','post-commit-scope-changed','post-commit-scope-unavailable',
+      'pressure-at-admission'};
+    if(allowed.contains(status)) {
+      _androidLedgerReplies[status]=(_androidLedgerReplies[status]??0)+1;
+    }
+  }
   int _projectionInputChars = 0, _projectionOutputChars = 0;
   int _largestProjectionInput = 0, _largestProjectionOutput = 0;
   int get _readFlightLimit => _projectionClock.elapsedMilliseconds < _projectionPressureUntil ? 1 : 4;
@@ -288,7 +299,8 @@ class SettingsService extends ChangeNotifier {
       'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
       'memoryFallbackKeys=${_memoryFallback.length}; readFlightLimit=$_readFlightLimit; '
       'completedProjectionHits=${_projectionReuse.hits}; completedProjectionChars=${_projectionReuse.chars}; '
-      'completedProjectionEvictions=${_projectionReuse.evictions}; rawCharsAreNotHeapBytes=true';
+      'completedProjectionEvictions=${_projectionReuse.evictions}; '
+      'nativeLedgerOutcomes=$_androidLedgerReplies; rawCharsAreNotHeapBytes=true';
 
   void _recordProjection(int input, String output) {
     _projectionInputChars += input;
@@ -1407,45 +1419,74 @@ class SettingsService extends ChangeNotifier {
 
   // One authoritative mutation lane for metadata, folders and Context Keeper.
   Future<Map<String,dynamic>> androidLocalFeature(Map<String,dynamic> request,
-      {required bool Function() current,String? ledgerAccount,String? ledgerConversation}) => _mutateInOrder(() async {
-    if (!current()) return {'ok':false,'code':'conversation-changed'};
+      {required bool Function() current,String? ledgerAccount,String? ledgerConversation,
+      bool requireLedger=false,String ledgerAdmission='scope-unverified'}) => _mutateInOrder(() async {
+    final rows=requireLedger ? request['rows'] as List : const [];
+    final requested=AndroidNativeEvidence.ledgerRequested(rows);
+    Map<String,dynamic>? ledger;
+    Map<String,dynamic> failure(String code) {
+      final saved=ledger;
+      if(saved!=null && saved['ledgerStatus']=='complete' && current() && requested==rows.length) {
+        // The exact scoped evidence is durable. The display cache is separate.
+        noteAndroidLedgerReply('cache-unavailable');
+        return {'ok':true,'retained':0,'accepted':0,'cacheStatus':'unavailable',...saved};
+      }
+      final reply=(saved!=null && saved['ledgerStatus']!='complete')?saved:AndroidNativeEvidence.ledgerReceipt(requested,0,code);
+      if(requireLedger && saved==null) noteAndroidLedgerReply(code);
+      return {'ok':false,'code':code,if(requireLedger) ...reply};
+    }
+    if (!current()) return failure('document-changed');
     final key = AndroidLocalFeatureStorage.storageKey(request);
     final raw = <String,Object?>{};
     try {
-      for (final name in {key, 'settings', 'dsSettingV1:enabled',
+      for (final name in {'settings', 'dsSettingV1:enabled',
           ...AndroidLocalFeatureStorage.metadataPreferences.map((name) => 'dsSettingV1:$name')}) {
-        if (_memoryFallback.containsKey(name)) throw StateError('Native feature storage unavailable');
+        if (_memoryFallback.containsKey(name)) throw StateError('Native feature preferences unavailable');
         raw[name] = await _checkedNativeLargeRaw(name);
       }
-      if (!current()) return {'ok':false,'code':'conversation-changed'};
+      if (!current()) return failure('document-changed');
+      if(requireLedger) {
+        final prefs=AndroidLocalFeatureStorage.map(AndroidLocalFeatureStorage.decode(raw['settings']));
+        Object? preference(String name) => AndroidLocalFeatureStorage.decode(raw['dsSettingV1:$name'])??prefs[name];
+        if(preference('enabled')==false || !AndroidLocalFeatureStorage.metadataPreferences.any((name)=>
+            (preference(name)??(name=='dailyMessageLimitTrackerEnabled'))==true)) {
+          return failure('disabled');
+        }
+        if(_readFlightLimit==1) noteAndroidLedgerReply('pressure-at-admission');
+        // The durable model ledger is independent from the bounded display
+        // cache. Do not block a scoped commit on a corrupt/evicted cache.
+        try {
+          ledger=await _backlogEvidence().retainScopedModels(rows,ledgerAccount,ledgerConversation,current,admission:ledgerAdmission);
+        } catch (_) {
+          ledger=AndroidNativeEvidence.ledgerReceipt(requested,0,'ledger-unavailable');
+        }
+        final receipt=ledger;
+        noteAndroidLedgerReply(receipt['ledgerStatus'] as String);
+        if(receipt['ledgerStatus']!='complete') {
+          return {'ok':false,'code':receipt['ledgerStatus'],...receipt};
+        }
+      }
+    } catch (_) {
+      return failure('preference-unavailable');
+    }
+    try {
+      if (!current()) return failure('document-changed');
+      if (_memoryFallback.containsKey(key)) throw StateError('Native feature storage unavailable');
+      raw[key] = await _checkedNativeLargeRaw(key);
       final result = await _projectInOrder(() => compute(androidLocalFeatureWorker,
           <String,dynamic>{'raw':raw,'request':request,'now':DateTime.now().millisecondsSinceEpoch}));
-      if (!current()) return {'ok':false,'code':'conversation-changed'};
+      if (!current()) return failure('document-changed');
+      if(result['ok']!=true && ledger!=null) return failure('cache-unavailable');
       final encoded = result.remove('encoded');
       if (encoded is String) {
         await _commitNativeLargeReplacement(key, encoded);
         notifyListeners();
       }
-      if(result['ok']==true&&request['type']==AndroidLocalFeatureStorage.metadataType&&
-          AndroidNativeEvidence.scope(ledgerAccount)&&AndroidNativeEvidence.id(ledgerConversation)&&current()) {
-        final rows=(request['rows'] as List).where((row)=>row is Map&&row['accountScope']==ledgerAccount&&
-            row['conversationId']==ledgerConversation).toList();
-        final requested = rows.where((row) => row is Map && AndroidNativeEvidence.eligible(row)).length;
-        var complete = false;
-        var committed = 0;
-        try {
-          committed = await _backlogEvidence().retainModels(rows,current);
-          complete = committed == requested;
-        } catch (_) {
-          result['ledgerStatus']='unavailable';
-          result['ledgerError']=true;
-        }
-        result['ledgerSaved']=committed;
-        result['ledgerAck']={'schemaVersion':1,'requested':requested,'committed':committed,'complete':complete};
-      }
+      if (!current()) return failure('document-changed');
+      if(ledger!=null) result.addAll(ledger);
       return result;
     } catch (_) {
-      return {'ok':false,'code':'storage-write','error':'Native local feature storage unavailable'};
+      return failure('cache-unavailable');
     }
   });
 

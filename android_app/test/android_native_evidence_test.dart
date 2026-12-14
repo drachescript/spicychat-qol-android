@@ -42,6 +42,34 @@ void main() {
     expect((await store.lookup(lookup(account),()=>false))['ok'],false);
     expect((await store.lookup({...lookup(account),'refs':[{'id':'invalid','createdAt':at}]},current))['ok'],false);
   });
+  test('scoped ledger receipts require every requested row and survive retry',() async {
+    final denied=await store.retainScopedModels([record()],null,conv,current,admission:'scope-timeout');
+    expect(denied['ledgerStatus'],'scope-timeout');
+    expect(denied['ledgerAck'],{'schemaVersion':1,'requested':1,'committed':0,'complete':false});
+    final mismatch=await store.retainScopedModels([record(),record(scope:other)],account,conv,current);
+    expect(mismatch['ledgerStatus'],'scope-mismatch');
+    expect((mismatch['ledgerAck'] as Map)['requested'],2);
+    expect((await store.lookup(lookup(account),current))['rows'],isEmpty);
+    final malformed=await store.retainScopedModels([{...record(),'actualModel':'!','requestedModel':'!'}],account,conv,current);
+    expect(malformed['ledgerStatus'],'invalid-evidence');
+    final canceled=await store.retainScopedModels([record()],account,conv,()=>false);
+    expect(canceled['ledgerStatus'],'document-changed');
+    final complete=await store.retainScopedModels([record()],account,conv,current);
+    expect(complete['ledgerAck'],{'schemaVersion':1,'requested':1,'committed':1,'complete':true});
+    store=AndroidNativeEvidence(root);
+    expect((await store.lookup(lookup(account),current))['rows'],hasLength(1));
+    expect((await store.retainScopedModels([record()],account,conv,current))['ledgerAck'],complete['ledgerAck']);
+  });
+  test('scoped ledger failure retains prior bytes and never confirms cache-only success',() async {
+    await store.retainModels([record()],current);
+    final file=File('${root.path}/model/$account/$conv/12.json');
+    await file.writeAsString('{broken');
+    final failed=await store.retainScopedModels([record()],account,conv,current);
+    expect(failed['ledgerStatus'],'ledger-unavailable');
+    expect(failed['ledgerError'],true);
+    expect((failed['ledgerAck'] as Map)['complete'],false);
+    expect(await file.readAsString(),'{broken');
+  });
   test('corrupted ledger is not silently replaced',() async {
     await store.retainModels([record()],current);
     final file=File('${root.path}/model/$account/$conv/12.json');

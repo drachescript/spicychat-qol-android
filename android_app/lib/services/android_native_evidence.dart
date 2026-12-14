@@ -38,6 +38,44 @@ class AndroidNativeEvidence {
       scope(row['accountScope']) && id(row['conversationId']) && id(row['id']) &&
       timestamp(row['createdAt'])!=null && fields.any((field)=>label(row[field]));
 
+  // Match the shared producer's durable requirement, including invalid
+  // nonempty model labels. Invalid rows must not silently reduce requested.
+  static bool requiresLedger(Map row) => row['role']=='bot' &&
+      row['modelResponseObserved']==true && scope(row['accountScope']) &&
+      fields.any((field)=>row[field] is String && (row[field] as String).isNotEmpty);
+
+  static int ledgerRequested(List rows) => rows.where((row)=>row is Map && requiresLedger(row)).length;
+
+  static Map<String,dynamic> ledgerReceipt(int requested, int committed, String status) => {
+    'ledgerSaved':committed,
+    'ledgerStatus':status,
+    'ledgerError':status!='complete',
+    'ledgerAck':{'schemaVersion':1,'requested':requested,'committed':committed,
+      'complete':requested>0 && committed==requested && status=='complete'},
+  };
+
+  Future<Map<String,dynamic>> retainScopedModels(List rows, String? account,
+      String? conversation, bool Function() current, {String admission='scope-unverified'}) async {
+    final candidates=rows.where((row)=>row is Map && requiresLedger(row)).whereType<Map>().toList();
+    final requested=candidates.length;
+    if(requested==0) return ledgerReceipt(0,0,'not-required');
+    if(!current()) return ledgerReceipt(requested,0,'document-changed');
+    if(!scope(account)||!id(conversation)) return ledgerReceipt(requested,0,admission);
+    if(candidates.any((row)=>row['accountScope']!=account ||
+        !id(row['conversationId']) || normalizedId(row['conversationId'])!=normalizedId(conversation))) {
+      return ledgerReceipt(requested,0,'scope-mismatch');
+    }
+    if(candidates.any((row)=>!eligible(row))) return ledgerReceipt(requested,0,'invalid-evidence');
+    try {
+      final committed=await retainModels(candidates,current);
+      return ledgerReceipt(requested,committed,current() && committed==requested?'complete':'incomplete');
+    } catch (_) {
+      // A failed multi-shard write may have committed an earlier shard.
+      // Report no confirmed count for the failed call; retry is idempotent.
+      return ledgerReceipt(requested,0,current()?'ledger-unavailable':'document-changed');
+    }
+  }
+
   File _ledgerFile(String account,String conversation,String mid) => File('${root.path}/model/$account/$conversation/${mid.substring(0,2)}.json');
   Directory _journalDir(String account) => Directory('${root.path}/favorites/$account');
   Future<Map<String,dynamic>> _read(File file) async {

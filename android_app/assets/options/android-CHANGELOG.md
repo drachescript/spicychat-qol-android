@@ -1,5 +1,12 @@
 # Android Changelog
 
+## Unreleased — QoL 0.3.26 candidate
+
+- Review exact Core, Main, generation metadata and loader hashes; retain upstream Persona Manager, Toolkit compatibility, recovery cooldown and automation safeguards.
+- Independently verify native ledger account admission and post-commit scope; explicitly distinguish durable acknowledgement from bounded cache retention.
+- Commit admitted scoped model evidence before display-cache projection, preserving recovery on failures and recording bounded outcome counters including memory pressure. No new polling or generation workload.
+- Physical-device diagnosis of repeated recovery notices and OS low-memory exits remains open.
+
 ## Unreleased — QoL 0.3.25 candidate
 
 - Preserve reviewed Android v0.3.24 startup, shared-state, native evidence and export adapters for QoL 0.3.25.
