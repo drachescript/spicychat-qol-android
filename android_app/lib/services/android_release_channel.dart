@@ -1,0 +1,86 @@
+/// Metadata policy for the future independent APK channels. The caller must
+/// obtain metadata from the trusted release feed and verify the actual APK.
+enum AndroidReleaseChannel { stable, development }
+
+class AndroidChannelArtifact {
+  static const developmentManifest =
+      'https://spicychatqol.drache.uk/android/development/manifest.json';
+  static const returnManifest =
+      'https://spicychatqol.drache.uk/android/development-return/manifest.json';
+  static const packageId = 'uk.drache.spicychatqol';
+  static const repository =
+      'https://github.com/drachescript/spicychat-qol-android';
+  static final _stable = RegExp(r'^\d+\.\d+\.\d+$');
+  static final _dev = RegExp(r'^\d+\.\d+\.\d+-dev\.[1-9]\d*$');
+
+  final AndroidReleaseChannel channel;
+  final String versionName;
+  final int versionCode;
+  final String tag;
+  final String apkUrl;
+  final String sha256;
+  final bool isReturnBuild;
+
+  const AndroidChannelArtifact._(this.channel, this.versionName,
+      this.versionCode, this.tag, this.apkUrl, this.sha256, this.isReturnBuild);
+
+  static AndroidReleaseChannel? installedChannel(String version) {
+    if (_dev.hasMatch(version)) return AndroidReleaseChannel.development;
+    if (_stable.hasMatch(version)) return AndroidReleaseChannel.stable;
+    return null;
+  }
+
+  static AndroidChannelArtifact parse(Map<String, dynamic> json,
+      {required AndroidReleaseChannel expected, bool returnBuild = false}) {
+    final name = json['versionName'];
+    final code = json['versionCode'];
+    final tag = json['tag'];
+    final url = json['apkUrl'];
+    final hash = json['sha256'];
+    if (json['schemaVersion'] != 1 ||
+        json['available'] != true ||
+        json['channel'] != expected.name ||
+        json['packageId'] != packageId ||
+        json['deviceCompatibilityVerified'] != true ||
+        name is! String || installedChannel(name) != expected ||
+        code is! int || code < 1 || code > 2100000000 ||
+        tag is! String || url is! String ||
+        hash is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash)) {
+      throw const FormatException('Unverified or invalid channel metadata.');
+    }
+    if (returnBuild) {
+      if (expected != AndroidReleaseChannel.stable ||
+          json['returnCompatible'] != true ||
+          !RegExp(r'^v\d+\.\d+\.\d+-return\.[1-9]\d*$').hasMatch(tag) ||
+          !tag.startsWith('v$name-return.')) {
+        throw const FormatException('Stable return build is not verified.');
+      }
+    } else if (tag != 'v$name') {
+      throw const FormatException('Channel release tag mismatch.');
+    }
+    if (url != '$repository/releases/download/$tag/SpicyChat-QOL-Android-$tag.apk') {
+      throw const FormatException('Unexpected channel APK source.');
+    }
+    return AndroidChannelArtifact._(expected, name, code, tag, url,
+        hash.toLowerCase(), returnBuild);
+  }
+
+  static void requireSafeDevelopmentCandidate({
+    required AndroidChannelArtifact candidate,
+    required AndroidChannelArtifact recovery,
+    required int installedCode,
+  }) {
+    if (installedCode <= 0 ||
+        candidate.channel != AndroidReleaseChannel.development ||
+        recovery.channel != AndroidReleaseChannel.stable ||
+        !recovery.isReturnBuild ||
+        recovery.versionCode <= candidate.versionCode ||
+        recovery.versionCode <= installedCode) {
+      throw const FormatException(
+          'No newer verified stable return build is available.');
+    }
+  }
+
+  bool canInstallOver(int installedCode) =>
+      installedCode > 0 && versionCode > installedCode;
+}

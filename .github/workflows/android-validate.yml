@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - compatibility-production-preparation
+      - dev
   pull_request:
     branches:
       - main
