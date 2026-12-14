@@ -1,6 +1,6 @@
 # Development APK channel protocol
 
-Stable remains the default. The dev branch contains the first pure Dart channel policy and extension-host planning contracts; these are not yet wired into the updater or runtime.
+Stable remains the default. The APK channel policy is wired into the development-branch updater and settings; extension-host planning models are not yet an executable extension runtime.
 
 Proposed trusted website feeds:
 - /android/development/manifest.json: channel=development, tag vX.Y.Z-dev.N.
@@ -19,3 +19,15 @@ The selector and separate persisted check timestamps now live in dev. The instal
 
 ## Batch 3: native compilation gate
 Dev push validation now compiles a debug APK before sealing evidence. It does not upload an APK, use release signing secrets, publish a prerelease or update the website. Native Kotlin compilation and device tests are different gates; a debug build passing does not certify a signed channel migration. The Maintenance Engine 0.2.2-preview supports schema-2 branch-pinned candidates and retains schema-1 main-only behavior. Engine CI and Windows live verification are separate from Android validation.
+
+## Mandatory public preview acceptance gate: return to Stable
+
+DragonScript/DragonGRaf requirement: users must be able to return from Development to Stable as easily as an ordinary in-app APK update. Before any public development download or stable-side opt-in is advertised, prove the complete round trip on a physical device with release-signed artifacts.
+
+- Android Settings > Android app updates > Stable (Default) must immediately resolve an eligible stable return artifact and present the existing in-app Download & install flow (including ordinary Android installer/unknown-source confirmation if needed). No GitHub navigation, ADB, branch checkout, manual download, uninstall, data clearing or forced destructive migration. The selector remains independent of optional extension channels.
+- Publish the release-signed compatible stable return APK and verified metadata before making each development build available. Use current stable functionality and package/signing identity, with a globally coordinated build code strictly higher than the development build. Keep return availability for every publicly distributed development build still eligible to be installed; enumerate exact verified source build codes. Never withdraw the only safe return route for an installed build merely because a newer preview exists. If either artifact or verified compatibility is missing, do not offer that development installation.
+- Test preservation of existing QoL settings, blocked lists, drafts and other locally saved data; keep dev-only state separate and recoverable, without attempting to load incompatible dev-only code on stable. Verify safe return even when optional extensions are disabled or their initialization fails, via native settings. If the network or installer is unavailable, preserve the installed app and allow a retry without destructive action.
+- On successful return, show the actual installed stable version, clear stale development candidate/download state and resume ordinary stable update checks. Stable publication and same-version hotfixes must allocate future build codes above all published development and return codes. A returned user can only re-enter development once a newer eligible signed build exists; do not promise repeated arbitrary APK downgrades.
+- Verify stable -> development -> stable -> next ordinary stable update, including install cancellation, restart, permissions, stale or missing metadata, hash/signing mismatch and settings preservation. Re-test return for any change to storage format, installer, or migration. Record actual artifact hashes, build codes and device outcomes. Do not merge the full dev architecture into main merely to expose the selector; review the stable selector and publication plumbing separately.
+
+No preview distribution until this acceptance gate passes. This is a release requirement, not a claim that the return artifact has been built or tested.
