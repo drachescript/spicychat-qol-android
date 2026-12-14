@@ -8,6 +8,7 @@ import '../services/android_tabs_service.dart';
 import '../services/android_live_tab_policy.dart';
 import '../services/android_ui_service.dart';
 import '../services/android_update_service.dart';
+import '../services/android_release_channel.dart';
 import '../services/qol_update_service.dart';
 import '../services/js_bundle_service.dart';
 import 'android_changelog_screen.dart';
@@ -542,6 +543,47 @@ class AndroidSettingsScreen extends StatelessWidget {
                       );
                     })),
                   ),
+                  const SizedBox(height: 8),
+                  const Text('Android release channel'),
+                  DropdownButton<AndroidReleaseChannel>(
+                    isExpanded: true,
+                    value: updates.channel,
+                    items: const [
+                      DropdownMenuItem(value: AndroidReleaseChannel.stable,
+                          child: Text('Stable (Default)')),
+                      DropdownMenuItem(value: AndroidReleaseChannel.development,
+                          child: Text('Development (Experimental)')),
+                    ],
+                    onChanged: updates.busy ? null : (value) async {
+                      if (value == null || value == updates.channel) return;
+                      final accepted = await showDialog<bool>(
+                        context: context,
+                        builder: (dialogContext) => AlertDialog(
+                          title: Text(value == AndroidReleaseChannel.development
+                              ? 'Switch to development updates?' : 'Return to stable updates?'),
+                          content: const Text('Development builds may be unstable. '
+                              'Back up your settings and data first. Switching the update '
+                              'channel does not install or uninstall anything. Android '
+                              'requires a newer verified build to switch safely.'),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+                                child: const Text('Cancel')),
+                            FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+                                child: const Text('Choose channel')),
+                          ],
+                        ),
+                      );
+                      if (accepted != true || !context.mounted) return;
+                      try {
+                        await updates.setChannel(value);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Could not change channel: $e')));
+                        }
+                      }
+                    },
+                  ),
                   const SizedBox(height: 4),
                   const Text(
                     'Automatic checks: every 12 hours',
@@ -586,7 +628,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                     runSpacing: 8,
                     children: [
                       FilledButton.icon(
-                        onPressed: updates.checking || updates.downloading
+                        onPressed: updates.busy
                             ? null
                             : () => _runManualUpdateCheck(
                                   context,
@@ -609,7 +651,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                       ),
                       if (updates.updateAvailable || updates.hasDownloadedApk)
                         OutlinedButton.icon(
-                          onPressed: updates.downloading
+                          onPressed: updates.busy
                               ? null
                               : () => _downloadAndInstallUpdate(
                                     context,

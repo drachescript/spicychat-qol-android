@@ -10,6 +10,7 @@ Map<String, dynamic> metadata({bool dev = true, int code = 161}) {
     'packageId': 'uk.drache.spicychatqol',
     'versionName': version, 'versionCode': code, 'tag': tag,
     'deviceCompatibilityVerified': true, 'returnCompatible': !dev,
+    if (!dev) 'verifiedReturnFromCodes': [if (code > 161) 161 else code - 1],
     'apkUrl': 'https://github.com/drachescript/spicychat-qol-android/releases/download/$tag/SpicyChat-QOL-Android-$tag.apk',
     'sha256': List.filled(64, 'a').join(),
   };
@@ -45,6 +46,13 @@ void main() {
       candidate: candidate, recovery: recovery(162), installedCode: 160);
     expect(() => AndroidChannelArtifact.parse(
       {...metadata(dev: false), 'returnCompatible': false},
+      expected: AndroidReleaseChannel.stable, returnBuild: true), throwsFormatException);
+  });
+  test('return compatibility is bound to the tested development code', () {
+    expect(recovery(162).canReturnFrom(161), isTrue);
+    expect(recovery(162).canReturnFrom(160), isFalse);
+    expect(() => AndroidChannelArtifact.parse(
+      {...metadata(dev: false, code: 162), 'verifiedReturnFromCodes': []},
       expected: AndroidReleaseChannel.stable, returnBuild: true), throwsFormatException);
   });
   test('ordinary stable release cannot impersonate return build', () {

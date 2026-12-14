@@ -511,6 +511,36 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
 
+                        if (call.argument<Boolean>("strictChannel") == true) {
+                            val expectedCode = call.argument<Number>("versionCode")?.toLong() ?: 0L
+                            val expectedName = call.argument<String>("versionName").orEmpty()
+                            @Suppress("DEPRECATION")
+                            val flags = PackageManager.GET_SIGNATURES
+                            @Suppress("DEPRECATION")
+                            val candidate = packageManager.getPackageArchiveInfo(apk.path, flags)
+                            @Suppress("DEPRECATION")
+                            val installed = packageManager.getPackageInfo(packageName, flags)
+                            @Suppress("DEPRECATION")
+                            val candidateCode = if (Build.VERSION.SDK_INT >= 28)
+                                candidate?.longVersionCode ?: 0L else candidate?.versionCode?.toLong() ?: 0L
+                            @Suppress("DEPRECATION")
+                            val installedCode = if (Build.VERSION.SDK_INT >= 28)
+                                installed.longVersionCode else installed.versionCode.toLong()
+                            @Suppress("DEPRECATION")
+                            val candidateSigners = candidate?.signatures?.toSet().orEmpty()
+                            @Suppress("DEPRECATION")
+                            val installedSigners = installed.signatures?.toSet().orEmpty()
+                            if (!expectedSha.matches(Regex("^[0-9a-f]{64}$")) ||
+                                candidate == null || candidate.packageName != packageName ||
+                                candidate.versionName != expectedName ||
+                                candidateCode != expectedCode || candidateCode <= installedCode ||
+                                candidateSigners.isEmpty() || candidateSigners != installedSigners) {
+                                result.error("APK_CHANNEL_IDENTITY_INVALID",
+                                    "The APK package, build code, version or signing identity is not eligible for this channel switch.", null)
+                                return@setMethodCallHandler
+                            }
+                        }
+
                         if (expectedSha.matches(Regex("^[0-9a-f]{64}$"))) {
                             val actualSha = sha256(apk)
                             if (!actualSha.equals(expectedSha, ignoreCase = true)) {

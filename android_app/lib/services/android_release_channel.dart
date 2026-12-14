@@ -20,9 +20,10 @@ class AndroidChannelArtifact {
   final String apkUrl;
   final String sha256;
   final bool isReturnBuild;
+  final Set<int> verifiedReturnFromCodes;
 
   const AndroidChannelArtifact._(this.channel, this.versionName,
-      this.versionCode, this.tag, this.apkUrl, this.sha256, this.isReturnBuild);
+      this.versionCode, this.tag, this.apkUrl, this.sha256, this.isReturnBuild, this.verifiedReturnFromCodes);
 
   static AndroidReleaseChannel? installedChannel(String version) {
     if (_dev.hasMatch(version)) return AndroidReleaseChannel.development;
@@ -48,7 +49,14 @@ class AndroidChannelArtifact {
         hash is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash)) {
       throw const FormatException('Unverified or invalid channel metadata.');
     }
+    final verifiedCodes = <int>{};
     if (returnBuild) {
+      final rawCodes = json['verifiedReturnFromCodes'];
+      if (rawCodes is! List || rawCodes.isEmpty || rawCodes.length > 128 ||
+          rawCodes.any((v) => v is! int || v <= 0 || v >= code)) {
+        throw const FormatException('Return compatibility must identify tested development build codes.');
+      }
+      verifiedCodes.addAll(rawCodes.cast<int>());
       if (expected != AndroidReleaseChannel.stable ||
           json['returnCompatible'] != true ||
           !RegExp(r'^v\d+\.\d+\.\d+-return\.[1-9]\d*$').hasMatch(tag) ||
@@ -62,7 +70,7 @@ class AndroidChannelArtifact {
       throw const FormatException('Unexpected channel APK source.');
     }
     return AndroidChannelArtifact._(expected, name, code, tag, url,
-        hash.toLowerCase(), returnBuild);
+        hash.toLowerCase(), returnBuild, Set.unmodifiable(verifiedCodes));
   }
 
   static void requireSafeDevelopmentCandidate({
@@ -74,12 +82,16 @@ class AndroidChannelArtifact {
         candidate.channel != AndroidReleaseChannel.development ||
         recovery.channel != AndroidReleaseChannel.stable ||
         !recovery.isReturnBuild ||
+        !recovery.verifiedReturnFromCodes.contains(candidate.versionCode) ||
         recovery.versionCode <= candidate.versionCode ||
         recovery.versionCode <= installedCode) {
       throw const FormatException(
           'No newer verified stable return build is available.');
     }
   }
+
+  bool canReturnFrom(int installedCode) => isReturnBuild &&
+      verifiedReturnFromCodes.contains(installedCode) && canInstallOver(installedCode);
 
   bool canInstallOver(int installedCode) =>
       installedCode > 0 && versionCode > installedCode;
