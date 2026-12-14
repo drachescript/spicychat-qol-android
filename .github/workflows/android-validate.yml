@@ -130,6 +130,11 @@ jobs:
         shell: pwsh
         run: flutter test --no-pub --concurrency=1
 
+      - name: Compile native development APK (debug, no publication)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        working-directory: android_app
+        run: flutter build apk --debug --no-pub
+
       - name: Verify immutable QoL evidence and seal successful validation
         env:
           GH_TOKEN: ${{ github.token }}
