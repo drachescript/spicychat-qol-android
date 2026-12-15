@@ -194,6 +194,13 @@ jobs:
           Write-Host "should build:         $shouldBuild"
           Write-Host ""
 
+      # DS_ANDROID_GLOBAL_BUILD_CODE_FLOOR: reserve codes across both APK channels.
+      - name: Reject stable build codes reserved for preview and return APKs
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          EFFECTIVE_CODE: ${{ steps.version.outputs.effective_code }}
+        run: python tools/development_release.py guard-stable --code "$EFFECTIVE_CODE"
+
       - name: Require successful validation for release commit
         id: validated
         if: steps.version.outputs.should_build == 'true'
