@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'standalone_my_chatbot_edit.dart';
+import 'standalone_chat_essentials.dart';
 
 /// Lightweight built-ins for the standalone preview. Exact selectors come
 /// from reviewed QoL 0.3.27 chat-topbar.js. No timers, observers or bridges.
@@ -10,15 +11,20 @@ class StandaloneFeatures {
   final bool hidePersonaPill;
   final bool hideReplyRating;
   final bool showMyChatbotEdit;
+  final bool showChatEdit;
+  final bool manualChatRecovery;
 
   const StandaloneFeatures({this.enabled=false, this.hidePersonaPill=false,
-    this.hideReplyRating=false, this.showMyChatbotEdit=false});
+    this.hideReplyRating=false, this.showMyChatbotEdit=false, this.showChatEdit=false,
+    this.manualChatRecovery=false});
 
-  StandaloneFeatures copyWith({bool? enabled,bool? hidePersonaPill,bool? hideReplyRating,bool? showMyChatbotEdit}) =>
+  StandaloneFeatures copyWith({bool? enabled,bool? hidePersonaPill,bool? hideReplyRating,bool? showMyChatbotEdit,bool? showChatEdit,bool? manualChatRecovery}) =>
       StandaloneFeatures(enabled:enabled??this.enabled,
           hidePersonaPill:hidePersonaPill??this.hidePersonaPill,
           hideReplyRating:hideReplyRating??this.hideReplyRating,
-          showMyChatbotEdit:showMyChatbotEdit??this.showMyChatbotEdit);
+          showMyChatbotEdit:showMyChatbotEdit??this.showMyChatbotEdit,
+          showChatEdit:showChatEdit??this.showChatEdit,
+          manualChatRecovery:manualChatRecovery??this.manualChatRecovery);
 
   static Future<StandaloneFeatures> load() async {
     final prefs=await SharedPreferences.getInstance();
@@ -28,13 +34,17 @@ class StandaloneFeatures {
     if(value is! Map || value['schemaVersion']!=1 ||
         value['enabled'] is! bool || value['hidePersonaPill'] is! bool ||
         value['hideReplyRating'] is! bool ||
-        (value.containsKey('showMyChatbotEdit') && value['showMyChatbotEdit'] is! bool)){
+        (value.containsKey('showMyChatbotEdit') && value['showMyChatbotEdit'] is! bool) ||
+        (value.containsKey('showChatEdit') && value['showChatEdit'] is! bool) ||
+        (value.containsKey('manualChatRecovery') && value['manualChatRecovery'] is! bool)){
       throw const FormatException('Invalid standalone feature preference');
     }
     return StandaloneFeatures(enabled:value['enabled'] as bool,
         hidePersonaPill:value['hidePersonaPill'] as bool,
         hideReplyRating:value['hideReplyRating'] as bool,
-        showMyChatbotEdit:value['showMyChatbotEdit'] == true);
+        showMyChatbotEdit:value['showMyChatbotEdit'] == true,
+        showChatEdit:value['showChatEdit'] == true,
+        manualChatRecovery:value['manualChatRecovery'] == true);
   }
 
   Future<void> save() async {
@@ -42,6 +52,7 @@ class StandaloneFeatures {
     if(!await prefs.setString(key,jsonEncode({
       'schemaVersion':1,'enabled':enabled,'hidePersonaPill':hidePersonaPill,
       'showMyChatbotEdit':showMyChatbotEdit,
+      'showChatEdit':showChatEdit,'manualChatRecovery':manualChatRecovery,
       'hideReplyRating':hideReplyRating,
     })))throw StateError('Could not persist standalone features');
   }
@@ -62,9 +73,16 @@ class StandaloneFeatures {
   String? get quickEditScript => enabled && showMyChatbotEdit
       ? standaloneMyChatbotEditScript : null;
 
+  String? get chatEssentialsScript => enabled && (showChatEdit || manualChatRecovery)
+      ? '$standaloneChatEssentialsScript($showChatEdit,$manualChatRecovery);' : null;
+
   String? get documentScript {
     final style=css;
-    if(style.isEmpty)return quickEditScript;
+    final scripts = <String>[
+      if (quickEditScript case final script?) script,
+      if (chatEssentialsScript case final script?) script,
+    ];
+    if(style.isEmpty)return scripts.isEmpty ? null : scripts.join('\n');
     final cssScript = '''(() => {
       if (window.top !== window || location.protocol !== 'https:' ||
           !(location.hostname === 'spicychat.ai' || location.hostname.endsWith('.spicychat.ai'))) return;
@@ -80,6 +98,6 @@ class StandaloneFeatures {
       if (document.head || document.documentElement) apply();
       else document.addEventListener('DOMContentLoaded', apply, {once:true});
     })();''';
-    return [cssScript, if (quickEditScript case final script?) script].join('\n');
+    return [cssScript, ...scripts].join('\n');
   }
 }

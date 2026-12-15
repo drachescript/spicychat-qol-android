@@ -131,6 +131,14 @@ class _StandalonePageState extends State<_StandalonePage> {
     }
   }
 
+  Future<void> _syncChatEssentials(Key key, InAppWebViewController controller, Uri uri) async {
+    final script = widget.features.chatEssentialsScript;
+    if (script == null || !_current(key) || !_site(uri) ||
+        uri.host != 'spicychat.ai') return;
+    try { await controller.evaluateJavascript(source: script); }
+    catch (_) { /* No automatic reload or retry. */ }
+  }
+
   Future<void> _back() async {
     final controller = _controller;
     final key = _viewKey;
@@ -208,6 +216,7 @@ class _StandalonePageState extends State<_StandalonePage> {
                     if (_current(key) && uri != null && _site(uri)) {
                       _lastTrusted = uri;
                       unawaited(_syncQuickEdit(key, controller, uri));
+                      unawaited(_syncChatEssentials(key, controller, uri));
                     }
                   },
                   onRenderProcessGone: (_, detail) {
@@ -348,7 +357,7 @@ class _StandaloneSettingsState extends State<_StandaloneSettings> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Android Settings')),
     body: ListView(padding: const EdgeInsets.all(16), children: [
-      const Text('Standalone preview: no QoL or Toolkit runtime, no extension update checks, one live WebView. Legacy data remains untouched. Chat enhancements are not yet extracted.'),
+      const Text('Standalone preview: no QoL or Toolkit runtime, no extension update checks, one live WebView. Legacy data remains untouched. Selected lightweight chat enhancements are available; other QoL features are not yet extracted.'),
       const SizedBox(height: 12),
       FilledButton(onPressed: _saving ? null : _restore, child: const Text('Use existing QoL on next restart')),
       ListTile(title: const Text('Extensions & Add-ons'),
@@ -373,6 +382,16 @@ class _StandaloneSettingsState extends State<_StandaloneSettings> {
           value: _features.showMyChatbotEdit,
           onChanged: _featureSaving || !_features.enabled ? null :
               (v)=>_saveFeatures(_features.copyWith(showMyChatbotEdit:v))),
+      SwitchListTile(title: const Text('Quick edit buttons in chats'),
+          subtitle: const Text('Native message edit and saved conversation title actions.'),
+          value: _features.showChatEdit,
+          onChanged: _featureSaving || !_features.enabled ? null :
+              (v)=>_saveFeatures(_features.copyWith(showChatEdit:v))),
+      SwitchListTile(title: const Text('Manual draft and last-send recovery'),
+          subtitle: const Text('Session-only saved text; never automatically sends or restores.'),
+          value: _features.manualChatRecovery,
+          onChanged: _featureSaving || !_features.enabled ? null :
+              (v)=>_saveFeatures(_features.copyWith(manualChatRecovery:v))),
       const Divider(),
       AnimatedBuilder(animation: widget.ui, builder: (context, _) => SwitchListTile(
         title: const Text('Pinch-to-zoom'),

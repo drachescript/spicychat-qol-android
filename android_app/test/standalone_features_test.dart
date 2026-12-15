@@ -37,4 +37,19 @@ void main(){
     expect(both.documentScript,contains('ChatHeroPersonaPill-Button'));
     expect(both.documentScript,contains('/chatbot/edit/'));
   });
+  test('chat essentials are opt-in and manual only',() async {
+    SharedPreferences.setMockInitialValues({});
+    final original = await StandaloneFeatures.load();
+    expect(original.chatEssentialsScript,isNull);
+    final selected=original.copyWith(enabled:true,showChatEdit:true,manualChatRecovery:true);
+    expect(selected.documentScript,contains('message-action-edit'));
+    expect(selected.documentScript,contains('sessionStorage'));
+    expect(selected.documentScript,contains('Restore needs an empty'));
+    expect(selected.documentScript,isNot(contains('autoRetry')));
+    expect(selected.copyWith(enabled:false).documentScript,isNull);
+    await selected.save();
+    final restored=await StandaloneFeatures.load();
+    expect(restored.showChatEdit,isTrue);
+    expect(restored.manualChatRecovery,isTrue);
+  });
 }

@@ -52,3 +52,20 @@ page, no periodic polling, no network calls and no full QoL runtime.
 The master switch disables it; older standalone settings remain readable.
 The separate chat edit shortcut and recovery buffer are still pending.
 Device verification of SPA routing and card variants is required.
+
+## Manual chat shortcuts and recovery extraction
+
+Source pinned to QoL commit 1106be2f8abcb08a8f590b19b3c553e28404efc9:
+content/message-options.js, content/saved-chat-actions.js,
+content/failed-message-helper.js and content/composer-control.js.
+Standalone preview now has opt-in native message Edit and saved-conversation
+Change Title controls, and manual draft/last-send recovery. Native menu
+ownership is checked conservatively; no API writes or automatic retries.
+Recovery is sessionStorage only, limited to six records, 65,536 UTF-16
+code units per record, six-hour validity, exact conversation route with
+query, and explicit copy/restore/clear. No automatic restoration, no
+replacement of an existing draft, no confirmation claim from a click or
+Enter. New/unassigned conversations are not eligible until identity exists.
+No persistent private-storage bridge. Process-death recovery and confirmed
+send evidence are not implemented. Live native menu/route/composer variants,
+regular/group chat and error-banner behavior still require device tests.
