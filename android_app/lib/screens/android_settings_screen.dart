@@ -12,6 +12,7 @@ import '../services/android_release_channel.dart';
 import '../services/qol_update_service.dart';
 import '../services/js_bundle_service.dart';
 import 'android_changelog_screen.dart';
+import 'extension_manager_screen.dart';
 
 class AndroidSettingsScreen extends StatelessWidget {
   const AndroidSettingsScreen({super.key});
@@ -250,6 +251,17 @@ class AndroidSettingsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: ListTile(
+              leading: const Icon(Icons.extension_outlined),
+              title: const Text('Extensions & Add-ons'),
+              subtitle: const Text('Development catalogue preview'),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                builder: (_) => const ExtensionManagerScreen(),
+              )),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 20, 16, 8),
             child: Text(
