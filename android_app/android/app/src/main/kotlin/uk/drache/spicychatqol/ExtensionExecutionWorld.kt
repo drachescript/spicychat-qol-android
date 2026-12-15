@@ -2,6 +2,7 @@ package uk.drache.spicychatqol
 
 import android.os.Looper
 import android.webkit.WebView
+import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.JavaScriptExecutionWorld
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
@@ -31,6 +32,7 @@ internal class ExtensionExecutionWorld private constructor(
     private var handler: ScriptHandler? = null
     private var listenerRegistered = false
     private var confirmed = false
+    private var probePeer: JavaScriptReplyProxy? = null
 
     companion object {
         private const val OBJECT_NAME = "__dsNativeExtensionProbe"
@@ -93,8 +95,11 @@ internal class ExtensionExecutionWorld private constructor(
                 return@addWebMessageListener
             }
             when (message.data) {
-                "probe" -> if (!confirmed) reply.postMessage("ack")
-                "confirmed" -> if (!confirmed) {
+                "probe" -> if (!confirmed && probePeer == null) {
+                    probePeer = reply
+                    reply.postMessage("ack")
+                }
+                "confirmed" -> if (!confirmed && probePeer === reply) {
                     confirmed = true
                     onProbe()
                 }
@@ -113,6 +118,7 @@ internal class ExtensionExecutionWorld private constructor(
         requireMainThread()
         if (closed) return
         closed = true
+        probePeer = null
         // Close the native admission gate before platform cleanup, even if
         // the renderer or view has already disappeared.
         try {

@@ -39,3 +39,15 @@ Before production activation, add and execute negative cases for subframes,
 cross-origin navigation, redirects, same-origin navigation, stale replies,
 safe mode, package changes, renderer loss, and cross-world/page spoofing.
 Use a single live WebView, no background view, and no polling.
+
+## First native document lease
+
+ExtensionDocumentLease uses native NavigationListener events rather than a
+page-reported URL or ID. It admits one app-initiated exact-origin committed
+document on an unused explicitly owned WebView and permanently retires on
+any subsequent navigation, redirect, eviction or explicit owner invalidation.
+The probe also binds acknowledgement to the exact platform reply proxy.
+This is deliberately conservative: no SPA re-admission or BFCache support,
+no production owner integration, and no privileged authorization. The new
+offline instrumentation test covers same-origin second-document revocation.
+The existing compilation gate applies; actual device execution is still due.
