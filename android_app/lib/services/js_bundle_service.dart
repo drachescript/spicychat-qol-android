@@ -10,7 +10,7 @@ import 'android_private_storage.dart';
 import 'qol_update_service.dart';
 
 class JsBundleService extends ChangeNotifier {
-  static const bundledExtensionVersion = '0.3.26';
+  static const bundledExtensionVersion = '0.3.27';
 
   final QolUpdateService qolUpdates;
 
@@ -302,7 +302,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/chat-export.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == '8aace193b874ffb61a0f3e8acf70678eddf0312a') {
+      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14'}.contains(blob)) {
         const anchor = '    document.documentElement.appendChild(modal);';
         if (source.split(anchor).length != 2) {
           throw StateError('Reviewed Android export modal anchor changed');
@@ -507,7 +507,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/favorites-recovery.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'18a9c342628b49e2552124a5d17acce3bc98d826','aa68856a6d0cada14ad85819ace2ff45750a05ef'}.contains(blob)) {
+      if (const {'18a9c342628b49e2552124a5d17acce3bc98d826','aa68856a6d0cada14ad85819ace2ff45750a05ef','ca75a5c9a01c435e8f3ef7fc7c88399a751e62fa'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  async function withNativeQueueLock(fn){
     if(!navigator.locks?.request)''', r'''  async function withNativeQueueLock(fn){
@@ -527,7 +527,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata-loader.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'0fc6eca842bae76da109554aa87040edca372251','84e0b1f96c163abec7b0dc7226293fd174faf87b'}.contains(blob)) {
+      if (const {'0fc6eca842bae76da109554aa87040edca372251','84e0b1f96c163abec7b0dc7226293fd174faf87b','a0743e58cc2279265cc26d20d2f9f1e6bedd161b'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  window.addEventListener("ds-qol-android-generation-v1",e=>{try{const row=JSON.parse(e.detail); lifecycle?.activity("generation",row.id,row.phase);}catch{}});''', r'''  const androidGenPending=new Map(),androidGen={starts:0,ends:0,paired:0,unmatchedEnds:0,droppedStarts:0,totalMs:0,maxMs:0};
   window.__dsAndroidInspectorLiteGeneration=()=>({...androidGen,pending:androidGenPending.size});
@@ -629,7 +629,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/opened-chats.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob == 'e8ba59e702ad0fc30b17b7b6b9a10f96ccaab082') {
+      if (const {'e8ba59e702ad0fc30b17b7b6b9a10f96ccaab082','1198a5454b855741777030710e6ce2371b852c2b'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  DS.isTemporarilyOpened=id=>''', r'''  window.__dsAndroidOpenedMembership=ids=>{tempMembership(ids);return true;};
   DS.isTemporarilyOpened=id=>'''),
@@ -639,6 +639,16 @@ class JsBundleService extends ChangeNotifier {
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
         }
+      }
+      // .27 adds a separate desktop collection-organizer evidence writer.
+      // Do not start that unreviewed local storage workflow on Android.
+      if (blob == '1198a5454b855741777030710e6ce2371b852c2b') {
+        const anchor = '    window.__DSQ_ORGANIZER_READ_RECEIVE__=event=>{';
+        if (source.split(anchor).length != 2) {
+          throw StateError('Reviewed Android organizer evidence anchor changed');
+        }
+        source = source.replaceFirst(anchor,
+            '$anchor\n      if(window.__spicyChatQolAndroidApp)return;');
       }
       return source;
     }
@@ -848,7 +858,7 @@ class JsBundleService extends ChangeNotifier {
       final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
       const currentImportAnchor = '      return import(chrome.runtime.getURL(path)).then(() => true);';
       const currentResolverAnchor = '      if (!globalThis.chrome?.runtime?.getURL) { failed.set(name,"Module URL resolver unavailable"); return false; }';
-      final currentLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3'}.contains(loaderBlob) &&
+      final currentLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3','7d7e76a8cf321e1217b8ead56eafb5babde33c6e'}.contains(loaderBlob) &&
           source.split(currentImportAnchor).length == 2 && source.split(currentResolverAnchor).length == 2;
       const ensureAnchor = '  function ensure(name) {';
       const listAnchor = '    return list;';

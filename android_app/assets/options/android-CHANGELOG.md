@@ -1,28 +1,35 @@
 # Android Changelog
 
-## Unreleased — QoL 0.3.26 candidate
+Android APK release history. QoL extension updates have their own changelog and can be installed independently. Build numbers are included where confirmed; older release notes sometimes describe a series of changes together, which is explicitly indicated rather than attributed to an unsupported individual version.
+
+<!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
+
+## v0.1.82+160
+
+- Review QoL 0.3.27 source identities; preserve the new upstream exporter and native modal, opened-history and generation-evidence contracts. Native bulk collection writes and new desktop collection read-evidence automation remain unavailable on Android.
+- Remove confirmed-dead chat and Options platform views without automatically recreating them; keep explicit recovery or reopen controls. Preserve admitted native write completion and do not replay uncertain writes.
+- Defer hidden-view maintenance dispatch while backgrounded and release disposable record-count cache references on backgrounding and memory pressure. Preserve authoritative raw storage and pending revision evidence.
+- Retain upstream thumbnail memory improvements. Native renderer memory and the cause of low-memory process exits remain unconfirmed; physical-device memory-survival verification is required.
+
+## v0.1.81+159
 
 - Review exact Core, Main, generation metadata and loader hashes; retain upstream Persona Manager, Toolkit compatibility, recovery cooldown and automation safeguards.
 - Independently verify native ledger account admission and post-commit scope; explicitly distinguish durable acknowledgement from bounded cache retention.
 - Commit admitted scoped model evidence before display-cache projection, preserving recovery on failures and recording bounded outcome counters including memory pressure. No new polling or generation workload.
 - Physical-device diagnosis of repeated recovery notices and OS low-memory exits remains open.
 
-## Unreleased — QoL 0.3.25 candidate
+## v0.1.80+158
 
 - Preserve reviewed Android v0.3.24 startup, shared-state, native evidence and export adapters for QoL 0.3.25.
 - Support durable replacement baselines and exact existing-entry reconciliation in native Lorebook checkpoints without new native entry writes or retrying uncertain saves.
 - Retain upstream editor recovery and card-filter coalescing. Add native checkpoint regression coverage; live WebView verification remains required.
 
-## Unreleased — QoL 0.3.24 candidate
+## v0.1.79+157
 
 - Reviewed hash-gated Android adapters for QoL 0.3.24; preserve upstream bounded in-memory chat export rather than admitting an unreviewed checkpoint contract.
 - Allow one extra foreground initial-settings admission retry per document; retain explicit failure categories and report startup phase, failure kind and retry counts.
 - Hide native floating controls while the reviewed export modal is open; restore them on close or document replacement.
 - Physical-device clipboard, Persona, export and memory-pressure acceptance checks remain required.
-
-Android APK release history. QoL extension updates have their own changelog and can be installed independently. Build numbers are included where confirmed; older release notes sometimes describe a series of changes together, which is explicitly indicated rather than attributed to an unsupported individual version.
-
-<!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
 ## v0.1.78+156
 

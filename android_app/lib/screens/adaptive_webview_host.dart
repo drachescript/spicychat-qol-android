@@ -32,6 +32,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   late SettingsService _settings;
   _AndroidLiveSlot? _active;
   bool _attached = false;
+  bool _appVisible = true;
   bool _pruneQueued = false;
   int _serial = 0, _storageRevision = 0, _pressureUntil = 0;
   int _created = 0, _reused = 0, _slept = 0, _pressureEvents = 0, _rendererExits = 0;
@@ -51,10 +52,10 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     ]);
   }
   void _scheduleOpenedMembership() {
-    if (!AndroidCompatibilityRegistry.openedLifecycle.contains(widget.bundleService.extensionVersion) || _openedMembershipTimer != null) return;
+    if (!_appVisible || !AndroidCompatibilityRegistry.openedLifecycle.contains(widget.bundleService.extensionVersion) || _openedMembershipTimer != null) return;
     _openedMembershipTimer = Timer(const Duration(milliseconds: 90), () {
       _openedMembershipTimer = null;
-      if (!mounted) return;
+      if (!mounted || !_appVisible) return;
       final state = _active?.key.currentState;
       if (state != null) unawaited(state._publishOpenedMembership());
     });
@@ -90,8 +91,22 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!_attached) return;
-    _settings.setAndroidProjectionForeground(state == AppLifecycleState.resumed);
-    if (state == AppLifecycleState.resumed) unawaited(_sampleAppMemory('app-resume'));
+    final visible = state == AppLifecycleState.resumed;
+    _settings.setAndroidProjectionForeground(visible);
+    if (visible == _appVisible) return;
+    _appVisible = visible;
+    if (!visible) {
+      // No hidden-view maintenance dispatch or idle timer while the Activity
+      // is backgrounded. Dirty keys stay in the existing revision journal.
+      _idleTimer?.cancel();
+      _storageNoticeTimer?.cancel();
+      _openedMembershipTimer?.cancel();
+      _openedMembershipTimer = null;
+      return;
+    }
+    _armIdle();
+    _scheduleOpenedMembership();
+    unawaited(_sampleAppMemory('app-resume'));
   }
   int get _now => _clock.elapsedMilliseconds;
   int get _capacity => AndroidLiveTabPolicy.capacity(_tabs.liveMode,
@@ -148,8 +163,9 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
       }
     }
     _storageNoticeTimer?.cancel();
+    if (!_appVisible) return;
     _storageNoticeTimer = Timer(const Duration(milliseconds: 250), () {
-      if (!mounted) return;
+      if (!mounted || !_appVisible) return;
       for (final slot in _slots.toList()) {
         if (!owns(slot)) {
           unawaited(slot.key.currentState?._flushRetainedKeys() ?? Future<void>.value());
@@ -221,7 +237,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
 
   void _armIdle() {
     _idleTimer?.cancel();
-    if (_slots.length < 2 || !mounted) return;
+    if (_slots.length < 2 || !mounted || !_appVisible) return;
     _idleTimer = Timer(const Duration(seconds: 30), () {
       if (!mounted) return;
       var changed = false;

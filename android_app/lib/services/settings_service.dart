@@ -266,6 +266,8 @@ class SettingsService extends ChangeNotifier {
     if (_androidProjectionForeground == foreground) return;
     _androidProjectionForeground = foreground;
     _projectionReuse.clear();
+    _countCacheEpoch++;
+    if (!foreground) _qolCountCache.clear();
   }
   bool get _canReuseProjection => _androidProjectionForeground &&
       _projectionClock.elapsedMilliseconds >= _projectionPressureUntil;
@@ -291,13 +293,15 @@ class SettingsService extends ChangeNotifier {
   void noteAndroidMemoryPressure() {
     _projectionPressureUntil = _projectionClock.elapsedMilliseconds + 120000;
     _projectionReuse.clear();
+    _countCacheEpoch++;
+    _qolCountCache.clear();
   }
   String get androidProjectionSummary => '${_readFlights.summary}; '
       'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
       'largestInputChars=$_largestProjectionInput; largestOutputChars=$_largestProjectionOutput; '
       'cachedRawLargeKeys=${_largeStringValues.length}; '
       'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
-      'memoryFallbackKeys=${_memoryFallback.length}; readFlightLimit=$_readFlightLimit; '
+      'memoryFallbackKeys=${_memoryFallback.length}; countCacheKeys=${_qolCountCache.length}; readFlightLimit=$_readFlightLimit; '
       'completedProjectionHits=${_projectionReuse.hits}; completedProjectionChars=${_projectionReuse.chars}; '
       'completedProjectionEvictions=${_projectionReuse.evictions}; '
       'nativeLedgerOutcomes=$_androidLedgerReplies; rawCharsAreNotHeapBytes=true';
@@ -315,6 +319,7 @@ class SettingsService extends ChangeNotifier {
     'botArchive', 'botAvailability', 'lorebookStatus',
   };
   final _qolCountCache = <String, (Object?, int)>{};
+  int _countCacheEpoch = 0;
 
   AppSettings get settings => _settings;
   bool get persistentStorageAvailable => _prefs != null;
@@ -1146,6 +1151,7 @@ class SettingsService extends ChangeNotifier {
   // Read the raw native snapshot, count on a worker isolate and return numbers
   // only. Android stores JSON blobs, not the desktop IndexedDB record index.
   Future<Map<String, int>> storageLargeRecordStats(dynamic keys) async {
+    final countEpoch = _countCacheEpoch;
     final requested = (_requestedKeys(keys) ?? _countableQolStores.toList())
         .where(_countableQolStores.contains).toSet();
     final counts = <String, int>{};
@@ -1179,7 +1185,7 @@ class SettingsService extends ChangeNotifier {
       for (final entry in fresh.entries) {
         final raw = pending[entry.key];
         // Do not cache a count if the underlying value changed while counting.
-        if (identical(_rawGet(entry.key), raw)) {
+        if (_canReuseProjection && countEpoch == _countCacheEpoch && identical(_rawGet(entry.key), raw)) {
           _qolCountCache[entry.key] = (raw, entry.value);
         }
         counts[entry.key] = entry.value;

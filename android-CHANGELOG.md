@@ -4,6 +4,13 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.82+160
+
+- Review QoL 0.3.27 source identities; preserve the new upstream exporter and native modal, opened-history and generation-evidence contracts. Native bulk collection writes and new desktop collection read-evidence automation remain unavailable on Android.
+- Remove confirmed-dead chat and Options platform views without automatically recreating them; keep explicit recovery or reopen controls. Preserve admitted native write completion and do not replay uncertain writes.
+- Defer hidden-view maintenance dispatch while backgrounded and release disposable record-count cache references on backgrounding and memory pressure. Preserve authoritative raw storage and pending revision evidence.
+- Retain upstream thumbnail memory improvements. Native renderer memory and the cause of low-memory process exits remain unconfirmed; physical-device memory-survival verification is required.
+
 ## v0.1.81+159
 
 - Review exact Core, Main, generation metadata and loader hashes; retain upstream Persona Manager, Toolkit compatibility, recovery cooldown and automation safeguards.
