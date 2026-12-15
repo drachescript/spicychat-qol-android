@@ -24,7 +24,7 @@ const standaloneChatEssentialsScript = r'''
   const maxText = 65536, maxEntries = 6, maxAge = 6 * 60 * 60 * 1000;
   let currentRoute = location.href, observer, timer, stopped = false, busy = false;
   const pending = new Set(), controls = new Set();
-  let panel = null;
+  let panel = null, draftTimer, pendingDraft = null;
   function visible(el) {
     if (!el?.isConnected || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
     const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
@@ -80,9 +80,14 @@ const standaloneChatEssentialsScript = r'''
     if (!recoveryEnabled || !onChat()) { clearPanel(); return; }
     const field = findComposer();
     const draft = read('draft'), attempt = read('attempt');
-    if (!field || (!draft && !attempt)) { clearPanel(); return; }
+    // Error screens can remove the composer entirely. Preserve manual copy.
+    const error = document.querySelector('[data-testid="ChatSendErrorBanner"]');
+    const page = document.querySelector('[data-testid="ChatPage"]');
+    const anchor = field || (visible(error) ? error : null);
+    const host = anchor?.parentElement || (visible(page) ? page : null);
+    if (!host || (!draft && !attempt)) { clearPanel(); return; }
     const signature = String(!!draft) + ':' + String(!!attempt);
-    if (panel?.isConnected && panel.parentElement === field.parentElement &&
+    if (panel?.isConnected && panel.parentElement === host &&
         panel.dataset.recoverySignature === signature) return;
     clearPanel();
     const id = identity();
@@ -98,7 +103,20 @@ const standaloneChatEssentialsScript = r'''
       const value=read(kind)?.value;
       if (!value) { notice.textContent='No saved text.'; return; }
       try { await navigator.clipboard.writeText(value); if(same())notice.textContent='Copied saved text.'; }
-      catch (_) { if(same())notice.textContent='Clipboard unavailable. Use Restore into an empty composer.'; }
+      catch (_) {
+        if(!same())return;
+        const existing=panel.querySelector('textarea');
+        if(existing)existing.remove();
+        const copyField=document.createElement('textarea');
+        copyField.readOnly=true;
+        copyField.value=value;
+        copyField.setAttribute('aria-label','Saved text for manual copy');
+        copyField.style.cssText='width:100%;min-height:60px';
+        panel.append(copyField);
+        copyField.focus();
+        copyField.select();
+        notice.textContent='Select and copy the saved text.';
+      }
     }
     function restore(kind) {
       if (!same()) return;
@@ -120,12 +138,20 @@ const standaloneChatEssentialsScript = r'''
     panel.append(createButton('Clear recovery',()=>{if(same()){
       write('draft','');write('attempt','');clearPanel();
     }}));
-    field.insertAdjacentElement('afterend',panel);
+    if (anchor) anchor.insertAdjacentElement('afterend',panel);
+    else host.append(panel);
   }
   function refreshRecovery() { renderRecovery(); }
+  function flushDraft() {
+    clearTimeout(draftTimer); draftTimer=undefined;
+    const next=pendingDraft;pendingDraft=null;
+    if(next&&next.id===identity()&&write('draft',next.value))refreshRecovery();
+  }
   function captureDraft(event) {
     if (!recoveryEnabled || !onChat() || !event.isTrusted || !composer(event.target)) return;
-    if (write('draft',event.target.value)) refreshRecovery();
+    if(event.target.value.length>maxText)return;
+    pendingDraft={id:identity(),value:event.target.value};
+    if(draftTimer===undefined)draftTimer=setTimeout(flushDraft,350);
   }
   function captureSend(event) {
     if (!recoveryEnabled || !onChat() || !event.isTrusted) return;
@@ -134,6 +160,7 @@ const standaloneChatEssentialsScript = r'''
     const field=findComposer();
     const shell=field?.closest('[data-testid="ChatV2MessageBox"],[data-testid="ChatComposer"],[data-testid="ChatMessageBox"],form');
     if (!shell?.contains(button) || !field.value.trim()) return;
+    flushDraft();
     if (write('attempt',field.value)) refreshRecovery();
   }
   function captureEnter(event) {
@@ -224,18 +251,20 @@ const standaloneChatEssentialsScript = r'''
   function refresh() {
     if(!isSaved()&&!onChat()){stop();return;}
     if(currentRoute!==location.href){
+      clearTimeout(draftTimer);draftTimer=undefined;pendingDraft=null;
       currentRoute=location.href;controls.forEach(b=>b.remove());controls.clear();clearPanel();
     }
     queue(document.body||document.documentElement);flush();
   }
   function stop() {
     if(stopped)return;stopped=true;observer?.disconnect();clearTimeout(timer);
+    clearTimeout(draftTimer);draftTimer=undefined;pendingDraft=null;
     controls.forEach(b=>b.remove());controls.clear();pending.clear();clearPanel();
     document.removeEventListener('input',captureDraft,true);
     document.removeEventListener('click',captureSend,true);
     document.removeEventListener('keydown',captureEnter,true);
     window.removeEventListener('popstate',refresh);
-    window.removeEventListener('pagehide',stop);
+    window.removeEventListener('pagehide',beforePageHide);
     delete window[key];
   }
   function start() {
@@ -262,7 +291,8 @@ const standaloneChatEssentialsScript = r'''
   }
   window[key]={refresh,stop};
   window.addEventListener('popstate',refresh);
-  window.addEventListener('pagehide',stop,{once:true});
+  function beforePageHide(){flushDraft();stop();}
+  window.addEventListener('pagehide',beforePageHide,{once:true});
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});
   else start();
 })

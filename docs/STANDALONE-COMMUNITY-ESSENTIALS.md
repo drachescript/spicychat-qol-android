@@ -69,3 +69,15 @@ Enter. New/unassigned conversations are not eligible until identity exists.
 No persistent private-storage bridge. Process-death recovery and confirmed
 send evidence are not implemented. Live native menu/route/composer variants,
 regular/group chat and error-banner behavior still require device tests.
+
+## Additional follow-up
+
+The cog-position picker now uses a scroll-controlled bottom sheet, bottom
+safe-area protection and scrollable content without changing its choices.
+Widget fixtures simulate short screens, larger text and two bottom insets.
+The manual recovery panel may offer copying even when a native error removes
+the composer. Draft storage is coalesced; send captures remain synchronous.
+The local session buffer is same-origin site-accessible, not encrypted or
+app-private, and no process-restart durability is claimed. Drafts exceeding
+65,536 UTF-16 code units are not captured. No additional settings introduced
+for these fixes. Existing legacy QoL generation-evidence recovery is separate.

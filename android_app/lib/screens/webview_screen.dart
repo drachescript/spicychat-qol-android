@@ -32,6 +32,7 @@ import '../services/android_ui_service.dart';
 import '../models/android_chat_tab.dart';
 import 'options_screen.dart';
 import 'android_settings_screen.dart';
+import 'android_cog_position_picker.dart';
 
 part 'adaptive_webview_host.dart';
 
@@ -7493,56 +7494,8 @@ $source
     );
 
     unawaited(_logCogComposerGeometry('before-picker'));
-    final selected = await showModalBottomSheet<String>(
-      context: context,
-      useSafeArea: true,
-      showDragHandle: true,
-      backgroundColor: const Color(0xFF1A1A2E),
-      builder: (sheetContext) {
-        return SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const ListTile(
-                title: Text(
-                  'Move Android cog',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                subtitle: Text(
-                  'Choose where the native QoL button should sit.',
-                  style: TextStyle(color: Colors.white60),
-                ),
-              ),
-              RadioGroup<String>(
-                groupValue: androidUi.controlsPosition,
-                onChanged: (next) {
-                  if (next != null) {
-                    Navigator.of(sheetContext).pop(next);
-                  }
-                },
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final value in AndroidUiService.allowedPositions)
-                      RadioListTile<String>(
-                        value: value,
-                        title: Text(
-                          AndroidUiService.labelFor(value),
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        );
-      },
+    final selected = await showAndroidCogPositionPicker(
+      context, selectedPosition: androidUi.controlsPosition,
     );
 
     if (!mounted || selected == null) return;

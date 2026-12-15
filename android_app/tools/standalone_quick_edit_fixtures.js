@@ -26,3 +26,35 @@ for(const location of [
   if(w.__dsStandaloneChatEssentials)throw new Error('Unexpected chat essentials activation');
 }
 console.log('Standalone chat essentials syntax and off-route gates passed');
+
+// Exercise the exact recovery storage functions without a browser DOM.
+// The production script does not expose a storage test hook.
+const storageStart=essentials[1].indexOf('  function readStore()');
+const storageEnd=essentials[1].indexOf('  function createButton(');
+if(storageStart<0||storageEnd<=storageStart)throw new Error('Missing recovery storage functions');
+const map=new Map();
+let currentId='/chat/one/first';
+const ctx={
+  sessionStorage:{getItem:k=>map.get(k)||null,setItem:(k,v)=>map.set(k,v)},
+  identity:()=>currentId,storageKey:'test',maxEntries:6,maxText:65536,
+  maxAge:6*60*60*1000,recoveryEnabled:true
+};
+const storage=vm.runInNewContext(essentials[1].slice(storageStart,storageEnd)+'\n({read,write,readStore})',ctx);
+const assert=require('node:assert/strict');
+assert.equal(storage.write('draft','  exact Unicode 🐉\ntext  '),true);
+assert.equal(storage.read('draft').value,'  exact Unicode 🐉\ntext  ');
+assert.equal(storage.write('attempt','original'),true);
+currentId='/chat/one/second';
+assert.equal(storage.read('attempt'),undefined);
+assert.equal(storage.write('draft','second'),true);
+currentId='/chat/one/first';
+assert.equal(storage.read('attempt').value,'original');
+assert.equal(storage.write('attempt','x'.repeat(65537)),false);
+assert.equal(storage.read('attempt').value,'original');
+assert.equal(storage.write('attempt',''),true);
+assert.equal(storage.read('attempt'),undefined);
+for(let i=0;i<10;i++){currentId='/chat/a/'+i;storage.write('draft','d'+i);}
+assert.equal(storage.readStore().length,6);
+map.set('test',JSON.stringify([{id:currentId,kind:'draft',value:'old',at:Date.now()-7*3600000}]));
+assert.equal(storage.read('draft'),undefined);
+console.log('Standalone bounded recovery storage fixtures passed');
