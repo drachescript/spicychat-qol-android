@@ -1,0 +1,13 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('android_app/lib/services/standalone_my_chatbot_edit.dart','utf8');
+const match = source.match(/r'''([\s\S]*?)'''/);
+if (!match) throw new Error('Missing standalone script');
+new vm.Script(match[1]);
+const window = {};
+window.top = window;
+vm.runInNewContext(match[1], {window, location:{protocol:'https:',hostname:'spicychat.ai',pathname:'/chat/abc'}});
+if (window.__dsStandaloneMyChatbotEdit) throw new Error('Unexpected activation on chat page');
+vm.runInNewContext(match[1], {window, location:{protocol:'https:',hostname:'untrusted.example',pathname:'/my-creations/chatbots'}});
+if (window.__dsStandaloneMyChatbotEdit) throw new Error('Unexpected activation on untrusted site');
+console.log('Standalone quick edit syntax and off-route gates passed');

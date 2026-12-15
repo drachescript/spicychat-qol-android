@@ -18,4 +18,23 @@ void main(){
     expect((await StandaloneFeatures.load()).css,selected.css);
     expect((await SharedPreferences.getInstance()).getString('legacy-qol-data'),'keep');
   });
+  test('quick edit is opt-in and older preferences remain valid',() async {
+    SharedPreferences.setMockInitialValues({
+      StandaloneFeatures.key:
+          '{"schemaVersion":1,"enabled":true,"hidePersonaPill":false,"hideReplyRating":false}',
+    });
+    final old = await StandaloneFeatures.load();
+    expect(old.quickEditScript,isNull);
+    final selected = old.copyWith(showMyChatbotEdit:true);
+    expect(selected.documentScript,contains('/my-creations/chatbots'));
+    expect(selected.documentScript,contains('/chatbot/edit/'));
+    expect(selected.documentScript,contains('location.hostname'));
+    expect(selected.documentScript,contains('observer?.disconnect()'));
+    expect(selected.copyWith(enabled:false).documentScript,isNull);
+    await selected.save();
+    expect((await StandaloneFeatures.load()).showMyChatbotEdit,isTrue);
+    final both = selected.copyWith(hidePersonaPill:true);
+    expect(both.documentScript,contains('ChatHeroPersonaPill-Button'));
+    expect(both.documentScript,contains('/chatbot/edit/'));
+  });
 }

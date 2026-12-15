@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'standalone_my_chatbot_edit.dart';
 
 /// Lightweight built-ins for the standalone preview. Exact selectors come
 /// from reviewed QoL 0.3.27 chat-topbar.js. No timers, observers or bridges.
@@ -8,14 +9,16 @@ class StandaloneFeatures {
   final bool enabled;
   final bool hidePersonaPill;
   final bool hideReplyRating;
+  final bool showMyChatbotEdit;
 
   const StandaloneFeatures({this.enabled=false, this.hidePersonaPill=false,
-    this.hideReplyRating=false});
+    this.hideReplyRating=false, this.showMyChatbotEdit=false});
 
-  StandaloneFeatures copyWith({bool? enabled,bool? hidePersonaPill,bool? hideReplyRating}) =>
+  StandaloneFeatures copyWith({bool? enabled,bool? hidePersonaPill,bool? hideReplyRating,bool? showMyChatbotEdit}) =>
       StandaloneFeatures(enabled:enabled??this.enabled,
           hidePersonaPill:hidePersonaPill??this.hidePersonaPill,
-          hideReplyRating:hideReplyRating??this.hideReplyRating);
+          hideReplyRating:hideReplyRating??this.hideReplyRating,
+          showMyChatbotEdit:showMyChatbotEdit??this.showMyChatbotEdit);
 
   static Future<StandaloneFeatures> load() async {
     final prefs=await SharedPreferences.getInstance();
@@ -24,18 +27,21 @@ class StandaloneFeatures {
     final value=jsonDecode(text);
     if(value is! Map || value['schemaVersion']!=1 ||
         value['enabled'] is! bool || value['hidePersonaPill'] is! bool ||
-        value['hideReplyRating'] is! bool){
+        value['hideReplyRating'] is! bool ||
+        (value.containsKey('showMyChatbotEdit') && value['showMyChatbotEdit'] is! bool)){
       throw const FormatException('Invalid standalone feature preference');
     }
     return StandaloneFeatures(enabled:value['enabled'] as bool,
         hidePersonaPill:value['hidePersonaPill'] as bool,
-        hideReplyRating:value['hideReplyRating'] as bool);
+        hideReplyRating:value['hideReplyRating'] as bool,
+        showMyChatbotEdit:value['showMyChatbotEdit'] == true);
   }
 
   Future<void> save() async {
     final prefs=await SharedPreferences.getInstance();
     if(!await prefs.setString(key,jsonEncode({
       'schemaVersion':1,'enabled':enabled,'hidePersonaPill':hidePersonaPill,
+      'showMyChatbotEdit':showMyChatbotEdit,
       'hideReplyRating':hideReplyRating,
     })))throw StateError('Could not persist standalone features');
   }
@@ -53,10 +59,13 @@ class StandaloneFeatures {
     return rules.join('\n');
   }
 
+  String? get quickEditScript => enabled && showMyChatbotEdit
+      ? standaloneMyChatbotEditScript : null;
+
   String? get documentScript {
     final style=css;
-    if(style.isEmpty)return null;
-    return '''(() => {
+    if(style.isEmpty)return quickEditScript;
+    final cssScript = '''(() => {
       if (window.top !== window || location.protocol !== 'https:' ||
           !(location.hostname === 'spicychat.ai' || location.hostname.endsWith('.spicychat.ai'))) return;
       const apply = () => {
@@ -71,5 +80,6 @@ class StandaloneFeatures {
       if (document.head || document.documentElement) apply();
       else document.addEventListener('DOMContentLoaded', apply, {once:true});
     })();''';
+    return [cssScript, if (quickEditScript case final script?) script].join('\n');
   }
 }

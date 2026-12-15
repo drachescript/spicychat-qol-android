@@ -42,3 +42,13 @@ the sent text inaccessible before it can be copied.
 
 Do not add a new stress workload; use existing ordinary diagnostics.
 These are development acceptance criteria, not claims of completed features.
+
+## First extraction
+
+The opt-in My Chatbots shortcut is implemented in the standalone preview,
+using the existing QoL owner-page and card selectors with stricter UUID and
+same-origin checks. It has bounded child-list work only on the exact owner
+page, no periodic polling, no network calls and no full QoL runtime.
+The master switch disables it; older standalone settings remain readable.
+The separate chat edit shortcut and recovery buffer are still pending.
+Device verification of SPA routing and card variants is required.
