@@ -1,0 +1,87 @@
+{
+  "tag": "v0.3.27",
+  "commit": "1106be2f8abcb08a8f590b19b3c553e28404efc9",
+  "releaseId": 482687814,
+  "assets": [
+    {
+      "asset": "spicychat-qol-v0.3.27-chrome.zip",
+      "sha256": "b946876c79541ce9a2456a9d552620443ab09d40719507361d774ecc46525253",
+      "bytes": 3410750,
+      "sourceComparisons": [
+        {
+          "path": "content/core.js",
+          "identical": true
+        },
+        {
+          "path": "content/main.js",
+          "identical": true
+        },
+        {
+          "path": "content/chat-export.js",
+          "identical": true
+        },
+        {
+          "path": "content/on-demand-modules.js",
+          "identical": true
+        },
+        {
+          "path": "settings/options-section-navigation.js",
+          "identical": true
+        },
+        {
+          "path": "settings/options-lazy-tab-cleanup.js",
+          "identical": true
+        },
+        {
+          "path": "settings/options-account-sync.js",
+          "identical": true
+        },
+        {
+          "path": "settings/features/options-saved-bot-managers.js",
+          "identical": true
+        }
+      ]
+    },
+    {
+      "asset": "spicychat-qol-v0.3.27-firefox.zip",
+      "sha256": "f6c272c5ceb1e0966764f82f8fbc2bb217e39eb6165613427a618c6c98521eb3",
+      "bytes": 3411319,
+      "sourceComparisons": [
+        {
+          "path": "content/core.js",
+          "identical": true
+        },
+        {
+          "path": "content/main.js",
+          "identical": true
+        },
+        {
+          "path": "content/chat-export.js",
+          "identical": true
+        },
+        {
+          "path": "content/on-demand-modules.js",
+          "identical": true
+        },
+        {
+          "path": "settings/options-section-navigation.js",
+          "identical": true
+        },
+        {
+          "path": "settings/options-lazy-tab-cleanup.js",
+          "identical": true
+        },
+        {
+          "path": "settings/options-account-sync.js",
+          "identical": true
+        },
+        {
+          "path": "settings/features/options-saved-bot-managers.js",
+          "identical": true
+        }
+      ]
+    }
+  ],
+  "approved": false,
+  "fullPackageSourceAttestation": false
+}
