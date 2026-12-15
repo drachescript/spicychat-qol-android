@@ -19,6 +19,7 @@ import 'services/android_update_service.dart';
 import 'screens/webview_screen.dart';
 import 'screens/standalone_host_screen.dart';
 import 'services/standalone_mode.dart';
+import 'services/standalone_features.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -114,7 +115,11 @@ void main() async {
       unawaited(appLog.log('Standalone', 'APK updater initialization failed', level: 'WARN'));
     }
     unawaited(appLog.log('Standalone', 'Launching isolated host path; no optional bundle initialized'));
-    runApp(StandaloneHostApp(ui: ui, updates: updates));
+    var features = const StandaloneFeatures();
+    try { features = await StandaloneFeatures.load(); } catch (_) {
+      unawaited(appLog.log('Standalone', 'Website preferences unreadable; built-in modifications disabled', level: 'WARN'));
+    }
+    runApp(StandaloneHostApp(ui: ui, updates: updates, features: features));
     return;
   }
 

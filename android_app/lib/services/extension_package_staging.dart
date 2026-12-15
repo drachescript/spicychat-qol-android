@@ -38,7 +38,7 @@ class ExtensionPackageManifest {
       pattern.matchAsPrefix(value)?.end == value.length;
 
   static bool validPath(String path) {
-    if (path.length > 240 || path.isEmpty || path == manifestPath) return false;
+    if (path.length > 240 || path.isEmpty || path.toLowerCase() == manifestPath) return false;
     return path.split('/').every((part) =>
         _match(RegExp(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'), part) &&
         !part.endsWith('.') && !const {'con','prn','aux','nul',
@@ -155,7 +155,8 @@ class ExtensionPackageStager {
     required ExtensionIdentityVerifier verifyIdentity,
     bool Function()? isCurrent,
   }) async {
-    final manifest = ExtensionPackageManifest.parse(rawManifest,
+    final pinnedManifest = List<int>.of(rawManifest);
+    final manifest = ExtensionPackageManifest.parse(pinnedManifest,
         repository: repository, commit: commit, expectedManifestSha256: manifestSha256,
         supportedHostApi: hostApi, supportedPermissions: supportedPermissions);
     final clock = Stopwatch()..start();
@@ -188,7 +189,7 @@ class ExtensionPackageStager {
       }
       left();
       await File('${directory.path}/${ExtensionPackageManifest.manifestPath}')
-          .writeAsBytes(rawManifest, flush: true);
+          .writeAsBytes(pinnedManifest, flush: true);
       // Re-read all files before returning staged evidence.
       for (final spec in manifest.files) {
         left();

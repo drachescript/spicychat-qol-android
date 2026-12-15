@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
@@ -9,6 +10,7 @@ import '../services/android_update_service.dart';
 import '../services/android_release_channel.dart';
 import '../services/app_log_service.dart';
 import '../services/standalone_mode.dart';
+import '../services/standalone_features.dart';
 import 'extension_manager_screen.dart';
 
 /// A separate host path: never initializes legacy QoL assets/storage, injects
@@ -16,7 +18,8 @@ import 'extension_manager_screen.dart';
 class StandaloneHostApp extends StatefulWidget {
   final AndroidUiService ui;
   final AndroidUpdateService updates;
-  const StandaloneHostApp({super.key, required this.ui, required this.updates});
+  final StandaloneFeatures features;
+  const StandaloneHostApp({super.key, required this.ui, required this.updates, required this.features});
 
   @override
   State<StandaloneHostApp> createState() => _StandaloneHostAppState();
@@ -78,14 +81,15 @@ class _StandaloneHostAppState extends State<StandaloneHostApp>
     debugShowCheckedModeBanner: false,
     theme: ThemeData.dark().copyWith(colorScheme: const ColorScheme.dark(
       primary: Colors.deepPurpleAccent, surface: Color(0xFF1A1A2E))),
-    home: _StandalonePage(ui: widget.ui, updates: widget.updates),
+    home: _StandalonePage(ui: widget.ui, updates: widget.updates, features: widget.features),
   );
 }
 
 class _StandalonePage extends StatefulWidget {
   final AndroidUiService ui;
   final AndroidUpdateService updates;
-  const _StandalonePage({required this.ui, required this.updates});
+  final StandaloneFeatures features;
+  const _StandalonePage({required this.ui, required this.updates, required this.features});
 
   @override
   State<_StandalonePage> createState() => _StandalonePageState();
@@ -152,7 +156,7 @@ class _StandalonePageState extends State<_StandalonePage> {
             tooltip: 'Android Settings',
             icon: const Icon(Icons.settings),
             onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
-              builder: (_) => _StandaloneSettings(updates: widget.updates, ui: widget.ui),
+              builder: (_) => _StandaloneSettings(updates: widget.updates, ui: widget.ui, features: widget.features),
             )),
           )],
         ),
@@ -167,6 +171,11 @@ class _StandalonePageState extends State<_StandalonePage> {
               : InAppWebView(
                   key: key,
                   initialUrlRequest: URLRequest(url: WebUri(_start.toString())),
+                  initialUserScripts: UnmodifiableListView<UserScript>([
+                    if (widget.features.documentScript case final script?)
+                      UserScript(source: script, injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+                          forMainFrameOnly: true),
+                  ]),
                   initialSettings: InAppWebViewSettings(
                     javaScriptEnabled: true, domStorageEnabled: true,
                     databaseEnabled: true, useShouldOverrideUrlLoading: true,
@@ -227,7 +236,8 @@ class _StandalonePageState extends State<_StandalonePage> {
 class _StandaloneSettings extends StatefulWidget {
   final AndroidUpdateService updates;
   final AndroidUiService ui;
-  const _StandaloneSettings({required this.updates, required this.ui});
+  final StandaloneFeatures features;
+  const _StandaloneSettings({required this.updates, required this.ui, required this.features});
   @override
   State<_StandaloneSettings> createState() => _StandaloneSettingsState();
 }
@@ -235,6 +245,37 @@ class _StandaloneSettings extends StatefulWidget {
 class _StandaloneSettingsState extends State<_StandaloneSettings> {
   bool _saving = false;
   String? _notice;
+  late StandaloneFeatures _features = widget.features;
+  bool _featureSaving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadFeaturePreferences());
+  }
+
+  Future<void> _loadFeaturePreferences() async {
+    try {
+      final value=await StandaloneFeatures.load();
+      if(mounted)setState(()=>_features=value);
+    } catch (_) {
+      if(mounted)setState(()=>_notice='Could not read standalone preferences.');
+    }
+  }
+
+  Future<void> _saveFeatures(StandaloneFeatures value) async {
+    if(_featureSaving)return;
+    setState(()=>_featureSaving=true);
+    try {
+      await value.save();
+      if(mounted)setState((){_features=value;_notice='Saved. Website changes apply on the next app restart.';});
+    } catch (_) {
+      if(mounted)setState(()=>_notice='Could not save website preferences.');
+    } finally {
+      if(mounted)setState(()=>_featureSaving=false);
+    }
+  }
+
 
   Future<void> _restore() async {
     final accepted = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
@@ -300,6 +341,19 @@ class _StandaloneSettingsState extends State<_StandaloneSettings> {
           subtitle: const Text('Catalogue and repository inspection'),
           onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
               builder: (_) => const ExtensionManagerScreen()))),
+      const Divider(),
+      SwitchListTile(title: const Text('Website modifications'),
+          subtitle: const Text('Opt-in master switch; applies on next restart.'),
+          value: _features.enabled,
+          onChanged: _featureSaving ? null : (v)=>_saveFeatures(_features.copyWith(enabled:v))),
+      SwitchListTile(title: const Text('Hide Playing as Persona'),
+          value: _features.hidePersonaPill,
+          onChanged: _featureSaving || !_features.enabled ? null :
+              (v)=>_saveFeatures(_features.copyWith(hidePersonaPill:v))),
+      SwitchListTile(title: const Text('Hide reply rating button'),
+          value: _features.hideReplyRating,
+          onChanged: _featureSaving || !_features.enabled ? null :
+              (v)=>_saveFeatures(_features.copyWith(hideReplyRating:v))),
       const Divider(),
       AnimatedBuilder(animation: widget.ui, builder: (context, _) => SwitchListTile(
         title: const Text('Pinch-to-zoom'),
