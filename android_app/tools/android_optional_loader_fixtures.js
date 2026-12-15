@@ -1,6 +1,15 @@
 'use strict';
 const fs=require('node:fs'),assert=require('node:assert/strict'),vm=require('node:vm'),crypto=require('node:crypto');
 const [dartPath,loaderPath]=process.argv.slice(2);
+// Cross-check every reviewed modern loader set, not just the current fixture.
+const path=require('node:path');
+const app=path.resolve(path.dirname(dartPath),'../..');
+const updater=fs.readFileSync(path.join(app,'lib/services/qol_update_service.dart'),'utf8');
+const sync=fs.readFileSync(path.join(app,'../update_android.ps1'),'utf8');
+const extract=(source,pattern)=>{const match=source.match(pattern);assert(match,'Missing loader hash gate');return [...match[1].matchAll(/[a-f0-9]{40}/g)].map(m=>m[0]).sort();};
+const runtime=extract(fs.readFileSync(dartPath,'utf8'),/final currentLoader = const \{([^}]+)\}/);
+assert.deepEqual(extract(updater,/final reviewedLoader = const \{([^}]+)\}/),runtime,'Updater/runtime loader hash drift');
+assert.deepEqual(extract(sync,/\$ReviewedLoader = \$LoaderBlob -in @\(([^)]+)\)/),runtime,'Sync/runtime loader hash drift');
 const dart=fs.readFileSync(dartPath,'utf8');let raw=fs.readFileSync(loaderPath,'utf8').replace(/\r\n/g,'\n');
 const bytes=Buffer.from(raw),hash=crypto.createHash('sha1').update(Buffer.from('blob '+bytes.length+'\0')).update(bytes).digest('hex');
 const oldImport='    const promise = import(chrome.runtime.getURL(path)).then(() => {';

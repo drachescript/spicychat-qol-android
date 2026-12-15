@@ -4,6 +4,11 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.83+161
+
+- Fix the in-app QoL update check rejecting the reviewed 0.3.27 optional loader. Verify updater, runtime and synchronization loader identities remain aligned.
+- Add a regression check using the actual bundled loader, including rejection of altered source and missing module declarations. No change to installed settings or verification safeguards.
+
 ## v0.1.82+160
 
 - Review QoL 0.3.27 source identities; preserve the new upstream exporter and native modal, opened-history and generation-evidence contracts. Native bulk collection writes and new desktop collection read-evidence automation remain unavailable on Android.
