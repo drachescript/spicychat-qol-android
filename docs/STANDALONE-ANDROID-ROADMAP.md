@@ -41,3 +41,7 @@ Blocking: bot ID, creator, tags, words/names, Not Interested, Quick Block, hide/
 Keep compact chronological Inspector-inspired exports (.txt / .txt.gz). Record active extensions, ownership, compatibility, timings, failure/recovery and bounded counters without additional routine polling. Never treat a synthetic test as physical-device verification.
 
 No runtime implementation or prerelease publication is authorized by this document alone; use validated, reviewed changes and explicit publication steps.
+
+## First independently runnable host path
+
+A development-only opt-in preference selects the standalone host at process startup, before allocating legacy QoL settings, downloaded bundle or assembled assets. It has one WebView and native settings, APK update/return controls, extension catalogue, persisted native zoom/start-page behavior, bounded foreground APK checks and manual recovery after a confirmed renderer exit. It does not initialize optional code, expose custom JavaScript handlers or poll extension updates. The original runtime is still the default and remains available on the next user-controlled restart; changing the mode never reloads a live page or clears settings, cookies, packages or data. This is a starting shell, not feature parity. Native auth, page navigation, actual memory survival, storage isolation and stable return must be verified on device before promoting. Lightweight chat/blocking/appearance extraction and optional package runtime are separate pending batches.

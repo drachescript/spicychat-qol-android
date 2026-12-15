@@ -17,6 +17,8 @@ import 'services/android_tabs_service.dart';
 import 'services/android_ui_service.dart';
 import 'services/android_update_service.dart';
 import 'screens/webview_screen.dart';
+import 'screens/standalone_host_screen.dart';
+import 'services/standalone_mode.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -94,6 +96,26 @@ void main() async {
         ),
       );
     }
+  }
+
+  // Select the independent host before allocating legacy QoL storage or
+  // bundle services. Never migrate preferences merely by changing modes.
+  var standalone = false;
+  try {
+    standalone = await StandaloneMode.selected();
+  } catch (_) {
+    unawaited(appLog.log('Standalone', 'Could not read runtime preference; using existing runtime', level: 'WARN'));
+  }
+  if (standalone) {
+    final ui = AndroidUiService();
+    final updates = AndroidUpdateService();
+    await ui.init();
+    try { await updates.init(); } catch (_) {
+      unawaited(appLog.log('Standalone', 'APK updater initialization failed', level: 'WARN'));
+    }
+    unawaited(appLog.log('Standalone', 'Launching isolated host path; no optional bundle initialized'));
+    runApp(StandaloneHostApp(ui: ui, updates: updates));
+    return;
   }
 
   final settingsService = SettingsService();

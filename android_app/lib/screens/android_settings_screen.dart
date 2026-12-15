@@ -13,6 +13,7 @@ import '../services/qol_update_service.dart';
 import '../services/js_bundle_service.dart';
 import 'android_changelog_screen.dart';
 import 'extension_manager_screen.dart';
+import '../services/standalone_mode.dart';
 
 class AndroidSettingsScreen extends StatelessWidget {
   const AndroidSettingsScreen({super.key});
@@ -251,6 +252,34 @@ class AndroidSettingsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: ListTile(
+              leading: const Icon(Icons.web_asset),
+              title: const Text('Standalone preview'),
+              subtitle: const Text('Run without QoL on the next app restart; existing data stays intact.'),
+              onTap: () async {
+                final accepted = await showDialog<bool>(context: context,
+                    builder: (dialogContext) => AlertDialog(
+                      title: const Text('Try standalone mode?'),
+                      content: const Text('The next app start will use one WebView without QoL or Toolkit. No legacy settings or packages are removed. Finish your current chat work before restarting. You can return to the existing QoL runtime from native Android Settings.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+                        FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Use standalone next start')),
+                      ],
+                    ));
+                if (accepted != true || !context.mounted) return;
+                try {
+                  await StandaloneMode.select(true);
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Saved. Restart the app when ready.')));
+                } catch (_) {
+                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Could not save runtime preference.')));
+                }
+              },
+            ),
+          ),
           Card(
             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: ListTile(
