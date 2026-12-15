@@ -9,6 +9,7 @@ import 'package:spicychat_qol_app/services/extension_inventory_store.dart';
 import 'package:spicychat_qol_app/services/extension_package_staging.dart';
 import 'package:spicychat_qol_app/services/extension_package_store.dart';
 import 'package:spicychat_qol_app/services/extension_scoped_storage.dart';
+import 'package:spicychat_qol_app/services/extension_storage_session.dart';
 import 'package:spicychat_qol_app/services/official_extension_catalogue.dart';
 import 'package:spicychat_qol_app/services/official_extension_registry.dart';
 
@@ -48,9 +49,35 @@ void main() {
       await expectLater(install(empty,a,acknowledgement:false),throwsStateError);
       final first = await install(empty,a);
       expect(first.inventory.entries.single.enabled,false);
+      var live = true;
+      var safe = false;
+      Future<ExtensionStorageSession> open() => ExtensionStorageSession.open(
+          packages:store,repository:repo,identity:a.manifest.identity,
+          hostApi:1,supportedPermissions:{'storage.local'},
+          authenticatedContextCurrent:()=>live,safeMode:()=>safe);
+      await expectLater(open(),throwsStateError);
+      // Fixture-only activation: production runtime is not yet wired.
+      final enabled = await store.inventory.save(ExtensionInventory([
+        ExtensionInventoryEntry(repository:repo,sourceApproved:true,
+            enabled:true,approvedPermissions:{'storage.local'},
+            installed:a.manifest.identity),
+      ]),expected:first);
+      final session = await open();
+      final initialData = await session.read();
+      await session.replace({'session-data':true},expected:initialData);
+      safe = true;
+      await expectLater(session.read(),throwsStateError);
+      safe = false;
+      live = false;
+      await expectLater(session.read(),throwsStateError);
+      live = true;
+      session.revoke();
+      await expectLater(session.read(),throwsStateError);
+      final ready = await store.inventory.save(first.inventory,expected:enabled);
+      await expectLater(open(),throwsStateError);
       final b = await stage('1.1.0','b');
       await expectLater(install(empty,b),throwsStateError);
-      final second = await install(first,b);
+      final second = await install(ready,b);
       expect(second.inventory.entries.single.previous?.version,'1.0.0');
       final rolled = await store.rollbackDisabled(expected:second,repository:repo,
           approvedCandidate:a.manifest.identity,hostApi:1,supportedPermissions:{'storage.local'});
