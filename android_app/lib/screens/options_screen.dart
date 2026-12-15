@@ -45,7 +45,22 @@ class OptionsScreen extends StatefulWidget {
 }
 
 class _OptionsScreenState extends State<OptionsScreen> {
+  bool _rendererGone = false;
+  bool get _documentCurrent => mounted && !_rendererGone;
   bool _isLoading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(AppLogService.instance.log('AndroidOptions', 'Options route created'));
+  }
+
+  @override
+  void dispose() {
+    unawaited(AppLogService.instance.log('AndroidOptions',
+        'Options route disposed; rendererGone=$_rendererGone; nativeSaveBusy=$_nativeSaveBusy'));
+    super.dispose();
+  }
   double _progress = 0;
   // DS_ANDROID_034_OPTIONS_REFRESH: owned by the route.
   bool _nativeSaveBusy = false;
@@ -162,7 +177,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
         'bytes': native?['bytes'] ?? 0,
       };
       }
-      if (mounted) {
+      if (mounted && !_rendererGone) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Saved $filename (${bytes.length} bytes)')),
         );
@@ -245,7 +260,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
   }
 
   void _openSpicyChatInMainWebView(Uri uri) {
-    if (!mounted) return;
+    if (!_documentCurrent) return;
     Navigator.of(context).pop(uri.toString());
   }
 
@@ -255,7 +270,26 @@ class _OptionsScreenState extends State<OptionsScreen> {
       listen: false,
     );
 
-    controller.addJavaScriptHandler(
+    // Every newly admitted callback must belong to a live Options document.
+    // Already admitted native transactions retain their existing completion
+    // semantics; renderer loss is not permission to retry or cancel a write.
+    void register({
+      required String handlerName,
+      required dynamic Function(List<dynamic>) callback,
+    }) {
+      controller.addJavaScriptHandler(
+        handlerName: handlerName,
+        callback: (args) {
+          if (!_documentCurrent) {
+            final error = {'ok': false, '__dsAndroidStorageError': true, 'error': 'document-stale'};
+            return handlerName == 'optionsStorageGet' ? jsonEncode(error) : error;
+          }
+          return callback(args);
+        },
+      );
+    }
+
+    register(
       handlerName: 'optionsStorageGet',
       callback: (args) async {
         // DS_ANDROID_031_RELIABILITY_V1: measure native execution, not JS wait.
@@ -269,12 +303,12 @@ class _OptionsScreenState extends State<OptionsScreen> {
               : jsonDecode(rawKeys);
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final result = await settingsService.storageGetJson(keys, isCurrent: () => mounted);
+          final result = await settingsService.storageGetJson(keys, isCurrent: () => _documentCurrent);
           final response = result.response;
           final total = clock.elapsedMilliseconds;
           final now = DateTime.now();
           final previous = _lastNativeStorageSample;
-          final sample = diagnostics.finish(stamp, stale: !mounted);
+          final sample = diagnostics.finish(stamp, stale: !_documentCurrent);
           if (!sample.eligible || (total >= 100 && (previous == null || now.difference(previous) >= const Duration(seconds: 15)))) {
             _lastNativeStorageSample = now;
             unawaited(AppLogService.instance.log('NativeStorage', 'Options read total=${total}ms '
@@ -283,7 +317,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
                 'workerElapsedMs=${result.workerMs} dispatchWaitMs=${result.dispatchMs} sharedProjection=${result.sharedProjection} '
                 '${sample.fields} keys=${result.keyCount} chars=${response.length}'));
           }
-          return mounted ? response : jsonEncode({'__dsAndroidStorageError': true, 'error': 'document-stale'});
+          return _documentCurrent ? response : jsonEncode({'__dsAndroidStorageError': true, 'error': 'document-stale'});
         } on AndroidReadCanceled catch (e) {
           final sample = diagnostics.finish(stamp, canceled: true);
           unawaited(AppLogService.instance.log('NativeStorage', 'Options read canceled reason=${e.reason} ${sample.fields}'));
@@ -297,7 +331,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
     );
 
     // DS_ANDROID_V061_KEYLIST: Options can list storage names without decoding backups.
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageGetKeys',
       callback: (args) async {
         try {
@@ -309,11 +343,11 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageSet',
       callback: (args) async {
         try {
-          if (!mounted || args.isEmpty) return {'ok': false, 'error': 'invalid-write'};
+          if (!_documentCurrent || args.isEmpty) return {'ok': false, 'error': 'invalid-write'};
           final decoded = jsonDecode(args.first.toString());
           if (decoded is! Map) return {'ok': false, 'error': 'invalid-write'};
           await widget.storageChanges.track(() => settingsService.storageSet(
@@ -329,11 +363,11 @@ class _OptionsScreenState extends State<OptionsScreen> {
 
     // A single native storage mutation returns the committed old/new delta.
     // Keep the legacy optionsStorageSet handler for older callers.
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageSetWithChanges',
       callback: (args) async {
         try {
-          if (!mounted || args.length != 1) return {'ok': false, 'error': 'invalid-write'};
+          if (!_documentCurrent || args.length != 1) return {'ok': false, 'error': 'invalid-write'};
           final decoded = jsonDecode(args.first.toString());
           if (decoded is! Map) return {'ok': false, 'error': 'invalid-write'};
           final changes = await widget.storageChanges.track(() => settingsService.storageSetWithChanges(
@@ -345,11 +379,11 @@ class _OptionsScreenState extends State<OptionsScreen> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsConfirmLocalBulkRemoval',
       callback: (args) async {
         try {
-          if (!mounted || args.length != 2) return {'ok':false,'error':'Invalid selection'};
+          if (!_documentCurrent || args.length != 2) return {'ok':false,'error':'Invalid selection'};
           final key = args[0].toString();
           final raw = jsonDecode(args[1].toString());
           if (raw is! List || raw.any((value) => value is! String)) {
@@ -357,7 +391,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           }
           final ids = raw.cast<String>().toSet();
           final plan = await settingsService.androidPrepareLocalBulkRemoval(key, ids);
-          if (!mounted) return {'ok':false,'error':'Settings closed'};
+          if (!mounted || _rendererGone) return {'ok':false,'error':'Settings closed'};
           final label = {'blockedBots':'Blocked bots','favoriteBots':'Favorite history','laterBots':'Later'}[key]!;
           final approved = await showDialog<bool>(context:context,builder:(dialogContext)=>AlertDialog(
             title:Text('Remove ${ids.length} selected bots?'),
@@ -365,9 +399,9 @@ class _OptionsScreenState extends State<OptionsScreen> {
             actions:[TextButton(onPressed:()=>Navigator.of(dialogContext).pop(false),child:const Text('Cancel')),
               FilledButton(onPressed:()=>Navigator.of(dialogContext).pop(true),child:const Text('Remove selected'))],
           ));
-          if (approved != true || !mounted) return {'ok':false,'cancelled':true};
+          if (approved != true || !_documentCurrent) return {'ok':false,'cancelled':true};
           final changes = await widget.storageChanges.track(()=>settingsService.androidCompareCloudStorage(
-            plan.expected,plan.payload,isCurrent:()=>mounted,confirmedRemovalKey:key,confirmedRemovalIds:ids,
+            plan.expected,plan.payload,isCurrent:()=>_documentCurrent,confirmedRemovalKey:key,confirmedRemovalIds:ids,
           ));
           return {'ok':true,'changes':changes};
         } catch (error) {
@@ -376,25 +410,25 @@ class _OptionsScreenState extends State<OptionsScreen> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsCompareCloudStorage',
       callback: (args) async {
         try {
-          if (!mounted || args.length != 2) return {'ok': false};
+          if (!_documentCurrent || args.length != 2) return {'ok': false};
           final expected = jsonDecode(args[0].toString()) as Map<String, dynamic>;
           final payload = jsonDecode(args[1].toString()) as Map<String, dynamic>;
           final changes = await widget.storageChanges.track(() => settingsService.androidCompareCloudStorage(
-            expected, payload, isCurrent: () => mounted,
+            expected, payload, isCurrent: () => _documentCurrent,
           ));
           return {'ok': true, 'changes': changes};
         } catch (_) { return {'ok': false, 'error': 'cloud-list-write-unconfirmed'}; }
       },
     );
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageRemoveWithChanges',
       callback: (args) async {
         try {
-          if (!mounted || args.length != 1) return {'ok': false, 'error': 'invalid-removal'};
+          if (!_documentCurrent || args.length != 1) return {'ok': false, 'error': 'invalid-removal'};
           final decoded = jsonDecode(args.first.toString());
           if (decoded is! List || decoded.any((key) => key is! String)) {
             return {'ok': false, 'error': 'invalid-removal'};
@@ -406,7 +440,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
         }
       },
     );
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageRemove',
       callback: (args) async {
         try {
@@ -414,7 +448,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           final keys = rawKeys == null || rawKeys.isEmpty
               ? const <dynamic>[]
               : jsonDecode(rawKeys);
-          if (!mounted) return {'ok': false, 'error': 'document-stale'};
+          if (!_documentCurrent) return {'ok': false, 'error': 'document-stale'};
           await widget.storageChanges.track(() => settingsService.storageRemove(keys));
           return {'ok': true};
         } catch (e) {
@@ -424,7 +458,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageGetBytesInUse',
       callback: (args) async {
         try {
@@ -440,11 +474,11 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsStorageClear',
       callback: (args) async {
         try {
-          if (!mounted) return {'ok': false, 'error': 'document-stale'};
+          if (!_documentCurrent) return {'ok': false, 'error': 'document-stale'};
           await widget.storageChanges.track(settingsService.storageClear);
           return {'ok': true};
         } catch (e) {
@@ -454,10 +488,10 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'copyToClipboard',
       callback: (args) async {
-        if (!mounted || args.length != 1 || args.first is! String ||
+        if (!_documentCurrent || args.length != 1 || args.first is! String ||
             (args.first as String).length > 2000000) {
           return {'ok':false};
         }
@@ -470,7 +504,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
     // Browser extension downloads do not reliably work from a local
     // file:// options page inside Android WebView. Route them through the same
     // native file picker used by the app's cogwheel backup.
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'exportChat',
       callback: (args) => _saveFromOptionsBridge(
         args,
@@ -478,12 +512,12 @@ class _OptionsScreenState extends State<OptionsScreen> {
       ),
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'saveFile',
       callback: (args) => _saveFromOptionsBridge(args),
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'pickFiles',
       callback: (args) => _pickFileForOptionsBridge(args),
     );
@@ -491,7 +525,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
     // Android Options is a separate local WebView, so normal extension
     // background/tabs messaging cannot discover the live SpicyChat page.
     // Expose only the one real main WebView as a synthetic active tab.
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsMainTabQuery',
       callback: (args) async {
         try {
@@ -503,7 +537,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsMainTabMessage',
       callback: (args) async {
         if (args.isEmpty) return null;
@@ -520,7 +554,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
                 return {'ok':false};
               }
               Future<Map<String,dynamic>> run() => settingsService.androidReportLinks(
-                Map<String,dynamic>.from(decoded), current: () => mounted);
+                Map<String,dynamic>.from(decoded), current: () => _documentCurrent);
               return type == AndroidReportLinks.clearType
                   ? await widget.storageChanges.track(run) : await run();
             }
@@ -533,7 +567,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
               return {'ok': false, 'status': 'unsupported-on-android'};
             }
             if (type == 'DS_LARGE_STORAGE_GET') {
-              return await settingsService.storageLargeValuesJson(decoded['keys'], isCurrent: () => mounted);
+              return await settingsService.storageLargeValuesJson(decoded['keys'], isCurrent: () => _documentCurrent);
             }
             if (type == 'DS_LARGE_STORAGE_SET') {
               return await widget.storageChanges.track(() => settingsService.storageLargeReplace(decoded['values']));
@@ -580,7 +614,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsReadBundledText',
       callback: (args) async {
         if (args.isEmpty) return null;
@@ -599,10 +633,10 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsOpenMainAction',
       callback: (args) async {
-        if (args.isEmpty || !mounted) return false;
+        if (args.isEmpty || !_documentCurrent) return false;
 
         final action = args.first.toString().trim();
         if (action == 'commandPalette') {
@@ -614,7 +648,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       },
     );
 
-    controller.addJavaScriptHandler(
+    register(
       handlerName: 'optionsOpenExternal',
       callback: (args) async {
         if (args.isEmpty) return false;
@@ -652,6 +686,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
       ),
       body: Stack(
         children: [
+          if (!_rendererGone)
           InAppWebView(
             initialData: InAppWebViewInitialData(
               data: widget.bundleService.optionsHtml,
@@ -680,14 +715,24 @@ class _OptionsScreenState extends State<OptionsScreen> {
               displayZoomControls: false,
             ),
             onWebViewCreated: _registerHandlers,
+            onRenderProcessGone: (_, detail) {
+              if (!_documentCurrent) return;
+              setState(() {
+                _rendererGone = true;
+                _isLoading = false;
+              });
+              unawaited(AppLogService.instance.log('AndroidOptions',
+                  'Options renderer stopped; didCrash=${detail.didCrash}; explicit reopen required',
+                  level: detail.didCrash ? 'ERROR' : 'WARN'));
+            },
             onLoadStart: (_, _) {
-              if (mounted) setState(() => _isLoading = true);
+              if (_documentCurrent) setState(() => _isLoading = true);
             },
             onLoadStop: (_, _) {
-              if (mounted) setState(() => _isLoading = false);
+              if (_documentCurrent) setState(() => _isLoading = false);
             },
             onProgressChanged: (_, progress) {
-              if (mounted) {
+              if (_documentCurrent) {
                 setState(() => _progress = progress / 100);
               }
             },
@@ -743,6 +788,23 @@ class _OptionsScreenState extends State<OptionsScreen> {
               }
             },
           ),
+          if (_rendererGone)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Text('Android stopped the Options renderer. Close Options and reopen it when ready. An interrupted write is not automatically retried.'),
+                    const SizedBox(height: 12),
+                    FilledButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Close Options'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           if (_isLoading)
             Positioned(
               top: 0,

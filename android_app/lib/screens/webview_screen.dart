@@ -123,7 +123,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final controller = _webController;
     final id = _liveDocumentId;
     if (_flushingRetainedKeys || slot == null || controller == null || id == null ||
-        !_slotAlive || !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
+        !_slotAlive || !_appIsResumed || _rendererExitBlocksCurrentWebView ||
+        !_lastInjectionVerified || slot.dirtyStorageKeys.isEmpty ||
         !AndroidCompatibilityRegistry.retainedStorage.contains(_documentQolVersion)) {
       return;
     }
@@ -1393,6 +1394,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
             key: _webViewLayoutKey,
             fit: StackFit.expand,
             children: [
+              if (!_rendererExitBlocksCurrentWebView)
               InAppWebView(
                 key: _webViewKey,
                 initialUrlRequest: URLRequest(url: _initialWebUri),
@@ -1955,7 +1957,17 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   ++_androidTabSwitchEpoch;
                   _rendererUnresponsiveSince = null;
                   _cancelStartupInjectionFallback();
+                  _routeHealthGeneration++;
+                  _visualGuardGeneration++;
+                  _androidTopBarGearPositionGeneration++;
+                  _androidSaveStayBackRepairTimer?.cancel();
+                  // A confirmed-dead platform view cannot be reused. Drop its
+                  // controller and widget; keep the key and recovery state so
+                  // only an explicit user action creates a replacement.
+                  _webController = null;
                   setState(() {
+                    _isLoading = false;
+                    _exportModalVisible = false;
                     _rendererExitNeedsManualRecovery = true;
                     _rendererExitedWebViewKey = callbackWebViewKey;
                     _rendererReplacementProbeKey = null;
@@ -2154,6 +2166,30 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   }
                 },
               ),
+
+              if (_rendererExitBlocksCurrentWebView)
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Text('SpicyChat renderer stopped. Recover when you are ready.'),
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: () {
+                            if (!_rendererExitBlocksCurrentWebView) return;
+                            unawaited(_recoverWebView(
+                              reason: 'user approved recovery after renderer exit',
+                              useController: false,
+                            ));
+                          },
+                          child: const Text('Recover WebView'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
 
               // Native Android top-bar QoL button. Unlike the old WebView DOM
               // overlay this never re-anchors to Search/card/chat controls.
@@ -3950,7 +3986,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -3984,7 +4020,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4211,7 +4247,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4287,7 +4323,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';
