@@ -23,3 +23,9 @@ Only supported entries with validated exact host API, Android SDK and selected c
 Initial entries: dragonscript.qol (repositoryId 1293013876; drachescript/spicychat-qol-extension; official) and onyxmizuna.toolkit (repositoryId 1091065264; onyxmizuna/sai-toolkit; approved-collaborator). Both planned, no validated host APIs, minimum SDK unknown. Do not promote without Android integration validation and an explicit website registry edit.
 
 This is a coordination document, not a fetcher, installer, parser, cache implementation or runtime authorization. Existing Android APK and shared QoL update manifests and loaders are independent and unchanged.
+
+## Parser implementation
+
+The dev branch now contains a pure bounded parser for the v1 website catalogue and a test fixture copied from website commit 030c8b2fcc0d925362d0403d68bab62863e548f4. The parser checks exact fields, decoded duplicate JSON keys at all nesting levels, identities, supported status requirements, channels and host API/SDK bounds. The same revision must be byte-identical (including whitespace); a formatting change requires a revision bump. Compatibility matching accepts an independently verified repository identity and is not installation admission.
+
+The parser does not fetch from the website, authenticate GitHub identity, store the last-verified cache or activate packages. The next batch must implement bounded network access, atomic cache persistence and stale/fresh status. The website catalogue is still planned-only; no existing user settings or runtime ownership change.
