@@ -71,7 +71,7 @@ class OfficialExtensionRegistry {
     if (bytes.isEmpty || bytes.length > maxBytes) {
       throw const FormatException('Registry response exceeds size bounds.');
     }
-    final root = _object(_RegistryJsonReader(utf8.decode(bytes)).read(), const {
+    final root = _object(decodeStrictExtensionJson(bytes), const {
       'schemaVersion', 'registryRevision', 'maintainer', 'extensions',
     });
     if (root['schemaVersion'] is! int || root['schemaVersion'] != 1 ||
@@ -213,6 +213,14 @@ Set<ExtensionUpdateChannel> _channels(dynamic value) {
     }
   }
   return result;
+}
+
+/// Shared strict decoder for extension metadata, not script execution.
+dynamic decodeStrictExtensionJson(List<int> bytes) {
+  if (bytes.isEmpty || bytes.length > OfficialExtensionRegistry.maxBytes) {
+    throw const FormatException('Extension metadata exceeds size bounds.');
+  }
+  return _RegistryJsonReader(utf8.decode(bytes)).read();
 }
 
 /// Bounded JSON grammar reader. Ordinary jsonDecode discards duplicate

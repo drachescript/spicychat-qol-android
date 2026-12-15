@@ -77,22 +77,19 @@ class _ExtensionManagerScreenState extends State<ExtensionManagerScreen> {
   }
 
   Future<void> _inspectRepository() async {
-    final input = TextEditingController();
-    String? url;
-    try {
-      url = await showDialog<String>(context: context, builder: (dialogContext) => AlertDialog(
+    var input = '';
+    final url = await showDialog<String>(context: context, builder: (dialogContext) => AlertDialog(
         title: const Text('Inspect a GitHub repository'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text('Repository inspection only. No code will be downloaded or executed.'),
-          TextField(controller: input, keyboardType: TextInputType.url,
+          TextField(onChanged: (value) => input = value, keyboardType: TextInputType.url,
               decoration: const InputDecoration(hintText: 'https://github.com/owner/repository')),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(dialogContext), child: const Text('Cancel')),
-          FilledButton(onPressed: () => Navigator.pop(dialogContext, input.text), child: const Text('Inspect')),
+          FilledButton(onPressed: () => Navigator.pop(dialogContext, input), child: const Text('Inspect')),
         ],
       ));
-    } finally { input.dispose(); }
     if (!mounted || url == null) return;
     setState(() { _busy = true; _error = null; });
     try {

@@ -1,0 +1,9 @@
+# Android native extension package contract — development foundation
+
+The standalone host will accept an explicit android-extension.json format, not an arbitrary desktop browser manifest. Schema 1 requires repository, immutable numeric repositoryId, version, exact hostApi, permissions, files (path, bytes, sha256), ordered contentScripts and styles. The pinned GitHub commit and independently verified manifest SHA-256 are external evidence, not claims inside the package. The manifest digest commits to every file digest. The current stager uses individual commit-pinned HTTPS files instead of archive extraction.
+
+Limits: 256 KiB manifest, 512 files, 8 MiB per file and 32 MiB total, three-minute staging deadline, sequential file retrieval, safe relative paths with case-folded uniqueness and file/directory collision checks. Verify GitHub source identity before and after staging, hash every file before writing and read back hashes before returning staged evidence. Failed staging is not an installation. Uncommitted directories are never searched or executed. There is no automatic replay or activation.
+
+Native permission support is provided by a trusted caller, not by extension metadata. This code is not connected to installation UI, inventory transitions, a package downloader scheduler, or a WebView. Future transactions must independently reverify manifest, file bytes, registry freshness, source identity, approval, current storage and compatibility before atomic inventory activation. Resolve package lifecycle recovery and orphan staging cleanup before enabling downloads.
+
+QoL and Toolkit do not currently publish this Android manifest. Their compatibility adapters must be built/reviewed separately; planned registry entries do not authorize installation. The generic package contract is preparation for approved and community packages, not support for arbitrary browser extensions.
