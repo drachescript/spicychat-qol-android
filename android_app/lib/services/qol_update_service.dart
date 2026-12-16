@@ -132,7 +132,10 @@ class QolUpdateService extends ChangeNotifier {
     if (reviewed.containsKey(relative)) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (hash == reviewed[relative]) return null;
+      if (hash == reviewed[relative] ||
+          (relative == 'content/creation-bulk-input.js' && hash == '40bfec5230df138e4a2337574e22c883b267315c')) {
+        return null;
+      }
     }
     if (relative == 'content/persona-reader.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
@@ -142,7 +145,7 @@ class QolUpdateService extends ChangeNotifier {
     if (relative == 'content/report-link-collector.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      return hash == 'a671145bd987859f1c4b4be0cc3277cdb412dc24' ? null : 'unreviewed report collector source';
+      return const {'a671145bd987859f1c4b4be0cc3277cdb412dc24','54d494dd7ff17d0090f9f6b5c8ca1f123d2dc0fa'}.contains(hash) ? null : 'unreviewed report collector source';
     }
     if (androidUnavailableOptionalModules.contains(relative)) {
       return 'requires desktop background or browser tabs';
@@ -334,7 +337,7 @@ class QolUpdateService extends ChangeNotifier {
         '    const promise = import(chrome.runtime.getURL(path)).then(() => {';
     final loaderBytes = utf8.encode((loaderSource ?? '').replaceAll('\r\n','\n'));
     final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
-    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3', '7d7e76a8cf321e1217b8ead56eafb5babde33c6e'}.contains(loaderBlob) &&
+    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3', '7d7e76a8cf321e1217b8ead56eafb5babde33c6e', '904f0138aad4285b05133553156d5d88edb9ac0f'}.contains(loaderBlob) &&
         loaderSource != null && loaderSource.contains('      return import(chrome.runtime.getURL(path)).then(() => true);');
     if (loaderSource == null ||
         (!reviewedLoader && !loaderSource.contains(importAnchor)) ||
