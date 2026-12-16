@@ -4,6 +4,12 @@ Android APK release history. QoL extension updates have their own changelog and 
 
 <!-- Maintenance standard: one authoritative Android Markdown file. Keep newest first, one ## release heading per version, ### categories only when useful, and concise user-facing bullets. Do not use unreleased or development headings; publication is verified from GitHub releases, not inferred from these notes. Use confirmed build codes, omit publication dates, preserve all history and limitations, keep extension-only changes in the separate extension changelog. The APK bundles this file automatically. -->
 
+## v0.1.84+162
+
+- Updated bundled QoL to v0.3.29 and reviewed native storage, optional modules, chat exports and generation evidence compatibility.
+- Fixed the Android cog positioning dialog being obscured by the system navigation bar, with safe-area protection and scrolling for smaller screens.
+- Preserved durable generation evidence verification, account isolation, storage safeguards and manual renderer recovery. Desktop-only checkpoint replacement remains unavailable on Android.
+
 ## v0.1.83+161
 
 - Fix the in-app QoL update check rejecting the reviewed 0.3.27 optional loader. Verify updater, runtime and synchronization loader identities remain aligned.
