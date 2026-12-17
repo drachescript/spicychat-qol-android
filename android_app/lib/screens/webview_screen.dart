@@ -1432,6 +1432,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   // overflow/scroll containers.
                   horizontalScrollBarEnabled: false,
                   // Manual page zoom is Android-only and opt-in.
+                  textZoom: androidUi.textScale,
                   supportZoom: androidUi.zoomEnabled,
                   builtInZoomControls: androidUi.zoomEnabled,
                   displayZoomControls: false,
@@ -1632,6 +1633,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     return;
                   }
                   final stopNav = _navigationSequence;
+                  if (url != null && _isSpicyChat(url)) {
+                    unawaited(_applyAndroidPageScale(controller));
+                  }
                   _cancelStartupInjectionFallback();
                   if (_rendererReplacementPending) {
                     unawaited(_verifyRendererReplacement(controller, callbackWebViewKey));
@@ -2787,6 +2791,30 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     widget._host?.bindForeground(widget._slot, tabsService.activeTabId);
   }
 
+  Future<void> _applyAndroidPageScale(InAppWebViewController controller) async {
+    if (!mounted || !_ownsForeground || !identical(controller, _webController)) return;
+    final scale = context.read<AndroidUiService>().pageScale;
+    try {
+      await controller.evaluateJavascript(source: """
+        (() => {
+          if (location.protocol !== 'https:' ||
+              !['spicychat.ai','www.spicychat.ai'].includes(location.hostname)) return;
+          const id = 'ds-android-native-page-scale';
+          const old = document.getElementById(id);
+          if ($scale === 100) { old?.remove(); return; }
+          const css = 'html { zoom: ' + ($scale / 100) + ' !important; }';
+          if (old) { if (old.textContent !== css) old.textContent = css; return; }
+          const style = document.createElement('style');
+          style.id = id; style.textContent = css;
+          (document.head || document.documentElement).appendChild(style);
+        })();
+      """);
+    } catch (_) {
+      // Navigation or detached controller can race this optional visual step.
+      // Never reload the page to apply a scale preference.
+    }
+  }
+
   Future<void> _applyAndroidZoomPreference() async {
     final controller = _webController;
     if (controller == null || !mounted) return;
@@ -2799,11 +2827,14 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     try {
       await controller.setSettings(
         settings: InAppWebViewSettings(
+          textZoom: androidUi.textScale,
           supportZoom: androidUi.zoomEnabled,
           builtInZoomControls: androidUi.zoomEnabled,
           displayZoomControls: false,
         ),
       );
+
+      await _applyAndroidPageScale(controller);
 
       if (_shouldPersistDiagnostic('android-zoom-setting')) {
         unawaited(
@@ -3987,7 +4018,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -4021,7 +4052,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4248,7 +4279,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4324,7 +4355,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';

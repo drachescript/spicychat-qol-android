@@ -9,6 +9,10 @@ class AndroidUiService extends ChangeNotifier {
   static const _controlsPositionKey = 'android.ui.controlsPosition';
   static const _defaultStartPageKey = 'android.ui.defaultStartPage';
   static const _zoomEnabledKey = 'android.ui.zoomEnabled';
+  static const _pageScaleKey = 'android.ui.pageScale';
+  static const _textScaleKey = 'android.ui.textScale';
+  static const pageScales = <int>[80, 90, 100, 110, 125];
+  static const textScales = <int>[80, 90, 100, 110, 125, 150];
   // DS_ANDROID_COG_PREFS_V1
   static const _hiddenQuickMenuItemsKey = 'android.ui.hiddenQuickMenuItems';
   static const _confirmClearAppLogKey = 'android.ui.confirmClearAppLog';
@@ -65,6 +69,8 @@ class AndroidUiService extends ChangeNotifier {
   String _controlsPosition = bottomRight;
   String _defaultStartPage = '/';
   bool _zoomEnabled = false;
+  int _pageScale = 100;
+  int _textScale = 100;
   bool _confirmClearAppLog = true;
   final Set<String> _hiddenQuickMenuItems = <String>{};
 
@@ -72,6 +78,8 @@ class AndroidUiService extends ChangeNotifier {
   String get defaultStartPage => _defaultStartPage;
   String get defaultStartUrl => 'https://spicychat.ai$_defaultStartPage';
   bool get zoomEnabled => _zoomEnabled;
+  int get pageScale => _pageScale;
+  int get textScale => _textScale;
   bool get confirmClearAppLog => _confirmClearAppLog;
   bool isQuickMenuItemVisible(String id) =>
       !_hiddenQuickMenuItems.contains(id);
@@ -99,6 +107,10 @@ class AndroidUiService extends ChangeNotifier {
 
       // Manual page zoom is opt-in for the dedicated Android app.
       _zoomEnabled = _prefs?.getBool(_zoomEnabledKey) ?? false;
+      final page = _prefs?.getInt(_pageScaleKey) ?? 100;
+      final text = _prefs?.getInt(_textScaleKey) ?? 100;
+      _pageScale = pageScales.contains(page) ? page : 100;
+      _textScale = textScales.contains(text) ? text : 100;
       _confirmClearAppLog = _prefs?.getBool(_confirmClearAppLogKey) ?? true;
       final hidden = _prefs?.getStringList(_hiddenQuickMenuItemsKey) ?? const <String>[];
       _hiddenQuickMenuItems
@@ -121,6 +133,28 @@ class AndroidUiService extends ChangeNotifier {
       await _prefs?.setString(_controlsPositionKey, value);
     } catch (e) {
       debugPrint('[AndroidUI] Could not save controls position: $e');
+    }
+  }
+
+  Future<void> setPageScale(int value) async {
+    if (!pageScales.contains(value) || value == _pageScale) return;
+    _pageScale = value;
+    notifyListeners();
+    try {
+      await _prefs?.setInt(_pageScaleKey, value);
+    } catch (e) {
+      debugPrint('[AndroidUI] Could not save page scale: $e');
+    }
+  }
+
+  Future<void> setTextScale(int value) async {
+    if (!textScales.contains(value) || value == _textScale) return;
+    _textScale = value;
+    notifyListeners();
+    try {
+      await _prefs?.setInt(_textScaleKey, value);
+    } catch (e) {
+      debugPrint('[AndroidUI] Could not save text scale: $e');
     }
   }
 

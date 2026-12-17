@@ -827,6 +827,41 @@ class AndroidSettingsScreen extends StatelessWidget {
           ),
           Card(
             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Column(
+              children: [
+                ListTile(
+                  title: const Text('Page scale (experimental)'),
+                  subtitle: const Text('Scales the SpicyChat page and images. Native responsive breakpoints may not change.'),
+                  trailing: DropdownButton<int>(
+                    value: androidUi.pageScale,
+                    items: AndroidUiService.pageScales.map((value) =>
+                      DropdownMenuItem<int>(value: value, child: Text('$value%'))).toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        unawaited(androidUi.setPageScale(value));
+                      }
+                    },
+                  ),
+                ),
+                ListTile(
+                  title: const Text('WebView text zoom'),
+                  subtitle: const Text('Changes website text independently of page scale.'),
+                  trailing: DropdownButton<int>(
+                    value: androidUi.textScale,
+                    items: AndroidUiService.textScales.map((value) =>
+                      DropdownMenuItem<int>(value: value, child: Text('$value%'))).toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        unawaited(androidUi.setTextScale(value));
+                      }
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: SwitchListTile(
               title: const Text('Multiple Android chat tabs'),
               subtitle: const Text(

@@ -289,7 +289,8 @@ class SettingsService extends ChangeNotifier {
   }
   int _projectionInputChars = 0, _projectionOutputChars = 0;
   int _largestProjectionInput = 0, _largestProjectionOutput = 0;
-  int get _readFlightLimit => _projectionClock.elapsedMilliseconds < _projectionPressureUntil ? 1 : 4;
+  int get _readFlightLimit => !_androidProjectionForeground ||
+      _projectionClock.elapsedMilliseconds < _projectionPressureUntil ? 1 : 4;
   void noteAndroidMemoryPressure() {
     _projectionPressureUntil = _projectionClock.elapsedMilliseconds + 120000;
     _projectionReuse.clear();
@@ -1458,7 +1459,7 @@ class SettingsService extends ChangeNotifier {
             (preference(name)??(name=='dailyMessageLimitTrackerEnabled'))==true)) {
           return failure('disabled');
         }
-        if(_readFlightLimit==1) noteAndroidLedgerReply('pressure-at-admission');
+        if(_projectionClock.elapsedMilliseconds < _projectionPressureUntil) noteAndroidLedgerReply('pressure-at-admission');
         // The durable model ledger is independent from the bounded display
         // cache. Do not block a scoped commit on a corrupt/evicted cache.
         try {

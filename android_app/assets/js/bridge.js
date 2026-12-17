@@ -343,7 +343,7 @@
         return Promise.resolve(response);
       }
       // DS_ANDROID_NATIVE_BACKLOG: reviewed 0.3.22 read-only and private evidence contracts.
-      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
+      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
           ["DSQ_MESSAGE_METADATA_LOOKUP", "DSQ_FAVORITES_SCAN_JOURNAL", "DS_NATIVE_MEMORY_PROBE", "DS_FAVORITES_RECOVERY_SEARCH", "DS_FETCH_PERSONA_IMAGE_DATA_URL"].includes(message?.type)) {
         const fail=()=>({ok:false,status:"native-evidence-unavailable",error:"Native evidence unavailable; existing data retained"});
         const operation=(async()=>{
@@ -355,7 +355,7 @@
           const before=await DS.readObservedAccountScope();
           if(!/^[a-f0-9]{64}$/.test(before?.scope||"")||!current())return fail();
           if(message.type==="DSQ_FAVORITES_SCAN_JOURNAL" && message.scope!==(before.importedScope||before.scope))return fail();
-          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29"].includes(String(window.__spicyChatQolBundledVersion||""));
+          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30"].includes(String(window.__spicyChatQolBundledVersion||""));
           const payload=isNew&&message.type==="DS_NATIVE_MEMORY_PROBE"?{...message,accountScope:before.scope}:message;
           if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(payload.type)&&payload.accountScope!==before.scope)return fail();
           const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(payload),token);
@@ -413,7 +413,7 @@
           if(window.top!==window)return {ok:false,error:"Top-level document required"};
           const token=String(window.__spicyChatQolAndroidDocumentToken||""),path=location.pathname;
           let payload=message;
-          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29"].includes(String(window.__spicyChatQolBundledVersion||""))){
+          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30"].includes(String(window.__spicyChatQolBundledVersion||""))){
             // This is a request claim, not admission. Native code independently
             // verifies the current observed account. Avoid redundant JS readback
             // before the bridge call, especially at generation completion.
@@ -1543,27 +1543,49 @@
   // ID-only list sync avoids copying private chat content, archived bot copies,
   // images, or entire bot records to the settings server. The per-device journal
   // has one latest operation per ID, so repeated refreshes don't add duplicates.
-  async function initializeSelectedLists(prefs) {
-    const ledger = await readListLedger();
-    let modified = false;
-    for (const [scope, info] of Object.entries(LIST_SOURCES)) {
-      if (prefs.listModes[scope] === "off") continue;
-      if (Array.isArray(ledger.lastIds[scope])) continue;
-      const row = await storageGet([info.storage]);
-      requireListShape(scope,row[info.storage],true);
-      const ids = listIds(row[info.storage], scope);
-      ledger.local[scope] = ledger.local[scope] || {};
-      ledger.dirty[scope] = ledger.dirty[scope] || [];
-      for (const id of ids) {
-        ledger.local[scope][id] = [1, 1];
-        const shard = listShard(id);
-        if (!ledger.dirty[scope].includes(shard)) ledger.dirty[scope].push(shard);
+  // Recover missed additions without manufacturing a recent unblock/reblock.
+  // Missing members or a known newer tombstone require explicit reconciliation.
+  function reconcileListJournal(ledger, scope, ids) {
+    const prior=ledger.lastIds[scope];
+    const known=Array.isArray(prior);
+    const current=new Set(ids), before=new Set(known?prior:[]);
+    const ops=ledger.local[scope]||{}, best=new Map(Object.entries(ops));
+    const valid=op=>Array.isArray(op)&&Number.isFinite(Number(op[0]))&&Number(op[0])>0&&(op[1]===0||op[1]===1);
+    for (const [key,snapshot] of Object.entries(ledger.cloud||{})) {
+      if (parseListDataKey(key)?.scope!==scope||!Array.isArray(snapshot?.entries)) continue;
+      for(const [id,stamp,enabled] of snapshot.entries) {
+        if(validListMember(id)&&valid([stamp,enabled])) best.set(id,chooseListOp(best.get(id),[stamp,enabled]));
       }
-      ledger.lastIds[scope] = ids;
-      modified = true;
     }
-    if (modified) await writeListLedger(ledger);
-    return { ok: true };
+    if(known&&prior.some(id=>!current.has(id)&&(!valid(best.get(id))||best.get(id)[1]!==0))) {
+      throw Error("Cloud sync retained "+scope+": local removals are not journaled. Review the local list before retrying.");
+    }
+    const recovered=[];
+    for (const id of ids) {
+      const op=best.get(id);
+      if(op!==undefined&&!valid(op)) throw Error("Invalid "+scope+" journal operation; local data retained");
+      if(known&&!before.has(id)&&op?.[1]===0) throw Error("Cloud sync retained "+scope+": a new local member conflicts with a recorded removal. Re-block explicitly to reconcile.");
+      if(op===undefined) recovered.push(id);
+    }
+    if(known&&!recovered.length&&ids.length===prior.length&&ids.every(id=>before.has(id))) return false;
+    ledger.local[scope]=ops;
+    const dirty=new Set(ledger.dirty[scope]||[]);
+    for(const id of recovered){ops[id]=[1,1];dirty.add(listShard(id));}
+    ledger.dirty[scope]=[...dirty];
+    ledger.lastIds[scope]=ids;
+    return true;
+  }
+  async function initializeSelectedLists(prefs) {
+    const ledger=await readListLedger();
+    let modified=false;
+    for(const [scope,info] of Object.entries(LIST_SOURCES)){
+      if(prefs.listModes[scope]==='off')continue;
+      const row=await storageGet([info.storage]);
+      requireListShape(scope,row[info.storage],!ledger.lastIds[scope]?.length);
+      if(reconcileListJournal(ledger,scope,listIds(row[info.storage],scope)))modified=true;
+    }
+    if(modified)await writeListLedger(ledger);
+    return {ok:true};
   }
 
   async function recordLocalListChange(scope, value) {
@@ -1866,7 +1888,10 @@
     return pullRemote({ since: 0, force: true, full: true });
   }
 
-  async function syncNowInternal({ forceFullRecovery = false, explicit = false } = {}) {
+  async function syncNowInternal(options={}) {
+    try{return await syncNowCore(options);}catch(error){return recordFailure(error,"Saved-list or settings sync failed");}
+  }
+  async function syncNowCore({ forceFullRecovery = false, explicit = false } = {}) {
     const { state, auth, prefs } = await getSyncContext();
     if (!state.accountId || !auth.token) return { ok: false, error: "not_linked", message: "This device is not linked to a QoL account." };
     if (state.paused && !explicit) return { ok: false, error: "paused", message: "Automatic sync is paused on this device." };
@@ -2223,7 +2248,7 @@
 
     if (sawLocalSettingChange) schedulePatchPush(localRevision || now());
     for (const [scope, info] of Object.entries(LIST_SOURCES)) {
-      if (changes?.[info.storage]) queued(() => recordLocalListChange(scope, changes[info.storage].newValue)).catch(() => {});
+      if (changes?.[info.storage]) queued(async()=>{try{await recordLocalListChange(scope,changes[info.storage].newValue);}catch(error){await recordFailure(error,"Saved-list change not journaled");}}).catch(()=>{});
     }
   });
 
@@ -2409,6 +2434,7 @@
           lastAutoSuccess = 0;
         }
         if (!state.accountId || !auth.token || state.paused || state.automatic === false) return;
+        if(anyListsActive(prefs)){try{await initializeSelectedLists(prefs);}catch(error){await recordFailure(error,"Saved-list reconciliation failed");return;}}
         await armAndroidListUpload();
         if (prefs.syncIntervalMinutes===0) { nextDelay=AUTO_SYNC_FALLBACK_MS; return; }
         if (["off", "manual"].includes(prefs.mode) && !anyListsActive(prefs)) return;
