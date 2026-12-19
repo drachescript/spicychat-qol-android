@@ -343,7 +343,7 @@
         return Promise.resolve(response);
       }
       // DS_ANDROID_NATIVE_BACKLOG: reviewed 0.3.22 read-only and private evidence contracts.
-      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
+      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
           ["DSQ_MESSAGE_METADATA_LOOKUP", "DSQ_FAVORITES_SCAN_JOURNAL", "DS_NATIVE_MEMORY_PROBE", "DS_FAVORITES_RECOVERY_SEARCH", "DS_FETCH_PERSONA_IMAGE_DATA_URL"].includes(message?.type)) {
         const fail=()=>({ok:false,status:"native-evidence-unavailable",error:"Native evidence unavailable; existing data retained"});
         const operation=(async()=>{
@@ -355,7 +355,7 @@
           const before=await DS.readObservedAccountScope();
           if(!/^[a-f0-9]{64}$/.test(before?.scope||"")||!current())return fail();
           if(message.type==="DSQ_FAVORITES_SCAN_JOURNAL" && message.scope!==(before.importedScope||before.scope))return fail();
-          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30"].includes(String(window.__spicyChatQolBundledVersion||""));
+          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31"].includes(String(window.__spicyChatQolBundledVersion||""));
           const payload=isNew&&message.type==="DS_NATIVE_MEMORY_PROBE"?{...message,accountScope:before.scope}:message;
           if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(payload.type)&&payload.accountScope!==before.scope)return fail();
           const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(payload),token);
@@ -413,7 +413,7 @@
           if(window.top!==window)return {ok:false,error:"Top-level document required"};
           const token=String(window.__spicyChatQolAndroidDocumentToken||""),path=location.pathname;
           let payload=message;
-          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30"].includes(String(window.__spicyChatQolBundledVersion||""))){
+          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31"].includes(String(window.__spicyChatQolBundledVersion||""))){
             // This is a request claim, not admission. Native code independently
             // verifies the current observed account. Avoid redundant JS readback
             // before the bridge call, especially at generation completion.
