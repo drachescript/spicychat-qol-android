@@ -3586,6 +3586,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       // The ordinary legacy relay remains unchanged for unrelated messages.
       final accountAction = message is Map && (
           diagnosticType == 'DSQ_ANDROID_PRIVATE_SCOPE' ||
+          diagnosticType == 'DSQ_ANDROID_VERIFY_ACCOUNT' ||
           (diagnosticType == 'DSQ_YOUR_STATS_NATIVE' &&
              const {'ready','account'}.contains(message['action'])));
       if (accountAction) {
@@ -3599,23 +3600,44 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         if (!current()) return null;
         final result = await controller.callAsyncJavaScript(
           functionBody: """
-            if (window.__spicyChatQolAndroidDocumentToken !== expectedToken) return null;
-            const DS=window.DragonScriptQoL;
-            if (request.type==='DSQ_ANDROID_PRIVATE_SCOPE') {
-              return await DS?.readPersonaHistoryAccount?.({cachedOnly:true}) || null;
-            }
-            if(request.action==='ready'){
-              window.DSCardTokenBridgeLoader?.ensure?.();
-              const root=document.documentElement;
-              return {ok:true,ready:!!DS?.readPrivateReviewAccount &&
-                root?.getAttribute('data-dsq-your-stats-bridge')==='1' &&
-                root?.getAttribute('data-ds-card-token-main-auth')==='1'};
-            }
-            return await DS?.readAndroidVerifiedAccount?.() || null;
+            const valid=()=>window.__spicyChatQolAndroidDocumentToken===expectedToken &&
+              !window.__DSQ_TAB_GATE__?.paused && window.DragonScriptQoL?.state?.settings?.enabled!==false;
+            const cached=request.type==='DSQ_ANDROID_PRIVATE_SCOPE';
+            if(!valid()) return cached?null:{ok:false,error:'document-unavailable'};
+            if(request.action==='ready') return {ok:true,ready:
+              document.documentElement?.getAttribute('data-dsq-your-stats-bridge')==='1'};
+            // Options owns sync, but does not own the native login. Request only
+            // the account identity from the authenticated page's MAIN reader.
+            // Do not start the desktop dashboard, an idle scan, or a reload.
+            if(!cached) window.DSCardTokenBridgeLoader?.ensure?.();
+            if(!cached) for(let i=0;i<20&&document.documentElement?.getAttribute('data-dsq-your-stats-bridge')!=='1'&&valid();i++)
+              await new Promise(r=>setTimeout(r,100));
+            if(!valid()||document.documentElement?.getAttribute('data-dsq-your-stats-bridge')!=='1')
+              return cached?null:{ok:false,error:'native-reader-unavailable'};
+            const read=()=>new Promise(resolve=>{
+              const requestId=crypto.randomUUID(), event='ds-qol-your-stats-response-v1';
+              let timer;
+              const finish=r=>{clearTimeout(timer);window.removeEventListener(event,on);resolve(r);};
+              const on=e=>{try{
+                const d=typeof e.detail==='string'?JSON.parse(e.detail):e.detail;
+                if(d?.requestId!==requestId)return;
+                if(!valid())return finish({ok:false,error:'document-changed'});
+                if(d.ok===true&&typeof d.id==='string'&&d.id.length>0&&d.id.length<=160)
+                  return finish({ok:true,id:d.id,username:String(d.username||'').slice(0,80)});
+                return finish({ok:false,error:String(d.error||'native-account-unavailable').slice(0,160)});
+              }catch{}};
+              timer=setTimeout(()=>finish({ok:false,error:'native-reader-timeout'}),cached?750:28000);
+              window.addEventListener(event,on);
+              window.dispatchEvent(new CustomEvent('ds-qol-your-stats-request-v1',{detail:JSON.stringify({requestId,action:cached?'cachedAccount':'account'})}));
+            });
+            const result=cached?await read():navigator.locks?.request?
+              await navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},
+                lock=>lock?read():{ok:false,error:'native-research-busy'}):await read();
+            return valid()?(cached?(result?.ok?result.id:null):result):null;
           """,
           arguments: {'request':message,'expectedToken':expectedToken},
-        ).timeout(Duration(seconds: diagnosticType == 'DSQ_YOUR_STATS_NATIVE' &&
-            message['action']=='account' ? 30 : 4));
+        ).timeout(Duration(seconds: diagnosticType == 'DSQ_ANDROID_PRIVATE_SCOPE' ||
+            message['action']=='ready' ? 4 : 33));
         return current() && await _isCurrentUrlTrusted(controller) ? result?.value : null;
       }
       final rawResultFuture = controller.evaluateJavascript(

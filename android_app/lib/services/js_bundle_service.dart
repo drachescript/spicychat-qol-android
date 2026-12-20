@@ -385,10 +385,59 @@ class JsBundleService extends ChangeNotifier {
       }
       return source;
     }
+    if (file.endsWith('/premium-notifications.js')) {
+      final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
+      if(blob=='f0c312e0500b0404a329116f93b813787de49a2c'){
+        const anchor='  DS.hidePremiumStuff = function hidePremiumStuff() {';
+        const sweep=r"""    DS.qsa("button, a, [role='dialog'], [class*='modal'], [class*='popup']").forEach(el => {""";
+        if(source.split(anchor).length==2 && source.split(sweep).length==2){
+          source=source.replaceFirst(anchor,r'''
+  let androidPremiumSweepAt=-Infinity, androidPremiumRoute="";
+  DS.hidePremiumStuff = function hidePremiumStuff() {''')
+            .replaceFirst(sweep,r'''    // Direct selectors and popup repairs above still run immediately.
+    const route=location.pathname+location.search;
+    const at=performance.now();
+    if(route===androidPremiumRoute&&at-androidPremiumSweepAt<800)return;
+    androidPremiumRoute=route;androidPremiumSweepAt=at;
+    DS.qsa("button, a, [role='dialog'], [class*='modal'], [class*='popup']").forEach(el => {''')
+            .replaceFirst('    if (!settings.hidePremium) {',
+                '    if (!settings.hidePremium) {\n      androidPremiumSweepAt=-Infinity;')
+            .replaceFirst('    if (!settings.enabled) {\n      restorePremiumVisibility();',
+                '    if (!settings.enabled) {\n      androidPremiumSweepAt=-Infinity;\n      restorePremiumVisibility();');
+        }
+      }
+      return source;
+    }
     if (file.endsWith('/options-account-sync.js')) {
       final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
       final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
       if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'){
+        const verifyStart = '  async function verifyNative(){';
+        const verifyEnd = '  async function apply(role){';
+        if(source.split(verifyStart).length!=2 || source.split(verifyEnd).length!=2) {
+          throw StateError('Reviewed scanner account anchors changed');
+        }
+        final start=source.indexOf(verifyStart), end=source.indexOf(verifyEnd);
+        source=source.replaceRange(start,end,r'''  async function verifyNative(){
+    const r=await runtimeMessageWithTimeout({type:"DS_QOL_SYNC_SCANNER_VERIFY_ACCOUNT"},35000);
+    if(!r?.ok||! /^[a-f0-9]{64}$/.test(r.receipt?.key||""))throw Error(r?.message||r?.error||"Native SpicyChat account could not be verified. Check the active signed-in page.");
+    return r.receipt.key;
+  }
+''');
+        source=source.replaceAll('Open SpicyChat or Your Stats to verify the account before enabling sharing.',
+            'Verify the active signed-in SpicyChat page before enabling sharing.')
+          .replaceAll('Open a signed-in SpicyChat tab or connect Your Stats first.',
+            'The active SpicyChat account could not be verified.');
+        const refreshAnchor=r'''  $("accountSyncScannerRefresh").addEventListener("click",()=>void refresh());''';
+        if(source.split(refreshAnchor).length!=2)throw StateError('Reviewed scanner refresh anchor changed');
+        source=source.replaceFirst(refreshAnchor,r'''  $("accountSyncScannerRefresh").addEventListener("click",async()=>{
+    if(busy)return;
+    busy=true;buttons();line("Checking the active SpicyChat account…");
+    let failure=null;
+    try{await verifyNative();}catch(e){failure=e.message;}
+    finally{busy=false;await refresh().catch(()=>{});buttons();if(failure)line(failure);}
+  });''');
         // The count-only audit adds no IDs or sensitive account data.
         const line='  lines.push("Cloud totals combine published device journals;';
         if(source.split(line).length!=2)throw StateError('Reviewed cloud audit anchor changed');
@@ -2114,17 +2163,23 @@ $earlyMainSource
         _baseName(match.group(1) ?? '').toLowerCase() != 'options-bridge.js').toList();
     final firstRuntimeScriptStart = runtimeMatches.isEmpty ? null : runtimeMatches.first.start;
     final scriptMatches =
-        scriptRegex.allMatches(html).toList().reversed.toList();
+        scriptRegex.allMatches(html).toList();
+    final assembled = StringBuffer();
+    var cursor = 0;
 
     for (final match in scriptMatches) {
       final rawPath = match.group(1) ?? '';
       final relative = _cleanLocalOptionPath(rawPath);
-      if (relative == null) continue;
+      assembled.write(html.substring(cursor, match.start));
+      cursor = match.end;
+      if (relative == null) {
+        assembled.write(match.group(0));
+        continue;
+      }
 
       final name = _baseName(relative).toLowerCase();
 
       if (name == 'options-bridge.js') {
-        html = html.replaceRange(match.start, match.end, '');
         continue;
       }
 
@@ -2139,7 +2194,6 @@ $earlyMainSource
             'Required Android Options script is missing: $relative',
           );
         }
-        html = html.replaceRange(match.start, match.end, '');
         continue;
       }
 
@@ -2160,8 +2214,7 @@ $earlyMainSource
       if (lazySupported && lazyType != null) {
         // The src is an inert owner path, not a network request. Local bytes
         // are loaded by the reviewed on-demand Settings loader on first use.
-        html = html.replaceRange(match.start, match.end,
-            '$prefix<script type="$lazyType" src="${_htmlAttr(relative)}" data-ds-options-lazy>'
+        assembled.write('$prefix<script type="$lazyType" src="${_htmlAttr(relative)}" data-ds-options-lazy>'
             '${_safeScript(source)}</script>');
         continue;
       }
@@ -2170,9 +2223,7 @@ $earlyMainSource
           ? '\n<script>${_safeScript(_androidOptionsRecoveryScript())}</script>'
           : '';
 
-      html = html.replaceRange(
-        match.start,
-        match.end,
+      assembled.write(
         '$prefix'
         '<script data-ds-options-source="${_htmlAttr(relative)}">'
         '${_safeScript(source)}</script>'
@@ -2180,6 +2231,8 @@ $earlyMainSource
       );
     }
 
+    assembled.write(html.substring(cursor));
+    html = assembled.toString();
     _optionsHtml = html;
 
     _optionsSupportText.clear();

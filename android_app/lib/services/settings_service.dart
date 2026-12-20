@@ -277,7 +277,10 @@ class SettingsService extends ChangeNotifier {
     _androidProjectionForeground = foreground;
     _projectionReuse.clear();
     _countCacheEpoch++;
-    if (!foreground) _qolCountCache.clear();
+    if (!foreground) {
+      _qolCountCache.clear();
+      _nativeByteCounts.clear();
+    }
   }
   bool get _canReuseProjection => _androidProjectionForeground &&
       _projectionClock.elapsedMilliseconds >= _projectionPressureUntil;
@@ -306,6 +309,7 @@ class SettingsService extends ChangeNotifier {
     _projectionReuse.clear();
     _countCacheEpoch++;
     _qolCountCache.clear();
+    _nativeByteCounts.clear();
   }
   String get androidProjectionSummary => '${_readFlights.summary}; '
       'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
@@ -1066,7 +1070,7 @@ class SettingsService extends ChangeNotifier {
         (keys is Map && keys.keys.any((key) => key is! String))) {
       throw const FormatException('Invalid storage key selection');
     }
-    final keyList = requested ?? _authoritativeKeys();
+    final keyList = (requested ?? _authoritativeKeys()).toSet().toList()..sort();
     final raw = <String, Object?>{};
     final defaults = <String, dynamic>{};
     var chars = 0;
@@ -1129,7 +1133,7 @@ class SettingsService extends ChangeNotifier {
       throw const FormatException('Invalid native record request');
     }
     final clean = ids.whereType<String>().map((id) => id.trim())
-        .where((id) => id.isNotEmpty).toSet().toList(growable: false);
+        .where((id) => id.isNotEmpty).toSet().toList()..sort();
     if (clean.length > 10000) {
       throw const FormatException('Record request too large');
     }
@@ -1511,7 +1515,7 @@ class SettingsService extends ChangeNotifier {
   // share the existing mutation lane and committed-file replacement.
   List<String> _nativeLargeKeys(dynamic keys) {
     return (_requestedKeys(keys) ?? _countableQolStores.toList())
-        .where(_countableQolStores.contains).toSet().toList(growable: false);
+        .where(_countableQolStores.contains).toSet().toList()..sort();
   }
 
   Future<Object?> _checkedNativeLargeRaw(String key) async {
@@ -1528,8 +1532,15 @@ class SettingsService extends ChangeNotifier {
     final revision = await _stableReadRevision();
     bool current() => _readRevision.matches(revision) && (isCurrent?.call() ?? true);
     final requested = _nativeLargeKeys(keys);
+    final flightKey = '$revision:large:${jsonEncode(requested)}';
+    final reuseEpoch = _projectionReuse.epoch;
+    final cached = _canReuseProjection ? _projectionReuse.lookup(flightKey) : null;
+    if (cached != null) {
+      if (!current()) throw const AndroidReadCanceled('storage-changed');
+      return cached;
+    }
     final flight = await _readFlights.run(
-      key: '$revision:large:${jsonEncode(requested)}', current: current,
+      key: flightKey, current: current,
       maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
         if (!wanted()) throw const AndroidReadCanceled('storage-changed');
         final raw = <String, Object?>{};
@@ -1544,6 +1555,7 @@ class SettingsService extends ChangeNotifier {
         final result = await compute(readNativeLargeValues, raw);
         _recordProjection(chars, result);
         if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        if (_canReuseProjection) _projectionReuse.put(flightKey, result, reuseEpoch);
         return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0);
       }));
     return flight.value.response;
@@ -1732,6 +1744,7 @@ class SettingsService extends ChangeNotifier {
     final requested = _requestedKeys(keys);
     final keyList = (requested ?? _allKeys().toList()).toSet();
     final pending = <String, Object?>{};
+    final countEpoch = _countCacheEpoch;
     var total = 0;
     var chars = 0;
     for (final key in keyList) {
@@ -1750,7 +1763,7 @@ class SettingsService extends ChangeNotifier {
         : countNativeStorageBytes(pending);
     for (final entry in fresh.entries) {
       final raw = pending[entry.key]!;
-      if (identical(_rawGet(entry.key), raw)) {
+      if (_canReuseProjection && countEpoch == _countCacheEpoch && identical(_rawGet(entry.key), raw)) {
         _nativeByteCounts[entry.key] = (raw, entry.value);
       }
       total += entry.value;

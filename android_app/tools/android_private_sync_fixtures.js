@@ -99,4 +99,31 @@ async function testExportAdapter(){
   await assert.rejects(writer.close(),/Conversation changed/);
   console.log("PASS exact upstream export source adapter, chunk bounds, offsets and conversation guard");
 }
-(async()=>{for(const file of ["../assets/js/bridge.js","../assets/options/options-bridge.js"])await test(path.join(__dirname,file));await testExportAdapter();})().catch(e=>{console.error(e);process.exitCode=1;});
+async function testNativeAccountRelay(){
+  const dart=fs.readFileSync(path.join(__dirname,"../lib/screens/webview_screen.dart"),"utf8");
+  // The prior candidate's pre-sync run has no direct account relay yet.
+  if(!dart.includes("DSQ_ANDROID_VERIFY_ACCOUNT"))return;
+  const start=dart.indexOf('const valid=()=>window.__spicyChatQolAndroidDocumentToken===expectedToken');
+  const end=dart.indexOf('"""',start);
+  assert(start>=0&&end>start);
+  const relay=new Function("window","document","navigator","crypto","CustomEvent","request","expectedToken","setTimeout","clearTimeout","return (async()=>{"+dart.slice(start,end)+"})()");
+  const win=new EventTarget();win.__spicyChatQolAndroidDocumentToken="doc";
+  class CE extends Event{constructor(name,opts){super(name);this.detail=opts.detail;}}
+  const doc={documentElement:{getAttribute:()=> "1"}};
+  let nativeReads=0, cacheReads=0, invalidate=false, busy=false;
+  win.addEventListener("ds-qol-your-stats-request-v1",e=>{
+    const d=JSON.parse(e.detail);
+    if(d.action==="account")nativeReads++;else if(d.action==="cachedAccount")cacheReads++;else assert.fail("unexpected action");
+    if(invalidate)win.__spicyChatQolAndroidDocumentToken="other";
+    win.dispatchEvent(new CE("ds-qol-your-stats-response-v1",{detail:JSON.stringify({requestId:d.requestId,ok:true,id:"native-test",username:"Native"})}));
+  });
+  const call=type=>relay(win,doc,{locks:{request:async(_n,_o,cb)=>cb(busy?null:{})}},crypto,CE,{type},"doc",setTimeout,clearTimeout);
+  assert.equal((await call("DSQ_ANDROID_VERIFY_ACCOUNT")).id,"native-test");
+  assert.equal(await call("DSQ_ANDROID_PRIVATE_SCOPE"),"native-test");
+  assert.equal(nativeReads,1);assert.equal(cacheReads,1);
+  busy=true;assert.equal((await call("DSQ_ANDROID_VERIFY_ACCOUNT")).ok,false);assert.equal(nativeReads,1);
+  busy=false;invalidate=true;assert.equal(await call("DSQ_ANDROID_VERIFY_ACCOUNT"),null);
+  assert.equal(await call("DSQ_ANDROID_PRIVATE_SCOPE"),null);
+  console.log("PASS native account relay without desktop Your Stats, cache-only scope, research lock and document invalidation");
+}
+(async()=>{for(const file of ["../assets/js/bridge.js","../assets/options/options-bridge.js"])await test(path.join(__dirname,file));await testExportAdapter();await testNativeAccountRelay();})().catch(e=>{console.error(e);process.exitCode=1;});

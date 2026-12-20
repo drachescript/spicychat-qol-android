@@ -1224,11 +1224,11 @@
     if (scope === "openedChats" ? !Array.isArray(value) :
         !cloudObject(value) || !Array.isArray(value.ids) ||
         (scope === "blockedBots" && value.names !== undefined && !Array.isArray(value.names))) {
-      throw Error(`Invalid ${scope} list projection; local data retained`);
+      throw Object.assign(Error(`Invalid ${scope} list projection; local data retained`),{listQuarantine:scope});
     }
     const ids = scope === "openedChats" ? value : value.ids;
-    if (ids.some(id=>typeof id!=="string" || !/^[0-9a-f-]{20,80}$/i.test(id.trim()))) throw Error(`Invalid ${scope} member; local data retained`);
-    if (scope === "blockedBots" && (value.names||[]).some(name=>typeof name!=="string" || !name.trim() || name.trim().length>120 || /[\x00-\x1f]/.test(name))) throw Error("Invalid blocked name; local data retained");
+    if (ids.some(id=>typeof id!=="string" || !/^[0-9a-f-]{20,80}$/i.test(id.trim()))) throw Object.assign(Error(`Invalid ${scope} member; local data retained`),{listQuarantine:scope});
+    if (scope === "blockedBots" && (value.names||[]).some(name=>typeof name!=="string" || !name.trim() || name.trim().length>120 || /[\x00-\x1f]/.test(name))) throw Object.assign(Error("Invalid blocked name; local data retained"),{listQuarantine:scope});
   }
   function validJournalOp(op) {
     return Array.isArray(op) && Number.isFinite(Number(op[0])) && Number(op[0]) > 0 && (op[1] === 0 || op[1] === 1);
@@ -1849,7 +1849,7 @@
       const beforeMirror = scope === "blockedBots" ? await storageGet([`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) : null;
       if (beforeMirror) {
         for (const key of [`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) {
-          if (Object.hasOwn(beforeMirror,key) && !Array.isArray(beforeMirror[key])) throw Error("Invalid blocked mirror or settings index; local data retained");
+          if (Object.hasOwn(beforeMirror,key) && !Array.isArray(beforeMirror[key])) throw Object.assign(Error("Invalid blocked mirror or settings index; local data retained"),{listQuarantine:scope});
         }
         const mirrored = listIds({ids:beforeMirror[`${GRANULAR_PREFIX}blockedBotIds`],names:beforeMirror[`${GRANULAR_PREFIX}blockedBotNames`]},scope);
         requireAccountedList(scope,[...new Set([...oldIds,...mirrored])],best);
@@ -1988,10 +1988,10 @@
       if (dirty.length) {
         const current = await storageGet([LIST_SOURCES[scope].storage]);
         const value = current[LIST_SOURCES[scope].storage];
-        requireListShape(scope,value,(ledger.lastIds[scope]||[]).length===0);
+        try {requireListShape(scope,value,(ledger.lastIds[scope]||[]).length===0);}catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
         if (JSON.stringify(listIds(value,scope)) !== JSON.stringify(ledger.lastIds[scope]||[])) { scopeQuarantines.set(scope,`Cloud ${scope} changed since journal; upload quarantined`); continue; }
         const operations = Object.entries(ledger.local[scope]||{});
-        if (operations.some(([,op])=>!validJournalOp(op))) throw Error(`Invalid ${scope} journal operation`);
+        if (operations.some(([,op])=>!validJournalOp(op))) {scopeQuarantines.set(scope,`Invalid ${scope} journal operation; local data retained`);continue;}
         const dirtySet = new Set(dirty);
         try {requireSafeRemovalBatch(scope,operations.length,operations.filter(([id,op])=>dirtySet.has(listShard(id))&&op[1]===0).length);}catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
       }
@@ -2549,15 +2549,22 @@
   const cloudProviderSelected=async()=> (await storageGet(["dsGithubBackupPrefsV1"])).dsGithubBackupPrefsV1?.provider!=="github";
   const getBackoff=getCloudBackoff;
   let optionsVerifiedAccount=null;
-  let optionsAccountProbeStarted=false;
+  let optionsAccountProbe=null, optionsProbeRetryAt=0;
   async function verifiedScannerAccount(explicit=false){
+    if(IS_ANDROID_OPTIONS){
+      // A receipt is display-only; vault operations recheck the live account.
+      if(!explicit){if(optionsVerifiedAccount&&Date.now()-optionsVerifiedAccount.checkedAt<55000)return optionsVerifiedAccount;throw Error("Verify native account first.");}
+      if(optionsAccountProbe)return optionsAccountProbe;
+      optionsAccountProbe=readVerifiedScannerAccount(true).finally(()=>{optionsAccountProbe=null;});
+      return optionsAccountProbe;
+    }
+    return readVerifiedScannerAccount(explicit);
+  }
+  async function readVerifiedScannerAccount(explicit){
     let id,label="SpicyChat account";
     if(IS_ANDROID_OPTIONS){
-      if(!explicit){if(optionsVerifiedAccount&&Date.now()-optionsVerifiedAccount.checkedAt<55000)return optionsVerifiedAccount;throw Error("Verify native account first.");}
-      const tabs=await chrome.tabs.query({active:true});
-      const tab=tabs[0]; if(!tab)throw Error("Open a signed-in SpicyChat page.");
-      const r=await chrome.tabs.sendMessage(tab.id,{type:"DSQ_YOUR_STATS_NATIVE",action:"account"});
-      if(!r?.ok)throw Error("Native SpicyChat account verification unavailable.");
+      const r=await sendAndroidMainTabMessage({type:"DSQ_ANDROID_VERIFY_ACCOUNT"});
+      if(!r?.ok)throw Error(r?.error||"Native SpicyChat account verification unavailable. Check that the active page is signed in.");
       id=r.id;label=String(r.username||label).slice(0,80);
     }else{
       const DS=window.DragonScriptQoL;
@@ -2712,12 +2719,13 @@
     let receipt=null;try{receipt=await verifiedScannerAccount(false);}catch{}
     // One asynchronous native verification per Options session. A saved
     // device key is not reported as unlocked for an unverified account.
-    if(IS_ANDROID_OPTIONS&&!receipt&&!optionsAccountProbeStarted){
-      optionsAccountProbeStarted=true;
+    if(IS_ANDROID_OPTIONS&&!receipt&&!optionsAccountProbe&&Date.now()>=optionsProbeRetryAt){
+      optionsProbeRetryAt=Date.now()+15000;
       void verifiedScannerAccount(true).then(async account=>{
         await storageSet({[SCANNER_RECEIPT]:account});
-      }).catch(()=>{optionsAccountProbeStarted=false;});
+      }).catch(()=>{});
     }
+    unlocked=unlocked&&receipt?.key===c.scope;
     return {ok:true,role:c.role,personaCorrections:c.personaCorrections===true,interval:c.interval||15,scope:c.scope||null,label:c.label||"",unlocked,linked:!!(state.accountId&&auth.token),paused:state.paused,receipt:scannerScope(receipt?.key)?{key:receipt.key,label:receipt.label,checkedAt:receipt.checkedAt}:null,scanMode:d[SCANNER_SCAN_CONFIG]?.mode==="background"?"foreground slices":d[SCANNER_SCAN_CONFIG]?.mode||"disabled",status:d[SCANNER_SYNC_STATUS]?.scope===c.scope&&d[SCANNER_SYNC_STATUS]?.cloudAccount===state.accountId&&d[SCANNER_SYNC_STATUS]?.deviceId===state.deviceId?d[SCANNER_SYNC_STATUS]:null};
   }
   async function scannerSetStatus(c,patch){
@@ -2960,6 +2968,12 @@
       return { ok: false, error: "unknown_sync_action", message: "Unknown QoL sync action." };
     }
     switch (type) {
+      case "DS_QOL_SYNC_SCANNER_VERIFY_ACCOUNT": {
+        if(!IS_ANDROID_OPTIONS)throw Error("Open QoL Settings.");
+        const receipt=await verifiedScannerAccount(true);
+        if(!await storageSet({[SCANNER_RECEIPT]:receipt}))throw Error("Could not save verified account.");
+        return {ok:true,receipt};
+      }
       case "DS_QOL_SYNC_SCANNER_STATUS": if(!IS_ANDROID_OPTIONS)throw Error("Open QoL Settings.");return scannerStatus();
       case "DS_QOL_SYNC_SCANNER_CONFIGURE": if(!IS_ANDROID_OPTIONS)throw Error("Open QoL Settings.");return queued(()=>scannerConfigure(message));
       case "DS_QOL_SYNC_SCANNER_NOW": if(!IS_ANDROID_OPTIONS)throw Error("Open QoL Settings.");return queued(()=>autoScannerRun({explicit:true}));
