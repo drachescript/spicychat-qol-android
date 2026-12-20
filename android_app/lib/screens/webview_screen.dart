@@ -1,4 +1,5 @@
 import '../services/android_compatibility_registry.dart';
+import '../services/android_private_sync_vault.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -228,7 +229,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Future<bool> _prepareLiveHandoff(SettingsService settings) async {
     final controller = _webController;
     if (controller == null || !_ownsForeground || _nativeSaveBusy || _optionsPageOpen ||
-        AndroidPrivateStorage.instance.androidStreamBusy) {
+        _exportMakingProgress || AndroidPrivateStorage.instance.androidStreamBusy) {
       return false;
     }
     final nav = _navigationSequence, key = _webViewKey;
@@ -332,6 +333,17 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   String _lastStartupStage = 'unknown';
   int _startupNativeAdmissionRetries = 0;
   bool _exportModalVisible = false;
+  // Only actual export start/page activity extends this short lease. A modal
+  // being open is not evidence that capture is making progress.
+  String? _exportActivityId;
+  DateTime? _exportActivityAt;
+  int _exportActivityNav = -1, _exportActivitySpa = -1;
+  bool get _exportMakingProgress => _exportActivityId != null &&
+      _exportActivityNav == _navigationSequence &&
+      _exportActivitySpa == _spaRouteSequence &&
+      _exportActivityAt != null &&
+      DateTime.now().difference(_exportActivityAt!) < const Duration(seconds: 120);
+
   int _exportModalSequence = 0;
   DateTime? _healthBackoffUntil;
   bool _startupProgressSignalArmed = false;
@@ -1758,6 +1770,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _lastSpaRouteAt = now;
                   if (route != previousRoute) {
                     _spaRouteSequence++;
+                    widget._slot?.work.clearExportProgress();
                     unawaited(_appLog.log('AndroidNavigation',
                         'History route spa=$_spaRouteSequence nativeNav=$_navigationSequence '
                         'instance=$_webViewInstance reload=$androidIsReload '
@@ -2545,7 +2558,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final route = actual.toString();
         final active = tabs.activeTab;
         if (active == null || !AndroidTabsService.matchesTargetRoute(active.url, route)) {
-          final existing = tabs.tabs.where((tab) => AndroidTabsService.matchesTargetRoute(tab.url, route));
+          final existing = tabs.tabs.where((tab) => AndroidTabsService.sameChat(tab.url, route) ||
+              AndroidTabsService.normalizedRoute(tab.url) == AndroidTabsService.normalizedRoute(route));
           if (existing.isNotEmpty) {
             tabs.activateTab(existing.first.id);
           } else {
@@ -2895,6 +2909,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           }
 
           await _applyAndroidZoomPreference();
+          final live = _webController;
+          if (mounted && live != null) await _installAndroidEditableClipboardBridge(live);
           await _syncAndroidChatHeaderGear();
     _scheduleAndroidTopBarGearPosition(reason: 'settings');
           if (mounted) setState(() {});
@@ -3566,6 +3582,42 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         return await _sendAndroidDiagnosticMessage(
             controller, expectedToken, encodedMessage, diagnosticType);
       }
+      // callAsyncJavaScript awaits a promise on the real Android WebView.
+      // The ordinary legacy relay remains unchanged for unrelated messages.
+      final accountAction = message is Map && (
+          diagnosticType == 'DSQ_ANDROID_PRIVATE_SCOPE' ||
+          (diagnosticType == 'DSQ_YOUR_STATS_NATIVE' &&
+             const {'ready','account'}.contains(message['action'])));
+      if (accountAction) {
+        final nav = _navigationSequence, spa = _spaRouteSequence;
+        bool current() => mounted && _slotAlive && _foregroundBridge &&
+            controller == _webController && _optionsPageOpen &&
+            _documentQolVersion == '0.3.32' && _lastInjectionVerified &&
+            (Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl))) &&
+            nav == _navigationSequence && spa == _spaRouteSequence &&
+            expectedToken == _lastInjectedDocumentToken;
+        if (!current()) return null;
+        final result = await controller.callAsyncJavaScript(
+          functionBody: """
+            if (window.__spicyChatQolAndroidDocumentToken !== expectedToken) return null;
+            const DS=window.DragonScriptQoL;
+            if (request.type==='DSQ_ANDROID_PRIVATE_SCOPE') {
+              return await DS?.readPersonaHistoryAccount?.({cachedOnly:true}) || null;
+            }
+            if(request.action==='ready'){
+              window.DSCardTokenBridgeLoader?.ensure?.();
+              const root=document.documentElement;
+              return {ok:true,ready:!!DS?.readPrivateReviewAccount &&
+                root?.getAttribute('data-dsq-your-stats-bridge')==='1' &&
+                root?.getAttribute('data-ds-card-token-main-auth')==='1'};
+            }
+            return await DS?.readAndroidVerifiedAccount?.() || null;
+          """,
+          arguments: {'request':message,'expectedToken':expectedToken},
+        ).timeout(Duration(seconds: diagnosticType == 'DSQ_YOUR_STATS_NATIVE' &&
+            message['action']=='account' ? 30 : 4));
+        return current() && await _isCurrentUrlTrusted(controller) ? result?.value : null;
+      }
       final rawResultFuture = controller.evaluateJavascript(
         source: '''(async () => {
           const expectedToken = ${jsonEncode(expectedToken)};
@@ -4002,6 +4054,48 @@ $source
       },
     );
 
+    // A short, document- and conversation-bound lease for real capture progress.
+    controller.addJavaScriptHandler(
+      handlerName: 'androidExportProgress',
+      callback: (args) async {
+        if (args.length != 5 || args[0] is! String || args[1] is! String ||
+            args[2] is! String || args[3] is! String || args[4] is! String) {
+          return false;
+        }
+        final token=args[0] as String, id=args[1] as String, phase=args[2] as String;
+        final nav=_navigationSequence, spa=_spaRouteSequence;
+        bool current()=>mounted&&_slotAlive&&_foregroundBridge&&controller==_webController&&
+            !_rendererExitBlocksCurrentWebView&&_lastInjectionVerified&&token.isNotEmpty&&
+            token==_lastInjectedDocumentToken&&_documentQolVersion=='0.3.32'&&
+            nav==_navigationSequence&&spa==_spaRouteSequence;
+        if (!current() || !RegExp(r'^[a-fA-F0-9-]{36}$').hasMatch(id) ||
+            !const {'start','touch','end'}.contains(phase) ||
+            !await _isCurrentUrlTrusted(controller)) {
+          return false;
+        }
+        final route=Uri.tryParse(_lastKnownUrl);
+        if (!current() || route==null || !AndroidPrivateStorage.matchesChat(route,
+            {'characterId':args[3],'conversationId':args[4]})) {
+          return false;
+        }
+        if (phase=='end') {
+          if (_exportActivityId!=id) return false;
+          _exportActivityId=null; _exportActivityAt=null;
+        } else {
+          if (phase=='touch' && _exportActivityId!=id) return false;
+          _exportActivityId=id; _exportActivityAt=DateTime.now();
+          _exportActivityNav=nav; _exportActivitySpa=spa;
+        }
+        final host=widget._host;
+        final slot=widget._slot;
+        if (host!=null&&slot!=null) {
+          slot.work.exportProgress(id,phase,host._now);
+          host._armIdle();
+        }
+        return true;
+      },
+    );
+
     // Export modal notification: exact document, trusted top-level page,
     // ordered events. No polling, content inspection or clipboard payloads.
     controller.addJavaScriptHandler(
@@ -4018,7 +4112,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -4052,7 +4146,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4232,6 +4326,27 @@ $source
       },
     );
 
+    controller.addJavaScriptHandler(
+      handlerName: 'androidPrivateSyncVault',
+      callback: (args) async {
+        final token = args.length > 1 ? args[1].toString() : '';
+        final nav = _navigationSequence, spa = _spaRouteSequence;
+        bool current() => mounted && _foregroundBridge && !_optionsPageOpen &&
+            _webController == controller && !_rendererExitBlocksCurrentWebView &&
+            _lastInjectionVerified && token.isNotEmpty && token == _lastInjectedDocumentToken &&
+            nav == _navigationSequence && spa == _spaRouteSequence && _documentQolVersion == '0.3.32' &&
+            Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl));
+        if (!current() || !await _isCurrentUrlTrusted(controller)) return {'ok':false};
+        try {
+          final observed = await controller.callAsyncJavaScript(functionBody:
+            'return await window.DragonScriptQoL?.readPersonaHistoryAccount?.({cachedOnly:true});')
+            .timeout(const Duration(seconds:4));
+          final account = observed?.value;
+          return await AndroidPrivateSyncVault.request(args.first, settingsService, account is String ? account : null, current);
+        } catch (_) { return {'ok':false}; }
+      },
+    );
+
     // Handle chrome.runtime.sendMessage()
     controller.addJavaScriptHandler(
       handlerName: 'runtimeMessage',
@@ -4279,7 +4394,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4355,7 +4470,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';
@@ -4441,7 +4556,8 @@ $source
               return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
             }
             final version = _documentQolVersion ?? '';
-            if (!AndroidPrivateStorage.supportsVersion(version)) {
+            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && version == '0.3.32';
+            if (!reviewedStream && !AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
             final key = _webViewKey;
@@ -5378,15 +5494,18 @@ $source
   Future<void> _installAndroidEditableClipboardBridge(
     InAppWebViewController controller,
   ) async {
+    if (!mounted || !await _isCurrentUrlTrusted(controller) || !mounted) return;
+    final showExtra = context.read<AndroidUiService>().extraSelectionCopy;
     try {
       await controller.evaluateJavascript(
         source: r'''(() => {
+  const showExtra = __ANDROID_EXTRA_COPY__;
   const STATE_KEY = "__dsAndroidEditableClipboard";
   const STYLE_ID = "ds-android-editable-selection-style";
   const BUTTON_ID = "ds-android-editable-copy-button";
 
-  if (window[STATE_KEY]?.refresh) {
-    window[STATE_KEY].refresh();
+  if (window[STATE_KEY]?.setEnabled) {
+    window[STATE_KEY].setEnabled(showExtra);
     return;
   }
 
@@ -5470,8 +5589,8 @@ $source
 
       #${BUTTON_ID} {
         position: fixed !important;
-        right: 12px !important;
-        bottom: max(92px, calc(env(safe-area-inset-bottom) + 72px)) !important;
+        right: auto !important;
+        bottom: auto !important;
         z-index: 2147483647 !important;
         min-height: 38px !important;
         padding: 7px 13px !important;
@@ -5492,13 +5611,31 @@ $source
   };
 
   let hideTimer = 0;
+  let enabled = showExtra;
+  // Native selection handles/action mode are outside DOM geometry. Keep the
+  // supplement far from the whole edited field; hide if no safe area exists.
+  const position = active => {
+    const r = active.getBoundingClientRect(), v = window.visualViewport;
+    const top = v?.offsetTop || 0, left = v?.offsetLeft || 0;
+    const width = v?.width || window.innerWidth, height = v?.height || window.innerHeight;
+    if (width < 180 || height < 200) return null;
+    const x = Math.round(left + width - 94);
+    for (const y of [Math.round(top+70), Math.round(top+height-65)]) {
+      if (y+40 > top+height-12 || !(y+40 < r.top-100 || y > r.bottom+100)) continue;
+      const element = document.elementFromPoint(x+35,y+19);
+      if (element?.closest?.('button,a,input,textarea,[contenteditable=true],[role=button]') && element.id !== BUTTON_ID) continue;
+      return {x,y};
+    }
+    return null;
+  };
 
   const refresh = () => {
     clearTimeout(hideTimer);
     const active = document.activeElement;
     const text = selectedText(active);
 
-    if (!text) {
+    const point = enabled && text ? position(active) : null;
+    if (!point) {
       removeButton();
       return;
     }
@@ -5538,6 +5675,8 @@ $source
       document.documentElement.appendChild(button);
     }
 
+    button.style.setProperty("left", point.x+"px", "important");
+    button.style.setProperty("top", point.y+"px", "important");
     hideTimer = setTimeout(removeButton, 10000);
   };
 
@@ -5567,8 +5706,11 @@ $source
     if (isEditable(event.target)) setTimeout(refresh, 0);
   }, true);
 
+  window.visualViewport?.addEventListener("resize", refresh, {passive:true});
+  window.visualViewport?.addEventListener("scroll", refresh, {passive:true});
   window[STATE_KEY] = {
     refresh,
+    setEnabled(value) { enabled = value === true; refresh(); },
     copySelection() {
       const value = selectedText(document.activeElement);
       return value ? nativeCopy(value) : Promise.resolve(false);
@@ -5576,7 +5718,7 @@ $source
   };
 
   refresh();
-})()''',
+})()'''.replaceFirst('__ANDROID_EXTRA_COPY__', showExtra.toString()),
       );
     } catch (e, stackTrace) {
       if (_shouldPersistDiagnostic('android-editable-clipboard-install')) {
@@ -6914,7 +7056,8 @@ $source
         DateTime.now().difference(_lastSpaRouteAt!) < const Duration(seconds: 15)) {
       return;
     }
-    if (_healthProbeInFlight || _nativeBackBusy || _handoffInProgress ||
+    if (_exportMakingProgress || AndroidPrivateStorage.instance.androidStreamBusy ||
+        _healthProbeInFlight || _nativeBackBusy || _handoffInProgress ||
         _optionsPageOpen || _quickMenuOpen || _storageRefreshRunning ||
         _foregroundRestoreDepth > 0 ||
         (widget._slot?.work.busy(widget._host?._now ?? 0) ?? false)) {

@@ -251,6 +251,16 @@ class SettingsService extends ChangeNotifier {
   static const _qolSyncPrivateBackupKeys = <String>{
     'qolSyncAuthV1',
     'qolSyncStateV1',
+    'dsqScannerSyncConfigV1',
+    'dsqScannerVerifiedSessionV1',
+    'dsqScannerCloudCacheV1',
+    'dsqScannerSyncStatusV1',
+    'dsqIdleReadConfigV1',
+    'dsqSharedScannerJobV2',
+    'dsqSharedScannerCommandV2',
+    'dsqIdleReadStatusV1',
+    'dsqAndroidScannerLastScanV1',
+    'dsqPersonaCorrectionsCloudCacheV1',
   };
 
   SharedPreferences? _prefs;
@@ -1640,13 +1650,18 @@ class SettingsService extends ChangeNotifier {
     _pendingWebStorageDelta = _pendingWebStorageDelta.then((_) async {
       try {
         final keys = obj.keys.toList(growable: false);
-        final before = await storageGet(keys);
+        // Compare committed raw values first. Unchanged large Favorites
+        // projections need no decode, re-encode or JS old/new callback.
+        Object? raw(String key) => _integrityListKeys.contains(key) ? _authoritativeRaw(key) : _rawGet(key);
+        final before = {for (final key in keys) key: raw(key)};
         await _storageSetUnlocked(obj);
-        final after = await storageGet(keys);
         final changes = <String, dynamic>{};
         for (final key in keys) {
-          final previous = before[key];
-          final current = after[key];
+          final committed = raw(key);
+          if (before[key] == committed) continue;
+          final previous = _decodeStoredValue(before[key]);
+          final current = _decodeStoredValue(committed);
+          // Keep Chrome's semantic old/new behavior for legacy encodings.
           if (jsonEncode(previous) == jsonEncode(current)) continue;
           changes[key] = <String, dynamic>{
             'oldValue': previous,
@@ -1776,7 +1791,7 @@ class SettingsService extends ChangeNotifier {
 
   String exportFullBackup() {
     final backup = getAllStorageAsJson()
-      ..removeWhere((key, _) => _qolSyncPrivateBackupKeys.contains(key));
+      ..removeWhere((key, _) => (_qolSyncPrivateBackupKeys.contains(key) || key.startsWith('dsqPrivateForYouAutoV1:') || key.startsWith('dsqPrivateForYouSyncConsentV1:')));
     return jsonEncode(backup);
   }
 
@@ -1785,7 +1800,7 @@ class SettingsService extends ChangeNotifier {
 
     try {
       for (final entry in backup.entries) {
-        if (_qolSyncPrivateBackupKeys.contains(entry.key)) continue;
+        if ((_qolSyncPrivateBackupKeys.contains(entry.key) || entry.key.startsWith('dsqPrivateForYouAutoV1:') || entry.key.startsWith('dsqPrivateForYouSyncConsentV1:'))) continue;
         final value = entry.value;
         if (value is String) {
           await _setRaw(entry.key, value);

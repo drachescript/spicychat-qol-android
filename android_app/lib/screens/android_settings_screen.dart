@@ -863,6 +863,15 @@ class AndroidSettingsScreen extends StatelessWidget {
           Card(
             margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             child: SwitchListTile(
+              title: const Text('Show extra text-selection Copy button'),
+              subtitle: const Text('Independent of Android’s native selection menu and QoL chat export controls.'),
+              value: androidUi.extraSelectionCopy,
+              onChanged: androidUi.setExtraSelectionCopy,
+            ),
+          ),
+          Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: SwitchListTile(
               title: const Text('Multiple Android chat tabs'),
               subtitle: const Text(
                 'Saved chat tabs. Lightweight mode keeps one live WebView; '

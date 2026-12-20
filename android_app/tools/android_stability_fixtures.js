@@ -19,6 +19,6 @@ if(blob==='932e97b6cadbc73349fc9cd9e1f62998dd10617d'){
   assert(exp.includes('async function replaceShortGraph('));
 }
 assert(exp.includes('status.complete===false'));
-assert(bridge.includes('["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31"]'));
+assert(bridge.includes('["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32"]'));
 assert(bridge.includes('payload.accountScope!==before.scope'));
 console.log('v0.1.78 exact source guards passed (not live device verification)');

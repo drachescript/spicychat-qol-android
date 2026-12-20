@@ -8,6 +8,7 @@ void main() {
   test('matches only exact trusted saved conversation', () {
     expect(AndroidPrivateStorage.matchesChat(Uri.parse('https://spicychat.ai/chat/$bot/$conversation'), message), isTrue);
     expect(AndroidPrivateStorage.matchesChat(Uri.parse('https://www.spicychat.ai/en/chat/$bot/$conversation?foo=bar'), message), isTrue);
+    expect(AndroidPrivateStorage.matchesChat(Uri.parse('https://spicychat.ai/en-us/chat/$bot/$conversation'), message), isTrue);
     for (final url in [
       'https://spicychat.ai/chat/$bot',
       'https://spicychat.ai/chat/$bot/$bot',

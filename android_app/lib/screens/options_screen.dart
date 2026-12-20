@@ -1,4 +1,5 @@
 import '../services/android_compatibility_registry.dart';
+import '../services/android_private_sync_vault.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -288,6 +289,17 @@ class _OptionsScreenState extends State<OptionsScreen> {
         },
       );
     }
+
+    register(
+      handlerName: 'androidPrivateSyncVault',
+      callback: (args) async {
+        if (!_documentCurrent || widget.extensionVersion != '0.3.32' || args.isEmpty) return {'ok':false};
+        try {
+          final account = await widget.onSendMainTabMessage({'type':'DSQ_ANDROID_PRIVATE_SCOPE'});
+          return await AndroidPrivateSyncVault.request(args.first, settingsService, account is String ? account : null, () => _documentCurrent);
+        } catch (_) { return {'ok':false}; }
+      },
+    );
 
     register(
       handlerName: 'optionsStorageGet',

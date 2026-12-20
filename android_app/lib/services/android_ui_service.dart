@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class AndroidUiService extends ChangeNotifier {
   static const _controlsPositionKey = 'android.ui.controlsPosition';
   static const _defaultStartPageKey = 'android.ui.defaultStartPage';
+  static const _extraSelectionCopyKey = 'android.ui.extraSelectionCopy';
   static const _zoomEnabledKey = 'android.ui.zoomEnabled';
   static const _pageScaleKey = 'android.ui.pageScale';
   static const _textScaleKey = 'android.ui.textScale';
@@ -69,6 +70,7 @@ class AndroidUiService extends ChangeNotifier {
   String _controlsPosition = bottomRight;
   String _defaultStartPage = '/';
   bool _zoomEnabled = false;
+  bool _extraSelectionCopy = true;
   int _pageScale = 100;
   int _textScale = 100;
   bool _confirmClearAppLog = true;
@@ -77,6 +79,7 @@ class AndroidUiService extends ChangeNotifier {
   String get controlsPosition => _controlsPosition;
   String get defaultStartPage => _defaultStartPage;
   String get defaultStartUrl => 'https://spicychat.ai$_defaultStartPage';
+  bool get extraSelectionCopy => _extraSelectionCopy;
   bool get zoomEnabled => _zoomEnabled;
   int get pageScale => _pageScale;
   int get textScale => _textScale;
@@ -106,6 +109,7 @@ class AndroidUiService extends ChangeNotifier {
       }
 
       // Manual page zoom is opt-in for the dedicated Android app.
+      _extraSelectionCopy = _prefs?.getBool(_extraSelectionCopyKey) ?? true;
       _zoomEnabled = _prefs?.getBool(_zoomEnabledKey) ?? false;
       final page = _prefs?.getInt(_pageScaleKey) ?? 100;
       final text = _prefs?.getInt(_textScaleKey) ?? 100;
@@ -156,6 +160,13 @@ class AndroidUiService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[AndroidUI] Could not save text scale: $e');
     }
+  }
+
+  Future<void> setExtraSelectionCopy(bool enabled) async {
+    if (_extraSelectionCopy == enabled) return;
+    if (await _prefs?.setBool(_extraSelectionCopyKey, enabled) != true) return;
+    _extraSelectionCopy = enabled;
+    notifyListeners();
   }
 
   Future<void> setZoomEnabled(bool value) async {

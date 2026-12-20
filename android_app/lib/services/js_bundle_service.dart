@@ -10,7 +10,7 @@ import 'android_private_storage.dart';
 import 'qol_update_service.dart';
 
 class JsBundleService extends ChangeNotifier {
-  static const bundledExtensionVersion = '0.3.31';
+  static const bundledExtensionVersion = '0.3.32';
 
   final QolUpdateService qolUpdates;
 
@@ -329,6 +329,77 @@ class JsBundleService extends ChangeNotifier {
       notify(true);
     }''');
       }
+      if(blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'){
+        final replacements=<(String,String)>[
+          (r'''      if(opts.fileHandle){writer=await opts.fileHandle.createWritable();}''',r'''
+      if(DS.isNativeAndroidStorage?.()&&!disk){
+        const ids=chatRouteIds(),route=exportRouteKey(),epoch=exportRouteEpoch();
+        if(!hasExactExportConversation(ids)||!exportDataCurrent(data))throw Error("Conversation changed; file not opened.");
+        const guard=()=>{if(!exportSameChat(ids)||route!==exportRouteKey()||epoch!==exportRouteEpoch()||DS.canStartForegroundWork?.()===false)throw Error("Conversation changed; export not confirmed.");};
+        const call=async(action,extra={})=>{
+          guard();
+          const r=await chrome.runtime.sendMessage({type:"DS_ANDROID_CHAT_EXPORT_STREAM",...ids,action,...extra});
+          if(!r?.ok)throw Error(r?.error||"Native export stream not confirmed.");
+          return r;
+        };
+        const stage=await call("open");let bytesWritten=0;
+        writer={
+          async write(bytes){
+            for(let index=0;index<bytes.length;index+=65536){
+              const chunk=bytes.subarray(index,index+65536);
+              let binary="";for(let i=0;i<chunk.length;i+=8192)binary+=String.fromCharCode(...chunk.subarray(i,i+8192));
+              const r=await call("write",{id:stage.id,offset:bytesWritten,base64:btoa(binary)});
+              bytesWritten+=chunk.length;
+              if(r.bytes!==bytesWritten)throw Error("Native export acknowledgement mismatch.");
+            }
+          },
+          async close(){await call("close",{id:stage.id,offset:bytesWritten,filename,mimeType:spec.mime});},
+          async abort(){try{await call("abort",{id:stage.id});}catch{}}
+        };
+      }else if(opts.fileHandle){writer=await opts.fileHandle.createWritable();}
+'''),
+          (r'''      if(options.format==="json.gz"|| (largePreviewSkipped&&!DS.isNativeAndroidStorage?.()&&!window.flutter_inappwebview?.callHandler&&typeof window._dsRequestExport!=="function")){''',r'''      if(options.format==="json.gz"||largePreviewSkipped){'''),
+          (r'''onProgress('File saved successfully. Checkpoint retained.');''',r'''onProgress(status.checkpoint?'File saved successfully. Checkpoint retained.':'File saved successfully.');'''),
+          (r'''onProgress(`File not confirmed: ${message}. Saved capture retained; retry without fetching again.`);''',r'''onProgress(`File not confirmed: ${message}. ${status.checkpoint?'Saved capture retained.':'Keep this export window open to retry from memory.'}`);'''),
+          (r'''    DS.state.chatExportLock = lock;''',r'''    DS.state.chatExportLock = lock;
+    androidExportProgress(lock,"start");'''),
+          (r'''    if(!lock?.activityId||!exportLockRouteCurrent(lock)||!DS.androidLifecycle?.managed)return;''',r'''    if(!lock?.activityId||!exportLockRouteCurrent(lock)||(!DS.androidLifecycle?.managed&&!DS.isNativeAndroidStorage?.()))return;'''),
+          (r'''    lock.lastActivityAt=at;DS.androidLifecycle.activity("chat-export",lock.activityId,"touch");''',r'''    lock.lastActivityAt=at;DS.androidLifecycle?.activity("chat-export",lock.activityId,"touch");
+    androidExportProgress(lock,"touch");'''),
+          (r'''    lock.active = false;
+    if (DS.state.chatExportLock === lock) {''',r'''    androidExportProgress(lock,"end");
+    lock.active = false;
+    if (DS.state.chatExportLock === lock) {'''),
+          (r'''  function touchExportActivity(lock,force=false) {''',r'''  function androidExportProgress(lock,phase){
+    if(!DS.isNativeAndroidStorage?.()||!lock?.activityId||!exportLockRouteCurrent(lock))return;
+    const ids=chatRouteIds(),token=String(window.__spicyChatQolAndroidDocumentToken||"");
+    if(!hasExactExportConversation(ids)||!token)return;
+    Promise.resolve(window.flutter_inappwebview?.callHandler("androidExportProgress",token,lock.activityId,phase,ids.characterId,ids.conversationId)).catch(()=>{});
+  }
+  function touchExportActivity(lock,force=false) {'''),
+        ];
+        if(!replacements.every((pair)=>source.split(pair.$1).length==2))throw StateError('Reviewed Android export progress anchors changed');
+        for (final pair in replacements) {
+          source=source.replaceFirst(pair.$1,pair.$2);
+        }
+      }
+      return source;
+    }
+    if (file.endsWith('/options-account-sync.js')) {
+      final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
+      if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'){
+        // The count-only audit adds no IDs or sensitive account data.
+        const line='  lines.push("Cloud totals combine published device journals;';
+        if(source.split(line).length!=2)throw StateError('Reviewed cloud audit anchor changed');
+        source=source.replaceFirst(line,r'''  for(const [name,row] of Object.entries(result.lists||{})){
+          if(!row.quarantine&&!row.proposedRemovals&&!row.unaccountedLocal)continue;
+          lines.push(`${name}: proposed removals ${row.proposedRemovals||0}, unaccounted local ${row.unaccountedLocal||0}, cloud-only additions ${row.cloudOnlyAdditions||0}, local journal ${row.localJournalMembers||0}, local tombstones ${row.localTombstones||0}, pending adds/removes ${row.pendingAdditions||0}/${row.pendingRemovals||0}. ${row.quarantine||""}`);
+        }
+        lines.push(`Revision: cloud ${result.revision}; last downloaded settings/list ${result.lastSettingsRevision??"?"}/${result.lastListRevision??"?"}; local/acknowledged ${result.localStorageRevision??"?"}/${result.lastLocalStorageRevision??"?"}.`);
+        lines.push("Quarantined removals require manual membership review. Keep both devices' existing lists; do not reset sync.");
+  lines.push("Cloud totals combine published device journals;''');
+      }
       return source;
     }
     if (file.endsWith('/community-feedback.js')) {
@@ -527,7 +598,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/generation-metadata-loader.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'0fc6eca842bae76da109554aa87040edca372251','84e0b1f96c163abec7b0dc7226293fd174faf87b','a0743e58cc2279265cc26d20d2f9f1e6bedd161b','992b2bacfcde429174b024bbb0d9ef0d074f19fc','63c397772f3a0d6d27813d73cbb01bd07ce0d546','b4063f3d9ea08a641bae331c9216d6b037bb74c1'}.contains(blob)) {
+      if (const {'0fc6eca842bae76da109554aa87040edca372251','84e0b1f96c163abec7b0dc7226293fd174faf87b','a0743e58cc2279265cc26d20d2f9f1e6bedd161b','992b2bacfcde429174b024bbb0d9ef0d074f19fc','63c397772f3a0d6d27813d73cbb01bd07ce0d546','b4063f3d9ea08a641bae331c9216d6b037bb74c1','605c676a0c63ae6d945f8cece9112f8a5e63db68'}.contains(blob)) {
         const replacements = <(String, String)>[
           (r'''  window.addEventListener("ds-qol-android-generation-v1",e=>{try{const row=JSON.parse(e.detail); lifecycle?.activity("generation",row.id,row.phase);}catch{}});''', r'''  const androidGenPending=new Map(),androidGen={starts:0,ends:0,paired:0,unmatchedEnds:0,droppedStarts:0,totalMs:0,maxMs:0};
   window.__dsAndroidInspectorLiteGeneration=()=>({...androidGen,pending:androidGenPending.size});
@@ -577,7 +648,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('settings/feature-panels/personas.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'6327395faa8891e550bc31ca1d411b6f90914692','cbf62443298c9c80d5d9ae7a1d80dc2f86dcb0f1', '5392c9cf19b1edc2f2853bdfdfbd9ac269d007b2'}.contains(blob)) {
+      if (const {'6327395faa8891e550bc31ca1d411b6f90914692','cbf62443298c9c80d5d9ae7a1d80dc2f86dcb0f1', '5392c9cf19b1edc2f2853bdfdfbd9ac269d007b2','b7f636776846c73e6a899b765d25eb17d4abb6ae'}.contains(blob)) {
         if (source.split(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''').length == 2) {
           source = source.replaceFirst(r'''account.replaceChildren(new Option('Persona text only',''));const store=await statsApi();''', r'''account.replaceChildren(new Option('Persona text only',''));if(typeof nativeAndroidOptionsStorage==='function'&&nativeAndroidOptionsStorage()){suggestionStatus.textContent+=' Android: desktop Your Stats history unavailable; use the local native history section when present.';return;}const store=await statsApi();''');
         }
@@ -587,7 +658,36 @@ class JsBundleService extends ChangeNotifier {
     // DS_ANDROID_037_STATS_GUARD: the desktop dashboard and its idle worker
     // are not available in Android. Do not change the synced preference.
     if (file.endsWith('/your-stats-native.js')) {
-      return '// Your Stats dashboard is unavailable on Android.';
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if(blob != 'e4ad097d6c5e29df6a4c34a4509f218481e08f48') return '// Your Stats dashboard is unavailable on Android.';
+      const anchor = "    const idle=m.type==='DSQ_YOUR_STATS_IDLE_NATIVE';";
+      if(source.split(anchor).length != 2) throw StateError('Reviewed native account reader changed');
+      final reader=source.replaceFirst(anchor, r'''    if(m.type!=='DSQ_YOUR_STATS_NATIVE'||!['ready','account'].includes(m.action))return false;
+    const idle=false;''');
+      const readerAnchor='  // Explicit local review account check; no new native transport.';
+      if(reader.split(readerAnchor).length!=2) throw StateError('Reviewed native reader anchor changed');
+      return reader.replaceFirst(readerAnchor, r'''
+  DS.readAndroidVerifiedAccount=async()=>{
+    if(!DS.isNativeAndroidStorage?.())return {ok:false};
+    const read=()=>request({action:'account'});
+    return navigator.locks?.request ? navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},lock=>lock?read():{ok:false,error:'Research export active'}) : read();
+  };
+  DS.readAndroidScanner=async(action,params)=>{
+    if(!DS.isNativeAndroidStorage?.()||!['list','favoritePage','collections','collectionMembers'].includes(action))return {ok:false,error:'Unsupported scanner read'};
+    const scope=params?.scope,accountId=params?.accountId;
+    const data=await DS.storageGet(['dsqScannerSyncConfigV1','dsqIdleReadConfigV1'],{strict:true});
+    const role=data.dsqScannerSyncConfigV1,config=data.dsqIdleReadConfigV1;
+    if(!['producer','both','local'].includes(role?.role)||role.scope!==scope||config?.key!==scope||config.mode==='disabled'||DS.canStartForegroundWork?.()===false||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.())return {ok:false,error:'Scanner disabled or chat busy'};
+    const id=await DS.readPersonaHistoryAccount({cachedOnly:true});
+    if(id!==accountId||typeof id!=='string')return {ok:false,error:'Native account changed'};
+    const canonical=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)?id.toLowerCase():id;
+    const derived=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-your-stats-native-account-v1:'+canonical))),b=>b.toString(16).padStart(2,'0')).join('');
+    if(derived!==scope||!navigator.locks?.request)return {ok:false,error:'Native account or scanner lock unavailable'};
+    return navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},lock=>lock?request({action,accountId,botId:params.botId,cursor:params.cursor,collectionId:params.collectionId,idleRead:true}):{ok:false,error:'Research export active'});
+  };
+  // Explicit local review account check; no new native transport.
+''');
     }
     if (file.endsWith('/sidebar.js')) {
       source = source.replaceFirst(
@@ -858,7 +958,7 @@ class JsBundleService extends ChangeNotifier {
       final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
       const currentImportAnchor = '      return import(chrome.runtime.getURL(path)).then(() => true);';
       const currentResolverAnchor = '      if (!globalThis.chrome?.runtime?.getURL) { failed.set(name,"Module URL resolver unavailable"); return false; }';
-      final currentLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3','7d7e76a8cf321e1217b8ead56eafb5babde33c6e','904f0138aad4285b05133553156d5d88edb9ac0f'}.contains(loaderBlob) &&
+      final currentLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3','7d7e76a8cf321e1217b8ead56eafb5babde33c6e','904f0138aad4285b05133553156d5d88edb9ac0f','752aa63f8caa139f10dc58bfda71c0a1fcdd5721'}.contains(loaderBlob) &&
           source.split(currentImportAnchor).length == 2 && source.split(currentResolverAnchor).length == 2;
       const ensureAnchor = '  function ensure(name) {';
       const listAnchor = '    return list;';

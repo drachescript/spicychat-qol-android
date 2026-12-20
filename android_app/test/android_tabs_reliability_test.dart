@@ -21,6 +21,27 @@ void main() {
     expect(AndroidTabsService.matchesTargetRoute(a, temporary), isFalse);
     expect(AndroidTabsService.matchesTargetRoute(a, '$a?x=1'), isTrue);
   });
+  test('new and cloned chats keep separate saved identities and reject stale callbacks', () async {
+    SharedPreferences.setMockInitialValues({'android.chatTabs.enabled':true});
+    final service = AndroidTabsService();
+    await service.init();
+    service.adoptCurrentPage(url:a,scrollY:12,title:'Original');
+    final oldId=service.activeTabId;
+    service.handleRouteChange(previousUrl:a,newUrl:temporary,previousScrollY:12);
+    service.handleRouteChange(previousUrl:temporary,newUrl:b,previousScrollY:0);
+    final cloneId=service.activeTabId;
+    expect(cloneId,isNot(oldId));
+    expect(service.tabById(oldId)?.url,a);
+    expect(service.tabById(cloneId)?.url,b);
+    await service.updateActiveState(url:a,scrollY:999,title:'Stale',expectedTabId:cloneId);
+    expect(service.tabById(cloneId)?.url,b);
+    service.handleRouteChange(previousUrl:b,newUrl:temporary,previousScrollY:0);
+    service.handleRouteChange(previousUrl:temporary,newUrl:a,previousScrollY:0);
+    expect(service.activeTabId,oldId);
+    expect(service.chatTabCount,2);
+    expect(AndroidTabsService.sameChat(temporary,a),isFalse);
+    service.dispose();
+  });
   test('legacy migration, stale title guard, atomic restore and opt-out', () async {
     SharedPreferences.setMockInitialValues({
       'android.chatTabs.enabled': true,

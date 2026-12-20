@@ -20,7 +20,7 @@ class AndroidPrivateStorage {
   AndroidPrivateStorage._();
 
   static const _uuid = r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
-  static final _chatPath = RegExp('^/(?:[a-z]{2}/)?chat/($_uuid)/($_uuid)/?\$', caseSensitive: false);
+  static final _chatPath = RegExp('^/(?:[a-z]{2}(?:-[a-z]{2})?/)?chat/($_uuid)/($_uuid)/?\$', caseSensitive: false);
   static bool trusted(Uri uri) => uri.scheme == 'https' &&
       const {'spicychat.ai', 'www.spicychat.ai'}.contains(uri.host) &&
       uri.userInfo.isEmpty && uri.port == 443;

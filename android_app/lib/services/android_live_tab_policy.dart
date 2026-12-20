@@ -12,6 +12,16 @@ class AndroidLiveTabWork {
   final Map<String, int> _pending = <String, int>{};
   bool responseReady = false;
   int _checkpointUntil = 0;
+  String? _exportOperation;
+  int _exportUntil = 0;
+  bool exportBusy(int now) => _exportOperation != null && now < _exportUntil;
+  void exportProgress(String id, String phase, int now) {
+    if (!_idPattern.hasMatch(id)) return;
+    if (phase == 'start') { _exportOperation=id; _exportUntil=now+120000; }
+    else if (id == _exportOperation && phase == 'touch') { _exportUntil=now+120000; }
+    else if (id == _exportOperation && phase == 'end') { clearExportProgress(); }
+  }
+  void clearExportProgress() { _exportOperation=null; _exportUntil=0; }
   int _hintUntil = 0;
   int _generationHints = 0, _exportHints = 0;
   int _lastHintAt = -1;
@@ -37,16 +47,18 @@ class AndroidLiveTabWork {
     _generationHints = generation;
     _exportHints = exports;
     _hintUntil = now + (until - wall).clamp(0, retentionMs).toInt();
+    _exportHintUntil = now + (until - wall).clamp(0, 120000).toInt();
     return true;
   }
-  bool hintBusy(int now) => now < _hintUntil && (_generationHints + _exportHints > 0);
-  void clearHints() { _hintUntil = 0; _generationHints = 0; _exportHints = 0; _lastHintAt = -1; }
+  bool hintBusy(int now) => now < _hintUntil && (_generationHints > 0 || (_exportHints > 0 && now < _exportHintUntil));
+  int _exportHintUntil = 0;
+  void clearHints() { _hintUntil = 0; _exportHintUntil = 0; _generationHints = 0; _exportHints = 0; _lastHintAt = -1; }
   void releaseCheckpoint() { _checkpointUntil = 0; }
   static const retentionMs = 15 * 60 * 1000;
   static final _idPattern = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$', caseSensitive: false);
 
   void expire(int now) => _pending.removeWhere((_, at) => now - at >= retentionMs);
-  bool busy(int now) { expire(now); return _pending.isNotEmpty || hasCheckpoint(now) || hintBusy(now); }
+  bool busy(int now) { expire(now); return _pending.isNotEmpty || hasCheckpoint(now) || exportBusy(now) || hintBusy(now); }
   void pending(Object? id, int now) {
     expire(now);
     if (id is String && _idPattern.hasMatch(id) && _pending.length < 128) {
@@ -58,7 +70,7 @@ class AndroidLiveTabWork {
     _pending.remove(id.toLowerCase());
     if (success && hidden) responseReady = true;
   }
-  void reset() { _pending.clear(); responseReady = false; _checkpointUntil = 0; clearHints(); }
+  void reset() { _pending.clear(); responseReady = false; _checkpointUntil = 0; clearExportProgress(); clearHints(); }
 }
 
 /// Device-local preference shared with the reviewed QoL Options card.
