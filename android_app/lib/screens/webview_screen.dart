@@ -2008,6 +2008,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     'didCrash=${detail.didCrash}; '
                     'priority=${detail.rendererPriorityAtExit}; '
                     'appVisible=$_appIsResumed; '
+                    'route=${_safeRouteCategory(_lastKnownUrl)}; '
+                    'lastProbe=${_lastSuccessfulRendererProbeAt?.toIso8601String() ?? 'none'}; '
                     'manual recovery required (healthy pages never reloaded)',
                     level: detail.didCrash ? 'ERROR' : 'WARN',
                   ));
@@ -4579,7 +4581,7 @@ $source
             return jsonEncode({'ok':false,'status':'unsupported-on-android'});
           }
           // DS_ANDROID_033_PRIVATE_ENGINE_V1: document-bound quota and chat capture.
-          if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM'}.contains(type)) {
+          if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM', 'DS_ANDROID_CHAT_EXPORT_CAPTURE'}.contains(type)) {
             final host = widget._host;
             final slot = widget._slot;
             if (!_foregroundBridge && type == 'DS_CHAT_EXPORT_CHECKPOINT' &&
@@ -4588,7 +4590,8 @@ $source
             }
             final version = _documentQolVersion ?? '';
             final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33'}.contains(version);
-            if (!reviewedStream && !AndroidPrivateStorage.supportsVersion(version)) {
+            final reviewedCapture = type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE' && version == '0.3.33';
+            if (!reviewedStream && !reviewedCapture && !AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
             final key = _webViewKey;
@@ -4608,6 +4611,26 @@ $source
             if (!current() || uri == null || !AndroidPrivateStorage.trusted(uri) ||
                 (!quota && !AndroidPrivateStorage.matchesChat(uri, message))) {
               return jsonEncode({'ok': false, 'error': 'Conversation or document changed; data retained'});
+            }
+            if (type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE') {
+              if (!_foregroundBridge || !reviewedCapture) {
+                return jsonEncode({'ok': false, 'error': 'Foreground reviewed export required'});
+              }
+              final scope = message['scope'];
+              final observed = await controller.callAsyncJavaScript(functionBody:
+                  'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;')
+                  .timeout(const Duration(seconds: 3));
+              if (!current() || scope is! String || observed?.value != scope) {
+                return jsonEncode({'ok': false, 'error': 'Verified native account required'});
+              }
+              final response = await AndroidPrivateStorage.instance.capture(message, scope, current);
+              final again = await controller.callAsyncJavaScript(functionBody:
+                  'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;')
+                  .timeout(const Duration(seconds: 3));
+              if (!current() || again?.value != scope) {
+                return jsonEncode({'ok': false, 'error': 'Account or document changed; capture retained'});
+              }
+              return jsonEncode(response);
             }
             if (type == 'DS_ANDROID_CHAT_EXPORT_STREAM') {
               return jsonEncode(await AndroidPrivateStorage.instance.stream(message, '$token:${uri.path}', current));
@@ -7341,7 +7364,7 @@ $source
         ? _webController : null;
     if (controller != null) {
       try {
-        final current = await controller.getUrl();
+        final current = await controller.getUrl().timeout(const Duration(seconds: 3));
         if (current != null && current.toString().isNotEmpty) {
           target = current.toString();
         }
@@ -7367,7 +7390,7 @@ $source
 
     try {
       try {
-        await controller?.stopLoading();
+        await controller?.stopLoading().timeout(const Duration(seconds: 3));
       } catch (_) {}
 
       _cancelStartupInjectionFallback();
@@ -7381,6 +7404,18 @@ $source
       _lastProgressPercent = -1;
       _visualGuardGeneration++;
       _initialWebUri = WebUri(target);
+      if (mounted) {
+        final tabs = context.read<AndroidTabsService>();
+        final tab = tabs.activeTab;
+        if (tabs.enabled && tab != null &&
+            AndroidTabsService.matchesTargetRoute(tab.url, target)) {
+          _androidTabSwitchTimer?.cancel();
+          _androidTabSwitchEpoch++;
+          _androidTabRestoreRunning = false;
+          _pendingTabSwitchId = tab.id;
+          _pendingTabRestoreScrollY = _scrollByUrl[target] ?? _lastScrollY;
+        }
+      }
 
       if (mounted) {
         setState(() {
@@ -7459,8 +7494,9 @@ $source
       }
       const version=document.querySelector('meta[name="app-version"]')?.content||'';
       const generation=window.__dsAndroidInspectorLiteGeneration?.()||null;
+      const scanner=numbers(window.__dsAndroidScannerMetrics?.()||{},['requests','success','failed','requestMs','maxRequestMs','checkpointPages','checkpointRecords','checkpointMs','restoredPages','cacheHits','slices','sliceMs']);
       const network={source:'retained-resource-timing-tail',retainedEntries:entries.length,sampledEntries:Math.min(200,entries.length),observed,statusUnknown,rateLimited,byEndpoint,complete:false,apiVersion:'not-observed',frontendVersion:/^\d+\.\d+\.\d+(?:[-+][a-z0-9.]{1,24})?$/i.test(version)?version:null};
-      return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
+      return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,scanner,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
         startup:startupDetails,runtime:startup.stage==='ready'?numbers(p,['mutations','schedules','criticalSchedules','slowSchedules','messageLaneRuns','hiddenSkips','chatExportApiRuns','chatExportApiLastMessages','chatExportApiLastExpected','chatExportApiLastPages','chatExportApiLastMs','chatExportApiLastNetworkMs','chatExportApiLastRequestMs','chatExportApiLastProcessingMs','chatExportApiLastRetries','adaptiveGenerationObservedStarts','adaptiveGenerationObservedEnds']):null,
         modelStorage:startup.stage==='ready'?numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures','generationMetadataTransportFailures','generationMetadataRejectedReplies','generationMetadataRetentionUnconfirmed','generationMetadataLedgerAckRejected','generationMetadataCacheOnlyReplies','generationMetadataLedgerAckMissing','generationMetadataRecoveryQueued','generationMetadataRecoveryCommitted','generationMetadataRecoveryQueueFailures','generationMetadataRecoveryReadFailures','generationMetadataRecoveryNoticesSuppressed','generationMetadataLiveCaptured','generationMetadataLiveUnscoped','generationMetadataPendingDropped']):null,
         coverage:'Resource timing is incomplete; generation end is request terminal, not verified reply success; model counters are observed fields; correlation is not attribution'};

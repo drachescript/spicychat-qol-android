@@ -214,6 +214,26 @@ class JsBundleService extends ChangeNotifier {
   // The desktop-only Archive Community Themes feature needs a browser worker.
   // Its saved settings are left untouched on Android.
   Future<String?> readAndroidOptionalModule(String relative) async {
+    // The existing optional loader is also used by the Android foreground
+    // scanner. These modules are pinned to QoL v0.3.33; details uses a reviewed compact adapter.
+    if (relative == 'shared/android-scanner-runtime-v1') {
+      if (_extensionVersion != '0.3.33') return null;
+      const sources = <String,String>{
+        'your-stats-details.js':'72eafe0b248e7fc9adaefc53cde9a4b8e8ba0961',
+        'shared-your-stats-storage.js':'2239fe9ecafc223fe34255ec8ceb2e4f60d42663',
+        'shared-your-stats-scan.js':'945a09c88c4663d04b49d305192f188224565f58',
+      };
+      final buffer = StringBuffer();
+      for (final entry in sources.entries) {
+        final raw = await rootBundle.loadString('assets/native/${entry.key}');
+        final bytes = utf8.encode(raw.replaceAll('\r\n','\n'));
+        final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
+        if (blob != entry.value) return null;
+        buffer.writeln(raw);
+      }
+      return buffer.toString();
+    }
+
     // DS_ANDROID_FLEXIBLE_OPTIONAL_V1: downloaded unknown modules must be
     // declared by the verified loader, not merely present in web resources.
     if (QolUpdateService.androidUnavailableOptionalModules.contains(relative)) {
@@ -299,6 +319,51 @@ class JsBundleService extends ChangeNotifier {
 
   static String _androidDesktopOnlySource(String path, String source) {
     final file = path.replaceAll('\\', '/');
+    if (file.endsWith('/card-workflow.js')) {
+      final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob != '4b788cc91dd34f2e8a9db6c9e7f8c2d5e35a2c21') {
+        return '// Unreviewed mobile card layout source.';
+      }
+      final start = source.indexOf('  function applyDensity(');
+      final end = start < 0 ? -1 : source.indexOf('  function closeModal(', start);
+      if (start < 0 || end <= start) {
+        throw StateError('Reviewed mobile density anchors changed');
+      }
+      // Keep the shared density implementation, not desktop action handlers.
+      return r'''(() => {
+  const DS=window.DragonScriptQoL;
+  if(!DS||DS.__androidDensityInstalled)return;
+  DS.__androidDensityInstalled=true;
+  let lastMode='',lastRoute='',lastRevision=-1;
+  const style=document.createElement('style');
+  style.textContent=''' + jsonEncode(r'''
+@media (max-width: 600px) {
+  html[data-ds-card-density="compact"] .ds-card-density-image { max-height: min(220px, 38vh) !important; object-fit: contain; }
+  html[data-ds-card-density="dense"] .ds-card-density-image { max-height: min(150px, 28vh) !important; object-fit: contain; }
+}
+''') + r''';
+  (document.head||document.documentElement).append(style);
+''' + source.substring(start,end) + r'''
+  DS.removeCardWorkflow=()=>{
+    document.documentElement.removeAttribute('data-ds-card-density');
+    DS.state.cardWorkflowWasActive=false;lastMode='';
+  };
+  DS.applyCardWorkflow=async()=>{
+    const s=DS.state.settings||{},mode=['compact','dense'].includes(s.cardDensityMode)?s.cardDensityMode:'normal';
+    if(!s.enabled||mode==='normal'||DS.isSingleChatPage?.()||DS.isBotProfilePage?.()){
+      if(DS.state.cardWorkflowWasActive)DS.removeCardWorkflow();
+      return;
+    }
+    const route=location.href,revision=Number(DS.state.domRevision||0);
+    if(route===lastRoute&&revision===lastRevision&&mode===lastMode)return;
+    lastMode=mode;lastRoute=route;lastRevision=revision;
+    applyDensity(DS.collectCards?.()||[]);
+    DS.state.cardWorkflowWasActive=true;
+  };
+})();
+''';
+    }
     if (file.endsWith('/chat-export.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
@@ -383,6 +448,110 @@ class JsBundleService extends ChangeNotifier {
           source=source.replaceFirst(pair.$1,pair.$2);
         }
       }
+      if(blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'){
+        final captureReplacements=<(String,String)>[
+          (r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null } = {}) {''',r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null, forceNew = false } = {}) {'''),
+          (r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress});''',r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress,forceNew});'''),
+          (r'''    let linksChecked=0, chainBreaks=0, lastExpectedPrev="", previousRaw=null;''',r'''    let linksChecked=0, chainBreaks=0, lastExpectedPrev="", previousRaw=null;
+    let journal=null, journalIndex=0, restoredPages=0, journalError=false;
+    const account=boundedMobile?await exportAccountScope():null;
+    const accountGuard=async()=>{
+      guard();
+      if(account&&await exportAccountScope()!==account)throw Error("Native account changed; export stopped.");
+      guard();
+    };
+    // Only export fields, never the full API response or native Memory/Rulebook data.
+    const exportPage=data=>({
+      num_messages:data.num_messages,
+      userPersona:data.userPersona?{name:data.userPersona.name,avatar_url:data.userPersona.avatar_url,avatarUrl:data.userPersona.avatarUrl}:null,
+      messages:data.messages.map(row=>{
+        const out={};
+        for(const k of ['id','prev_id','prevId','role','content','text','message','createdAt','created_at','image_url','media_file_id','is_nsfw','image_prompt'])
+          if(Object.hasOwn(row,k)&&(row[k]==null||['string','number','boolean'].includes(typeof row[k])))out[k]=row[k];
+        out.images=collectExportImageLinks(row);
+        return out;
+      })
+    });
+    const captureCall=async(action,extra={})=>{
+      await accountGuard();
+      if(lock?.cancelled)throw Error("Export cancelled");
+      const reply=await chrome.runtime.sendMessage({type:"DS_ANDROID_CHAT_EXPORT_CAPTURE",...ids,scope:account,head:journal,action,...extra});
+      await accountGuard();
+      if(!reply?.ok)throw Error("Local export checkpoint not confirmed.");
+      return reply;
+    };
+    const commitPage=async(data,cursor)=>{
+      if(!journal)return;
+      try{
+        const r=await captureCall("append",{index:journalIndex,cursor,data:JSON.stringify(exportPage(data))});
+        if(r.index!==journalIndex)throw Error("Checkpoint acknowledgement mismatch.");
+        journalIndex++;
+      }catch(error){await accountGuard();journal=null;journalError=true;}
+    };'''),
+          (r'''          expectedCount = Math.max(0, Number(data?.num_messages || 0));
+          persona = data?.userPersona || null;
+          absorb(data);''',r'''          await accountGuard();
+          expectedCount = Math.max(0, Number(data?.num_messages || 0));
+          persona = data?.userPersona || null;
+          absorb(data);'''),
+          (r'''          lastId = reachedStart ? "" : String(oldest?.id || "").trim();
+          onProgress?.({''',r'''          lastId = reachedStart ? "" : String(oldest?.id || "").trim();
+          if(boundedMobile&&account&&rawRows.length&&recoveryRepairPrefix(rawRows,String(rawRows[0]?.id||""),new Set()).length===rawRows.length){
+            try{
+              const first=JSON.stringify(exportPage(data));
+              journal=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(first))),b=>b.toString(16).padStart(2,"0")).join("");
+              if(forceNew&&confirm("Clear locally saved export pages for this conversation only? This does not delete any SpicyChat messages or other QoL data.")){
+                await captureCall("clear-conversation",{confirmed:true});
+              }
+              const saved=await captureCall("open");
+              if(!Number.isInteger(saved.count)||saved.count<0||saved.count>400)throw Error("Invalid checkpoint count.");
+              if(saved.count===0){
+                if(confirm("Save private export pages on this device so an interrupted export can resume? Only this conversation is stored locally. You can remove them using Fresh API capture."))await commitPage(data,"");
+                else journal=null;
+              }else if(!forceNew&&saved.count>1&&confirm("Resume locally saved export pages for this exact conversation? The current first page matches. Older edits may not be detected; Cancel fetches fresh history.")){
+                journalIndex=1;
+                for(let i=1;i<saved.count&&!reachedStart&&lastId;i++){
+                  const r=await captureCall("read",{index:i});
+                  const page=JSON.parse(r.data);
+                  const rows=page.messages;
+                  if(r.cursor!==lastId||!Array.isArray(rows)||!rows.length||!lastExpectedPrev||
+                    recoveryRepairPrefix(rows,lastExpectedPrev,rawIds).length!==rows.length||
+                    rawIds.size+rows.length>20000||capturedTextChars>=16*1024*1024)throw Error("Saved page no longer matches verified history.");
+                  absorb(page);pages++;journalIndex++;restoredPages++;
+                  reachedStart=apiRowStartsConversation(rows.at(-1));
+                  lastId=reachedStart?"":String(rows.at(-1).id);
+                  touchExportActivity(lock);
+                }
+                if(journalIndex!==saved.count)throw Error("Saved capture has extra pages.");
+              }else if(saved.count===1&&!forceNew){journalIndex=1;}
+              else{journal=null;}
+            }catch(error){await accountGuard();journal=null;journalError=true;if(restoredPages)throw Error("Saved export checkpoint could not be verified. Use Fresh API capture.");}
+          }
+          onProgress?.({'''),
+          (r'''        const rawBefore = rawIds.size;
+        absorb(data);''',r'''        await accountGuard();
+        const rawBefore = rawIds.size;
+        const previousCursor=lastId;
+        const durablePage=journal&&lastExpectedPrev&&recoveryRepairPrefix(rawRows,lastExpectedPrev,rawIds).length===rawRows.length;
+        absorb(data);'''),
+          (r'''        const nextCursor = reachedStart ? "" : String(oldest?.id || "").trim();
+
+        onProgress?.({''',r'''        const nextCursor = reachedStart ? "" : String(oldest?.id || "").trim();
+        if(durablePage)await commitPage(data,previousCursor);
+        else if(journal){journal=null;journalError=true;}
+
+        onProgress?.({'''),
+          (r'''        source: "api",
+        expectedCount,
+        reportedDifference,''',r'''        source: "api",
+        androidCapturePages:journalIndex,androidRestoredPages:restoredPages,androidCaptureInterrupted:journalError,
+        expectedCount,
+        reportedDifference,'''),
+          (r'''      if (DS.isNativeAndroidStorage?.() && !status?.checkpoint) countNote.textContent = "Android captures are held in memory; they cannot resume after closing or reloading. SpicyChat’s native count may differ from the active conversation chain.";''',r'''      if (DS.isNativeAndroidStorage?.() && !status?.checkpoint) countNote.textContent = status?.androidCapturePages ? `Local export journal: ${status.androidCapturePages} verified linked pages saved${status.androidRestoredPages?`; ${status.androidRestoredPages} restored`:""}${status.androidCaptureInterrupted?"; further checkpoint writes not confirmed":""}. Reopening API export can resume matching pages; Fresh API capture refetches older history.` : "No local export checkpoint confirmed. Capture is held in memory. SpicyChat’s native count may differ from the active conversation chain.";'''),
+        ];
+        if(!captureReplacements.every((pair)=>source.split(pair.$1).length==2))throw StateError('Reviewed Android capture anchors changed');
+        for(final pair in captureReplacements){source=source.replaceFirst(pair.$1,pair.$2);}
+      }
       return source;
     }
     if (file.endsWith('/premium-notifications.js')) {
@@ -413,6 +582,17 @@ class JsBundleService extends ChangeNotifier {
       final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
       final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
       if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'){
+        const auditAnchor=r'''  lines.push("Cloud totals combine published device journals; they do not prove the phone downloaded changes. Sizes exclude database overhead, revision history and Cloudflare billing overhead. No data was deleted.");''';
+        if(source.split(auditAnchor).length!=2)throw StateError('Reviewed cloud audit anchor changed');
+        source=source.replaceFirst(auditAnchor,r'''
+  const blocked=result.lists?.blockedBots;
+  if(blocked?.proposedRemovals!=null){
+    lines.push(`Blocked list reconciliation (read-only): primary ${blocked.primaryMembers}, mirror ${blocked.mirrorMembers} (${blocked.mirrorOnly} mirror-only, ${blocked.primaryOnly} primary-only); mirror present: ${blocked.mirrorPresent}.`);
+    lines.push(`Proposed removals ${blocked.proposedRemovals}: remote-only tombstones ${blocked.remoteOnlyTombstones}, local-only ${blocked.localOnlyTombstones}, both ${blocked.bothTombstones}. Unaccounted local members ${blocked.unaccountedLocal}; missing local journal entries ${blocked.localJournalMissing}; previously observed but now missing ${blocked.localJournalMissingFromList}.`);
+    lines.push(`Pending additions/removals ${blocked.pendingAdditions}/${blocked.pendingRemovals}; cloud-only additions ${blocked.cloudOnlyAdditions}. Native revision ${result.localStorageRevision}, last acknowledged local revision ${result.lastLocalStorageRevision}, cloud list revision ${result.lastListRevision}.`);
+    if(blocked.quarantine)lines.push(`Quarantined: ${blocked.quarantine}. Do not reset or approve mass removals. Compare this report and local list backups on the PC and phone before reconciling individual confirmed operations.`);
+  }
+'''+auditAnchor);
         const verifyStart = '  async function verifyNative(){';
         const verifyEnd = '  async function apply(role){';
         if(source.split(verifyStart).length!=2 || source.split(verifyEnd).length!=2) {
@@ -438,6 +618,59 @@ class JsBundleService extends ChangeNotifier {
     try{await verifyNative();}catch(e){failure=e.message;}
     finally{busy=false;await refresh().catch(()=>{});buttons();if(failure)line(failure);}
   });''');
+        const jobButtonGuard = r'''    for(const b of host.querySelectorAll("button"))b.disabled=busy||(!serviceReady&&b.id!=="accountSyncScannerRefresh");''';
+        if(source.split(jobButtonGuard).length!=2)throw StateError('Reviewed scanner button guard changed');
+        source=source.replaceFirst(jobButtonGuard,jobButtonGuard+r'''
+    for(const b of host.querySelectorAll("[data-android-scanner-job] button,[data-android-scanner-job] input"))b.disabled=busy||!serviceReady||!["producer","both","local"].includes(state?.role);''');
+        const controlsAnchor = r'''  $("accountSyncScannerPresets").addEventListener("click",e=>{''';
+        if(source.split(controlsAnchor).length!=2)throw StateError('Reviewed scanner controls anchor changed');
+        source=source.replaceFirst(controlsAnchor,r'''  const androidJobs=document.createElement("div");androidJobs.className="sub-card";androidJobs.dataset.androidScannerJob="1";
+  const androidJobStatus=document.createElement("p");androidJobStatus.setAttribute("role","status");
+  const androidJobsTitle=document.createElement("strong");androidJobsTitle.textContent="Android scanner jobs";
+  androidJobs.append(androidJobsTitle,androidJobStatus);
+  const getJobs=()=>storageGet(["dsqScannerSyncConfigV1","dsqIdleReadConfigV1","dsqSharedScannerJobV2","dsqIdleReadStatusV1","dsqSharedScannerCommandV2","dsqAndroidScannerLastScanV1"]);
+  const roleCanScan=c=>["producer","both","local"].includes(c?.role);
+  async function refreshJobs(){
+    const d=await getJobs(),cfg=d.dsqIdleReadConfigV1,role=d.dsqScannerSyncConfigV1,j=d.dsqSharedScannerJobV2,cmd=d.dsqSharedScannerCommandV2;
+    androidJobStatus.textContent=!roleCanScan(role)?"Receive-only or disabled. No native scanning.":j?.key===role.scope?j.phase+" · "+Object.entries(j.tasks||{}).map(([t,v])=>t+": "+v.state+" ("+(v.done||0)+")").join(" · "):"No queued scan. Runs only while the app is visible.";
+    if(roleCanScan(role)&&cmd?.key===role.scope&&cmd.id!==d.dsqAndroidScannerLastScanV1?.command)androidJobStatus.textContent="Command queued: "+cmd.type+". Return to SpicyChat to continue.";
+    for(const b of androidJobs.querySelectorAll("button"))b.disabled=!serviceReady||!roleCanScan(role)||busy;
+    deepCheck.checked=cfg?.history===true;deepCheck.disabled=!serviceReady||!roleCanScan(role)||busy;
+  }
+  const deepLabel=document.createElement("label"),deepCheck=document.createElement("input");deepCheck.type="checkbox";deepLabel.append(deepCheck,document.createTextNode(" Allow deep history and compact native evidence on this device"));androidJobs.append(deepLabel);
+  const jobButton=(label,fn)=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.addEventListener("click",()=>void fn().catch(e=>{androidJobStatus.textContent=String(e.message||e).slice(0,200);}));androidJobs.append(b);return b;};
+  async function queueJob(type,plan,tasks){
+    if(busy)return;busy=true;buttons();
+    try{
+      const key=await verifyNative(),d=await getJobs(),r=d.dsqScannerSyncConfigV1,c=d.dsqIdleReadConfigV1;
+      if(!roleCanScan(r)||r.scope!==key||c?.key!==key||c.mode==="disabled")throw Error("Choose a scanning preset for this verified account first.");
+      if(type==="run"&&tasks.includes("history")&&c.history!==true)throw Error("Enable deep history first.");
+      const cmd={id:crypto.randomUUID(),key,type,plan,tasks};
+      const writes={dsqSharedScannerCommandV2:cmd};
+      // Explicit job selection can re-enable the metadata task disabled by older Android builds.
+      if(type==="run"&&tasks.includes("metadata")&&c.metadata===false)writes.dsqIdleReadConfigV1={...c,metadata:true};
+      if(!await storageSet(writes))throw Error("Could not save scanner command.");
+      androidJobStatus.textContent="Command saved. Return to SpicyChat to continue.";
+    }finally{busy=false;buttons();await refreshJobs().catch(()=>{});}
+  }
+  deepCheck.addEventListener("change",()=>void (async()=>{
+    const requested=deepCheck.checked;try{
+      const key=await verifyNative(),d=await getJobs(),c=d.dsqIdleReadConfigV1,r=d.dsqScannerSyncConfigV1;
+      if(!roleCanScan(r)||r.scope!==key||c?.key!==key||c.mode==="disabled")throw Error("Choose a scanning preset first.");
+      if(!await storageSet({dsqIdleReadConfigV1:{...c,history:requested}}))throw Error("Could not save device permission.");
+      await refreshJobs();
+    }catch(e){await refreshJobs().catch(()=>{});androidJobStatus.textContent=String(e.message||e).slice(0,200);}
+  })());
+  jobButton("Quick onboarding",()=>queueJob("run","quick",["local","favorites","metadata"]));
+  jobButton("Lightweight enrichment",()=>queueJob("run","staged",["local","favorites","collections","inventory","metadata"]));
+  jobButton("Deep history",()=>queueJob("run","staged",["local","favorites","collections","inventory","metadata","history"]));
+  jobButton("Pause scan",()=>queueJob("pause"));
+  jobButton("Resume scan",()=>queueJob("resume"));
+  jobButton("Cancel scan",()=>queueJob("cancel"));
+  host.append(androidJobs);
+  chrome.storage.onChanged.addListener((c,a)=>{if(a==="local"&&(c.dsqScannerSyncConfigV1||c.dsqIdleReadConfigV1||c.dsqSharedScannerJobV2||c.dsqIdleReadStatusV1||c.dsqSharedScannerCommandV2||c.dsqAndroidScannerLastScanV1))void refreshJobs().catch(()=>{});});
+  void refreshJobs().catch(()=>{});
+  $("accountSyncScannerPresets").addEventListener("click",e=>{''');
         // The count-only audit adds no IDs or sensitive account data.
         const line='  lines.push("Cloud totals combine published device journals;';
         if(source.split(line).length!=2)throw StateError('Reviewed cloud audit anchor changed');
@@ -712,6 +945,26 @@ class JsBundleService extends ChangeNotifier {
       if(!const {'e4ad097d6c5e29df6a4c34a4509f218481e08f48','8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7'}.contains(blob)) return '// Your Stats dashboard is unavailable on Android.';
       const anchor = "    const idle=m.type==='DSQ_YOUR_STATS_IDLE_NATIVE';";
       if(source.split(anchor).length != 2) throw StateError('Reviewed native account reader changed');
+      if (blob=='8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7') {
+        const passiveGate = r"""&&cfg.mode!=='disabled'&&!['receiver','off'].includes(d.dsqScannerSyncConfigV1?.role)""";
+        const roleGate = r"""&&cfg.mode!=='disabled'&&d.dsqScannerSyncConfigV1?.scope===cfg.key&&['producer','both','local'].includes(d.dsqScannerSyncConfigV1?.role)""";
+        if (source.split(passiveGate).length != 2) {
+          throw StateError('Reviewed passive Memory consent gate changed');
+        }
+        source = source.replaceFirst(passiveGate, roleGate);
+        const memoryGate = r"""||cfg.mode==='disabled'||['receiver','off'].includes(values.dsqScannerSyncConfigV1?.role)""";
+        const memoryRoleGate = r"""||cfg.mode==='disabled'||values.dsqScannerSyncConfigV1?.scope!==scope||!['producer','both','local'].includes(values.dsqScannerSyncConfigV1?.role)""";
+        if (source.split(memoryGate).length != 2) {
+          throw StateError('Reviewed Memory evidence gate changed');
+        }
+        source = source.replaceFirst(memoryGate, memoryRoleGate);
+        const oldGate = "    if(cfg?.key!==scope||cfg.history!==true)return;";
+        const newGate = r'''    if(cfg?.key!==scope||cfg.history!==true||cfg.mode==='disabled')return;
+    const role=(await DS.storageGet(['dsqScannerSyncConfigV1'],{strict:true})).dsqScannerSyncConfigV1;
+    if(role?.scope!==scope||!['producer','both','local'].includes(role.role))return;''';
+        if(source.split(oldGate).length!=2)throw StateError('Reviewed history observation gate changed');
+        source=source.replaceFirst(oldGate,newGate);
+      }
       final reader=source.replaceFirst(anchor, r'''    if(m.type!=='DSQ_YOUR_STATS_NATIVE'||!['ready','account'].includes(m.action))return false;
     const idle=false;''');
       const readerAnchor='  // Explicit local review account check; no new native transport.';
@@ -723,17 +976,17 @@ class JsBundleService extends ChangeNotifier {
     return navigator.locks?.request ? navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},lock=>lock?read():{ok:false,error:'Research export active'}) : read();
   };
   DS.readAndroidScanner=async(action,params)=>{
-    if(!DS.isNativeAndroidStorage?.()||!['list','favoritePage','collections','collectionMembers'].includes(action))return {ok:false,error:'Unsupported scanner read'};
+    if(!DS.isNativeAndroidStorage?.()||!['list','favoritePage','collections','collectionMembers','botMetadata','history'].includes(action))return {ok:false,error:'Unsupported scanner read'};
     const scope=params?.scope,accountId=params?.accountId;
     const data=await DS.storageGet(['dsqScannerSyncConfigV1','dsqIdleReadConfigV1'],{strict:true});
     const role=data.dsqScannerSyncConfigV1,config=data.dsqIdleReadConfigV1;
-    if(!['producer','both','local'].includes(role?.role)||role.scope!==scope||config?.key!==scope||config.mode==='disabled'||DS.canStartForegroundWork?.()===false||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.())return {ok:false,error:'Scanner disabled or chat busy'};
+    if(!['producer','both','local'].includes(role?.role)||role.scope!==scope||config?.key!==scope||config.mode==='disabled'||(action==='history'&&config.history!==true)||(action==='botMetadata'&&config.metadata===false)||DS.canStartForegroundWork?.()===false||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.())return {ok:false,error:'Scanner disabled or chat busy'};
     const id=await DS.readPersonaHistoryAccount({cachedOnly:true});
     if(id!==accountId||typeof id!=='string')return {ok:false,error:'Native account changed'};
     const canonical=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)?id.toLowerCase():id;
     const derived=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-your-stats-native-account-v1:'+canonical))),b=>b.toString(16).padStart(2,'0')).join('');
     if(derived!==scope||!navigator.locks?.request)return {ok:false,error:'Native account or scanner lock unavailable'};
-    return navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},lock=>lock?request({action,accountId,botId:params.botId,cursor:params.cursor,collectionId:params.collectionId,idleRead:true}):{ok:false,error:'Research export active'});
+    return navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},lock=>lock?request({action,accountId,botId:params.botId,conversationId:params.conversationId,cursor:params.cursor,collectionId:params.collectionId,idleRead:true}):{ok:false,error:'Research export active'});
   };
   // Explicit local review account check; no new native transport.
 ''');

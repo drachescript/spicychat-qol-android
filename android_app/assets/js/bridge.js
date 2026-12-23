@@ -445,7 +445,7 @@
         return Promise.resolve(reply);
       }
       // DS_ANDROID_031_RELIABILITY_V1: private native Lorebook job scope.
-      if (message?.type === "DS_LOREBOOK_IMPORT_JOB" || ["DS_GENERATION_QUOTA_RESEARCH", "DS_CHAT_EXPORT_CHECKPOINT", "DS_ANDROID_CHAT_EXPORT_STREAM"].includes(message?.type)) { // DS_ANDROID_033_PRIVATE_ENGINE_V1
+      if (message?.type === "DS_LOREBOOK_IMPORT_JOB" || ["DS_GENERATION_QUOTA_RESEARCH", "DS_CHAT_EXPORT_CHECKPOINT", "DS_ANDROID_CHAT_EXPORT_STREAM", "DS_ANDROID_CHAT_EXPORT_CAPTURE"].includes(message?.type)) { // DS_ANDROID_033_PRIVATE_ENGINE_V1
         if (window.top !== window) return Promise.resolve({ok:false,error:"Top-level document required"});
         return window.flutter_inappwebview.callHandler("runtimeMessage", JSON.stringify(message),
           String(window.__spicyChatQolAndroidDocumentToken || ""))
@@ -2358,6 +2358,9 @@
       }
       const localKeys = [...NAMES, DEVICE_PREFS_KEY, LIST_LEDGER_KEY, REVISION_KEY, GRANULAR_PREFIX+"blockedBotIds",GRANULAR_PREFIX+"blockedBotNames"];
       const local = await storageGet(localKeys);
+      const latestAuditContext=await getStateAndAuth();
+      if(latestAuditContext.state.accountId!==state.accountId||latestAuditContext.state.deviceId!==state.deviceId||
+        latestAuditContext.auth.token!==auth.token)throw Error("Sync account or device changed during audit; retry.");
       const prefs = local.qolSyncDevicePrefsV1 || {};
       const ledger = local.qolSyncListLedgerV1 || {};
       let pendingParts = 0;
@@ -2381,9 +2384,23 @@
         summary.lastObservedMembers=ledger.lastIds?.[scope]?.length??null;
         const merged=new Map(best[scope]);
         for(const [id,op] of own)if(validJournalOp(op))merged.set(id,chooseListOp(merged.get(id),op));
-        const actualIds=new Set(listIds(localValue,scope));
-        if(scope==="blockedBots")for(const id of listIds({ids:local[GRANULAR_PREFIX+"blockedBotIds"],names:local[GRANULAR_PREFIX+"blockedBotNames"]},scope))actualIds.add(id);
-        summary.proposedRemovals=[...actualIds].filter(id=>merged.get(id)?.[1]===0).length;
+        const actualIds=new Set(listIds(localValue,scope)), localOps=new Map(own);
+        summary.primaryMembers=actualIds.size;
+        if(scope==="blockedBots"){
+          const mirrorIds=new Set(listIds({ids:local[GRANULAR_PREFIX+"blockedBotIds"],names:local[GRANULAR_PREFIX+"blockedBotNames"]},scope));
+          summary.mirrorMembers=mirrorIds.size;
+          summary.mirrorOnly=[...mirrorIds].filter(id=>!actualIds.has(id)).length;
+          summary.primaryOnly=[...actualIds].filter(id=>!mirrorIds.has(id)).length;
+          summary.mirrorPresent=Array.isArray(local[GRANULAR_PREFIX+"blockedBotIds"])&&Array.isArray(local[GRANULAR_PREFIX+"blockedBotNames"]);
+          for(const id of mirrorIds)actualIds.add(id);
+        }
+        const proposed=[...actualIds].filter(id=>merged.get(id)?.[1]===0);
+        summary.proposedRemovals=proposed.length;
+        summary.remoteOnlyTombstones=proposed.filter(id=>best[scope].get(id)?.[1]===0&&localOps.get(id)?.[1]!==0).length;
+        summary.localOnlyTombstones=proposed.filter(id=>localOps.get(id)?.[1]===0&&best[scope].get(id)?.[1]!==0).length;
+        summary.bothTombstones=proposed.filter(id=>localOps.get(id)?.[1]===0&&best[scope].get(id)?.[1]===0).length;
+        summary.localJournalMissing=[...actualIds].filter(id=>!validJournalOp(localOps.get(id))).length;
+        summary.localJournalMissingFromList=(ledger.lastIds?.[scope]||[]).filter(id=>!actualIds.has(id)).length;
         summary.unaccountedLocal=[...actualIds].filter(id=>!validJournalOp(merged.get(id))).length;
         summary.cloudOnlyAdditions=[...merged].filter(([id,op])=>op?.[1]===1&&!actualIds.has(id)).length;
         summary.quarantine=scopeQuarantines.get(scope)||null;
@@ -2643,7 +2660,7 @@
       if(!["background","idle","custom","manual"].includes(m))m="background";
       // Native Android schedules bounded slices only in the foreground.
       if(m!=="manual")m="background";
-      nextScan={inventory:true,favorites:true,collections:true,local:true,metadata:true,history:false,...scan,key:c.scope||scan.key||null,mode:m,enabled:m!=="manual",history:false,metadata:false};
+      nextScan={inventory:true,favorites:true,collections:true,local:true,metadata:true,history:false,...(scan.key===c.scope?scan:{}),key:c.scope||scan.key||null,mode:m,enabled:m!=="manual"};
     }
     const writes={[SCANNER_SYNC_CONFIG]:c,[SCANNER_SCAN_CONFIG]:nextScan};
     const j=d[SCANNER_JOB];
@@ -2711,7 +2728,7 @@
     if(!explicit&&now()-(status.lastCheckAt||0)<(c.interval||15)*60000)return {ok:true,skipped:true};
     try{
       if(Number((await getBackoff()).until||0)>now())return {ok:true,skipped:true,message:"Cloud service temporarily in backoff."};
-      await requireScannerScope(c.scope,true);const base=await scannerVault("get",scannerVaultId(c));if(!base)throw Error("Unlock scanner sync with your passphrase on this device.");
+      await (explicit?requireScannerScope(c.scope,true):requireScannerScope(c.scope,false).catch(()=>requireScannerScope(c.scope,true)));const base=await scannerVault("get",scannerVaultId(c));if(!base)throw Error("Unlock scanner sync with your passphrase on this device.");
       const verify=async()=>{await requireScannerScope(c.scope,false);const latest=await getSyncContext(),v=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(v,latest.state)||v.scope!==c.scope||v.role!==c.role||v.personaCorrections!==c.personaCorrections||latest.state.paused||latest.auth.token!==auth.token||!await cloudProviderSelected())throw Error("Scanner sync account or device role changed.");};
       let correctionStatus="",correctionError=false;try{correctionStatus=await syncPersonaCorrections(c,base,verify);}catch(e){correctionError=true;correctionStatus="Persona corrections: "+safeErrorMessage(e);}
       const j=d[SCANNER_JOB],active=j?.key===c.scope&&["queued","running","waiting"].includes(j.phase);
@@ -2856,60 +2873,100 @@
   // collections readers, without the browser background worker or alarm APIs.
   const SCANNER_LAST_SCAN="dsqAndroidScannerLastScanV1";
   let scannerSliceRunning=false;
+  const scannerMetrics={requests:0,success:0,failed:0,requestMs:0,maxRequestMs:0,checkpointPages:0,checkpointRecords:0,checkpointMs:0,restoredPages:0,cacheHits:0,slices:0,sliceMs:0};
+  if(!IS_ANDROID_OPTIONS)window.__dsAndroidScannerMetrics=()=>({...scannerMetrics});
+  let androidScannerModuleLoad=null;
+  async function ensureAndroidScannerRuntime(){
+    if(globalThis.DSQYourStatsScan&&globalThis.DSQYourStatsStorage)return true;
+    if(!androidScannerModuleLoad)androidScannerModuleLoad=(async()=>{
+      const r=await window.flutter_inappwebview.callHandler("dsLoadOptionalQolModule","shared/android-scanner-runtime-v1",String(window.__spicyChatQolAndroidDocumentToken||""));
+      return r?.ok===true&&!!globalThis.DSQYourStatsScan&&!!globalThis.DSQYourStatsStorage;
+    })().finally(()=>{androidScannerModuleLoad=null;});
+    return androidScannerModuleLoad;
+  }
   async function runAndroidScannerSlice(){
+    // Native WebViews share origin locks; even during a foreground handoff
+    // only one scanner can own the account checkpoint journal.
+    if(!syncForeground()||!globalThis.navigator?.locks?.request)return;
+    return navigator.locks.request("dsq-android-shared-scanner-v1",{ifAvailable:true},lock=>lock?runAndroidScannerSliceOwned():undefined);
+  }
+  async function runAndroidScannerSliceOwned(){
     if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||!["0.3.32","0.3.33"].includes(String(window.__spicyChatQolBundledVersion)))return;
     const DS=window.DragonScriptQoL;
-    if(!DS?.readAndroidScanner||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))return;
+    if(!DS?.readAndroidScanner||DS.state?.settings?.enabled===false||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))return;
     const readKeys=[SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB,SCANNER_LAST_SCAN,"dsqSharedScannerCommandV2"];
     const initial=await storageGet(readKeys),preset=initial[SCANNER_SYNC_CONFIG],scan=initial[SCANNER_SCAN_CONFIG];
     if(!preset||!["producer","both","local"].includes(preset.role)||!scannerScope(preset.scope)||scan?.key!==preset.scope||scan.mode==="disabled")return;
-    const get=async k=>(await storageGet([k]))[k],put=async(k,v)=>{if(!await storageSet({[k]:v}))throw Error("Scanner checkpoint was not saved.");};
+    const get=async k=>(await strictStorageGet([k]))[k],put=async(k,v)=>{if(!await storageSet({[k]:v}))throw Error("Scanner checkpoint was not saved.");};
     const scoped=(name,key)=>name+":"+key, uuid=scannerUuid;
     const pause=message=>Object.assign(Error(message),{scanPause:true});
     const scope=preset.scope;
     let j=initial[SCANNER_JOB],stamp=initial[SCANNER_LAST_SCAN]||{},command=initial.dsqSharedScannerCommandV2;
-    let selected=["local","favorites","collections","inventory"].filter(k=>scan[k]!==false);
+    let selected=["local","favorites","collections","inventory","metadata","history"].filter(k=>k==="history"?scan.history===true:scan[k]!==false);
     if(!selected.length)return;
-    scannerSliceRunning=true;
+    scannerSliceRunning=true;const sliceStart=Date.now();scannerMetrics.slices++;
     try{
       if(j?.key!==scope)j=null;
+      const account=await verifiedScannerAccount(false).catch(()=>verifiedScannerAccount(true)).catch(()=>null);if(account?.key!==scope)return;
       if(command?.key===scope&&typeof command.id==="string"&&stamp.command!==command.id){
         if(j&&["pause","cancel"].includes(command.type)){j.phase=command.type==="pause"?"paused":"cancelled";await put(SCANNER_JOB,j);}
         if(j&&command.type==="resume"&&["paused","cancelled","waiting"].includes(j.phase)){j.phase="queued";j.retryAt=0;await put(SCANNER_JOB,j);}
-        if(command.type==="run"&&(!j||["finished","failed","cancelled"].includes(j.phase))){
+        if(command.type==="run"&&j&&["running","queued","waiting","paused"].includes(j.phase)){
+          for(const t of selected.filter(t=>Array.isArray(command.tasks)&&command.tasks.includes(t)))if(!j.tasks[t]||j.tasks[t].state==="partial"||j.tasks[t].state==="error")j.tasks[t]={state:"pending",done:0,total:null};
+          if(j.plan==="quick"&&command.plan==="staged"){j.plan="staged";if(j.tasks.metadata&&selected.includes("metadata"))j.tasks.metadata.state="pending";}
+          j.manual=true;j.phase="queued";j.retryAt=0;await put(SCANNER_JOB,j);
+        }else if(command.type==="run"&&(!j||["finished","failed","cancelled"].includes(j.phase))){
           j=null;
           const tasks=Array.isArray(command.tasks)?command.tasks:selected;
           const supported=selected.filter(t=>tasks.includes(t));
           if(!supported.length){await put("dsqIdleReadStatusV1",{version:2,key:scope,state:"waiting",message:"Selected tasks are not available on Android.",at:Date.now()});await put(SCANNER_LAST_SCAN,{...stamp,command:command.id,force:false});return;}
-          j={version:2,id:crypto.randomUUID(),key:scope,manual:true,plan:["quick","staged"].includes(command.plan)?command.plan:"selected",phase:"queued",createdAt:Date.now(),requests:0,tasks:Object.fromEntries(tasks.filter(t=>supported.includes(t)||["metadata","history"].includes(t)).map(t=>[t,supported.includes(t)?{state:"pending",done:0,total:null}:{state:"partial",done:0,note:"Desktop scanner task unavailable on Android"}]))};
+          j={version:2,id:crypto.randomUUID(),key:scope,manual:true,plan:["quick","staged"].includes(command.plan)?command.plan:"selected",phase:"queued",createdAt:Date.now(),requests:0,tasks:Object.fromEntries(supported.map(t=>[t,{state:"pending",done:0,total:null}]))};
           await put(SCANNER_JOB,j);
         }
-        stamp={...stamp,command:command.id,force:command.type==="run"||command.type==="resume"};await put(SCANNER_LAST_SCAN,stamp);
+        stamp={...stamp,command:command.id,force:!j&&(command.type==="run"||command.type==="resume")};await put(SCANNER_LAST_SCAN,stamp);
       }
       if(j&&["paused","cancelled"].includes(j.phase))return;
+      if(j?.phase==="finished"&&scan.history===true&&scan.mode!=="manual"&&!stamp.force&&Date.now()-(j.fullCompletedAt||j.completedAt||0)<6*3600000){
+        const dirty=(await get(scoped('dsqHistoryInvalidationsV1',scope)))?.rows||{};
+        const last=j.mutationThrough||j.createdAt||0, lastId=j.mutationLastId||"";
+        const eligible=Object.entries(dirty).filter(([id,r])=>uuid(id)&&uuid(r?.bot)&&Number.isSafeInteger(r.at)&&(r.at>last||r.at===last&&id>lastId)).sort((a,b)=>a[1].at-b[1].at||a[0].localeCompare(b[0])).slice(0,30);
+        if(eligible.length&&Date.now()-(j.completedAt||0)>60000){
+          const end=eligible.at(-1);j={version:2,id:crypto.randomUUID(),key:scope,manual:false,plan:"targeted",phase:"queued",createdAt:Date.now(),requests:0,mutationThrough:end[1].at,mutationLastId:end[0],fullCompletedAt:j.fullCompletedAt||j.completedAt,targetedRows:eligible.map(([id,r])=>({id,character_id:r.bot})),tasks:{history:{state:"pending",done:0,total:eligible.length}}};
+          await put(SCANNER_JOB,j);
+        }
+      }
       if(!j||["finished","failed"].includes(j.phase)){
-        if(!stamp.force&&(scan.mode==="manual"||j?.completedAt&&Date.now()-j.completedAt<6*3600000))return;
+        if(!stamp.force&&(scan.mode==="manual"||j?.completedAt&&Date.now()-(j.fullCompletedAt||j.completedAt)<6*3600000))return;
         j={version:2,id:crypto.randomUUID(),key:scope,manual:stamp.force===true,phase:"queued",createdAt:Date.now(),requests:0,tasks:Object.fromEntries(selected.map(t=>[t,{state:"pending",done:0,total:null}]))};
-        await put(SCANNER_JOB,j);await put(SCANNER_LAST_SCAN,{...stamp,force:false});
+        await put(SCANNER_JOB,j);stamp={...stamp,force:false};await put(SCANNER_LAST_SCAN,stamp);
       }
       if(j.retryAt>Date.now())return;
+      for(const [t,v] of Object.entries(j.tasks||{}))if(!selected.includes(t)&&!["complete","partial","error"].includes(v.state)){v.state="partial";v.note="Device permission disabled; checkpoint retained.";}
       selected=selected.filter(t=>Object.hasOwn(j.tasks,t));
       const start=Date.now();let requests=0;
-      const account=await verifiedScannerAccount(false).catch(()=>verifiedScannerAccount(true));if(account.key!==scope)throw pause("Native account changed; scanner paused.");
       const accountId=await DS.readPersonaHistoryAccount({cachedOnly:true});
       if(!accountId)throw pause("Verify the native account before scanning.");
-      const guard=async()=>{
-        const current=await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB]);
+      const owned=async()=>{
+        const current=await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB,"dsqSharedScannerCommandV2"]);
         const p=current[SCANNER_SYNC_CONFIG],job=current[SCANNER_JOB];
-        if(!syncForeground()||p?.role!==preset.role||p.scope!==scope||current[SCANNER_SCAN_CONFIG]?.key!==scope||current[SCANNER_SCAN_CONFIG]?.mode==="disabled"||job?.id!==j.id||["paused","cancelled"].includes(job.phase)||DS.state?.chatExportLock?.active||DS.nativeGenerationActivityObserved?.()||DS.chatAutomationWorkObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))throw pause("Scanner paused while chat or device settings change.");
-        if(requests>=4||Date.now()-start>35000)throw pause("Foreground slice checkpointed; continuing at the next scheduled check.");
+        if(!syncForeground()||DS.state?.settings?.enabled===false||p?.role!==preset.role||p.scope!==scope||current[SCANNER_SCAN_CONFIG]?.key!==scope||current[SCANNER_SCAN_CONFIG]?.mode==="disabled"||job?.id!==j.id||["paused","cancelled"].includes(job.phase)||DS.state?.chatExportLock?.active||DS.nativeGenerationActivityObserved?.()||DS.chatAutomationWorkObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))throw pause("Scanner paused while chat or device settings change.");
+        const pending=current.dsqSharedScannerCommandV2;
+        if(pending?.key===scope&&pending.id!==stamp.command)throw pause("Scanner command changed; checkpoint retained.");
         if((await verifiedScannerAccount(false)).key!==scope)throw pause("Native account changed; scanner paused.");
+        return current[SCANNER_SCAN_CONFIG];
       };
-      async function persist(job){const current=await get(SCANNER_JOB);if(current?.id!==job.id||["paused","cancelled"].includes(current.phase))throw pause("Scanner changed; checkpoint retained.");await put(SCANNER_JOB,job);}
+      const guard=async()=>{await owned();if(requests>=4||Date.now()-start>35000)throw pause("Foreground slice checkpointed; continuing at the next scheduled check.");};
+      async function persist(job){await owned();const current=await get(SCANNER_JOB);if(current?.id!==job.id||["paused","cancelled"].includes(current.phase))throw pause("Scanner changed; checkpoint retained.");await put(SCANNER_JOB,job);}
       const setTask=(job,t,patch)=>Object.assign(job.tasks[t],patch);
       const report=(phase,message)=>put("dsqIdleReadStatusV1",{version:2,key:scope,jobId:j.id,state:phase,message,at:Date.now(),tasks:j.tasks,requests:j.requests});
       const progress=async(job,t,patch)=>{setTask(job,t,patch);await persist(job);await report("running","Scanning "+t+"…");};
-      const read=async(action,extra={})=>{await guard();if(requests)await new Promise(r=>setTimeout(r,1200));await guard();requests++;j.requests++;const r=await DS.readAndroidScanner(action,{...extra,accountId,scope});if(!r?.ok)throw pause(r?.error||"Native scanner read unavailable.");return r;};
+      const read=async(action,extra={},taskOverride=null)=>{
+        const task=taskOverride||(action==="history"?"history":action==="botMetadata"?"metadata":action==="favoritePage"?"favorites":["collections","collectionMembers"].includes(action)?"collections":"inventory");
+        const allowed=async()=>{const c=await owned();if(task==="history"?c.history!==true:c[task]===false)throw pause("Device task permission changed.");};
+        await guard();if(requests)await new Promise(r=>setTimeout(r,1200));await guard();await allowed();requests++;j.requests++;scannerMetrics.requests++;
+        const at=Date.now();try{const r=await DS.readAndroidScanner(action,{...extra,accountId,scope});await allowed();if(!r?.ok){const message=r?.error||"Native scanner read unavailable.";if(action==="botMetadata"&&/HTTP (404|410)\b|^Character identity unavailable$/.test(message))throw Object.assign(Error(message),{metadataUnavailable:true});throw pause(message);}scannerMetrics.success++;return r;}
+        catch(e){scannerMetrics.failed++;throw e;}finally{const ms=Date.now()-at;scannerMetrics.requestMs+=ms;scannerMetrics.maxRequestMs=Math.max(scannerMetrics.maxRequestMs,ms);}
+      };
       function idsOf(ids,limit=150000){if(!Array.isArray(ids)||ids.length>limit||ids.some(x=>!uuid(x)))throw Error('Unverified ID list');const out=ids.map(x=>x.toLowerCase());if(new Set(out).size!==out.length)throw Error('Duplicate native IDs');return out;}
       async function inventory(j,read,guard){
        const k=scoped('dsqScannerInventoryV2',j.key),old=await get(k);let s=old?.jobId===j.id?old:{version:2,jobId:j.id,outer:'',seeds:null,i:0,inner:'',outerSeen:[],innerSeen:[],bots:{},conversations:{},visited:0,finished:false};
@@ -2921,7 +2978,7 @@
        if(collectPersona&&!s.personaRows)s.personaRows=old?.personaRows&&typeof old.personaRows==='object'?old.personaRows:{};
        if(!collectPersona&&old?.personaRows&&!s.personaRows)s.personaRows=old.personaRows;
        let personaRowCount=Object.keys(s.personaRows||{}).length;
-       const save=async()=>{s.checkedAt=Date.now();await put(k,s);await progress(j,'inventory',{done:s.visited,bots:Object.keys(s.bots).length,note:s.finished?'Native inventory complete':'Conversation identities discovered; message contents not read'});};
+       const save=async()=>{await owned();s.checkedAt=Date.now();await put(k,s);await publishInventoryUsage(scope);await progress(j,'inventory',{done:s.visited,bots:Object.keys(s.bots).length,note:s.finished?'Native inventory complete':'Conversation identities discovered; message contents not read'});};
        const pageBudget=j.manual?12:5;let slicePages=0;while(!s.finished&&slicePages<pageBudget){await guard();
         if(!s.seeds){slicePages++;const r=await read('list',{cursor:s.outer});if(!Array.isArray(r.rows)||r.rows.length>100)throw Error('Invalid conversation inventory page');s.seeds=r.rows.map(r=>normalize(r));s.i=0;if(!s.seeds.length){s.finished=true;break;}await save();}
         if(s.i>=s.seeds.length){if(s.seeds.length<100){s.finished=true;break;}const next=s.seeds.at(-1).character_id;if(next===s.outer||s.outerSeen.includes(next))throw Error('Conversation inventory cursor repeated');s.outerSeen.push(next);s.outer=next;s.seeds=null;await save();continue;}
@@ -2982,11 +3039,62 @@
        const localCounts={reviews:reviews.length,blockedBrowserWide:ids.length,explicitManualBlocks:explicit,laterBrowserWide:Array.isArray(data.laterBots?.ids)?data.laterBots.ids.length:0,openedBrowserWide:Object.keys(data.openedChatMeta||{}).length};
        await put(scoped('dsqScannerLocalEvidenceV2',j.key),{version:2,checkedAt:Date.now(),...localCounts});setTask(j,'local',{state:'complete',done:reviews.length,note:reviews.length+' private chatbot reviews; '+ids.length+' browser-wide blocked IDs ('+explicit+' explicitly manual). No unrelated negative learning.'});
       }
+      async function metadata(j,read,guard){
+        const k=scoped("dsqScannerMetadataV2",scope),old=await get(k);
+        let m=old?.version===2?old:{version:2,rows:{},unavailable:{}};
+        if(m.jobId!==j.id){const inv=await get(scoped("dsqScannerInventoryV2",scope)),fav=await get(scoped("dsqIdleFavoritesV1",scope)),coll=await get(scoped("dsqScannerCollectionsV2",scope)),reviews=await get(scoped("dsqPrivateReviewsV1",scope));
+          m={...m,jobId:j.id,index:0,ids:[...new Set([...Object.values(reviews?.records||{}).filter(r=>r.kind==="chatbot").map(r=>r.id),...(fav?.ids||[]),...Object.keys(inv?.bots||{}),...(coll?.rows||[]).flatMap(c=>c.verified?c.ids:[])].filter(uuid).map(id=>id.toLowerCase()))].slice(0,50000)};
+        }
+        const total=j.plan==="quick"?Math.min(20,m.ids.length):m.ids.length;
+        while(m.index<total){await guard();const id=m.ids[m.index],prior=m.rows[id];
+          if((prior?.nativeVerifiedAt&&Date.now()-prior.nativeVerifiedAt<7*86400000)||Date.now()-(m.unavailable?.[id]||0)<86400000){scannerMetrics.cacheHits++;m.index++;if(m.index<total&&m.index%32!==0)continue;}
+          else{
+            try{const r=await read("botMetadata",{botId:id});m.rows[id]={...prior,id,name:scannerText(r.name,200),title:scannerText(r.title,200),nativeVerifiedAt:Date.now()};}
+            catch(e){if(!e.metadataUnavailable)throw e;(m.unavailable||={})[id]=Date.now();}
+            m.index++;
+          }
+          m.checkedAt=Date.now();await owned();await put(k,m);await publishInventoryUsage(scope);await progress(j,"metadata",{done:m.index,total});
+        }
+        setTask(j,"metadata",{state:"complete",done:m.index,total,note:"Verified native names and titles; unavailable metadata not inferred."});
+      }
+      async function history(j,read,guard){
+        if((await owned()).history!==true)throw pause("Deep history permission disabled.");
+        if(!await ensureAndroidScannerRuntime())throw Error("Reviewed shared history runtime unavailable for this QoL version.");
+        const k=scoped("dsqIdleScanV1",scope),previous=await get(k);
+        let state=previous?.jobId===j.id?previous:DSQYourStatsScan.initial();
+        if(state!==previous&&j.targetedRows?.length){state.targeted=true;state.seeds=j.targetedRows;}
+        state.jobId=j.id;
+        if(state.finished){setTask(j,"history",{state:state.partial?"partial":"complete",done:state.visited,total:state.visited});return;}
+        const lane="shared";
+        const usage=new Map(),cloneIdentities=new Set();
+        const ancestry=await get(scoped("dsqCloneAncestryV1",scope));
+        if(ancestry?.version===1)for(const r of Object.values(ancestry.rows||{}))if(r.sourceEvidence==="explicit-native-clone-receipt"&&uuid(r.source)&&uuid(r.destination)&&cloneIdentities.size<1000){cloneIdentities.add(r.source);cloneIdentities.add(r.destination);}
+        const invalidations=(await get(scoped("dsqHistoryInvalidationsV1",scope)))?.rows||{};
+        const store=await DSQYourStatsStorage.open({enabled:true,accountKey:scope});
+        // Native consent/ownership checked immediately before each durable write.
+        const checkedStore={...store,putBatch:async input=>{if((await owned()).history!==true)throw pause("Deep history permission disabled.");return store.putBatch(input);},
+          checkpointAppend:async(...args)=>{if((await owned()).history!==true)throw pause("Deep history permission disabled.");return store.checkpointAppend(...args);},
+          checkpointClear:async(...args)=>{if((await owned()).history!==true)throw pause("Deep history permission disabled.");return store.checkpointClear(...args);}};
+        try{
+          await DSQYourStatsScan.scan({state,read:(action,extra)=>read(action,extra,"history"),store:checkedStore,storage:DSQYourStatsStorage,checkpointLane:lane,resume:{},maxBots:6,invalidations,cloneIdentities,
+            check:()=>{if(!syncForeground())throw pause("Scanner backgrounded; committed pages retained.");},
+            pageProgress:info=>{if(info.restored)scannerMetrics.restoredPages+=info.pages;else{scannerMetrics.checkpointPages++;scannerMetrics.checkpointMs+=info.checkpointMs||0;}scannerMetrics.checkpointRecords=Math.max(scannerMetrics.checkpointRecords,info.records||0);},
+            completeProgress:snap=>{if(snap.complete&&snap.attribution==="verified-native"){const old=usage.get(snap.botId)||{user:0,personaUse:{}};usage.set(snap.botId,{user:Math.max(old.user,snap.totals.user||0),personaUse:mergePersonaUse(old.personaUse,snap.nativeFeatures?.personas)});}},
+            checkpoint:async value=>{
+              if((await owned()).history!==true)throw pause("Deep history permission disabled.");
+              // Publish only aggregate verified usage, never message content.
+              if(usage.size){const uk=scoped("dsqForYouUsageV1",scope),old=await get(uk),map=new Map((old?.bots||[]).map(r=>[r.id,r]));for(const [id,v] of usage){const r=map.get(id)||{id};map.set(id,{...r,userMessageCount:Math.max(r.userMessageCount||0,v.user),personaUse:mergePersonaUse(r.personaUse,v.personaUse),usageEvidence:"verified native history lower bound"});}await put(uk,{...old,version:1,checkedAt:Date.now(),bots:[...map.values()]});usage.clear();}
+              await put(k,value);await progress(j,"history",{done:value.visited,bots:value.bots,stored:value.stored,skipped:value.skipped,note:"Verified histories; durable compact checkpoints."});
+            }});
+        }finally{store.close();}
+        if(state.finished)setTask(j,"history",{state:state.partial?"partial":"complete",done:state.visited,total:state.visited});
+        else throw pause("History slice checkpointed.");
+      }
       function mergePersonaUse(a,b){const out={};for(const source of [a,b])for(const [id,n] of Object.entries(source||{}))if(uuid(id)&&Number.isSafeInteger(n)&&n>0&&(Object.hasOwn(out,id)||Object.keys(out).length<100))out[id]=Math.max(out[id]||0,n);return out;}
       async function publishInventoryUsage(key){
        const inv=await get(scoped('dsqScannerInventoryV2',key));if(!inv)return;
        const meta=await get(scoped('dsqScannerMetadataV2',key)),usageKey=scoped('dsqForYouUsageV1',key),prior=await get(usageKey);if(prior?.inventoryCheckedAt===inv.checkedAt&&prior?.metadataCheckedAt===(meta?.checkedAt||0))return;const map=new Map((prior?.bots||[]).filter(r=>uuid(r.id)).map(r=>[r.id,r]));
-       for(const r of Object.values(inv.bots||{})){const old=map.get(r.id)||{},m=meta?.rows?.[r.id]||{};map.set(r.id,{...old,id:r.id,name:m.name||r.name||old.name,title:m.title||r.title||old.title,creator:m.creator||old.creator,tags:m.tags||old.tags,userMessageCount:Math.max(old.userMessageCount||0,r.userMessageCount||0),conversationCount:r.conversationCount,confirmedUse:r.confirmedUse,personaUse:mergePersonaUse(old.personaUse,r.personaUse),usageEvidence:'native inventory lower bound'});}
+       for(const r of Object.values(inv.bots||{})){const old=map.get(r.id)||{},m=meta?.rows?.[r.id]||{};map.set(r.id,{...old,id:r.id,name:m.name||r.name||old.name,title:m.title||r.title||old.title,creator:m.creator||old.creator,tags:m.tags||old.tags,userMessageCount:Math.max(old.userMessageCount||0,r.userMessageCount||0),conversationCount:inv.finished?r.conversationCount:Math.max(old.conversationCount||0,r.conversationCount||0),confirmedUse:inv.finished?r.confirmedUse:Math.max(old.confirmedUse||0,r.confirmedUse||0),personaUse:mergePersonaUse(old.personaUse,r.personaUse),usageEvidence:'native inventory lower bound'});}
        await put(usageKey,{version:1,checkedAt:Date.now(),complete:inv.finished===true,inventoryCheckedAt:inv.checkedAt,metadataCheckedAt:meta?.checkedAt||0,rows:inv.visited||0,bots:[...map.values()]});
       }
 
@@ -2999,13 +3107,15 @@
           else if(t==="favorites")await favorites(j,read,guard);
           else if(t==="collections")await collections(j,read,guard);
           else if(t==="inventory")await inventory(j,read,guard);
+          else if(t==="metadata")await metadata(j,read,guard);
+          else if(t==="history")await history(j,read,guard);
           await persist(j);
         }catch(e){if(e.scanPause)throw e;setTask(j,t,{state:"error",note:safeErrorMessage(e)});await persist(j);}
       }
-      if(j.tasks.inventory){await guard();await publishInventoryUsage(scope);}
+      if(j.tasks.inventory||j.tasks.metadata){await owned();await publishInventoryUsage(scope);}
       j.phase=Object.values(j.tasks).every(t=>["complete","partial","error"].includes(t.state))?"finished":"waiting";
-      if(j.phase==="finished")j.completedAt=Date.now();
-      await persist(j);await report(j.phase,j.phase==="finished"?"Android scanner finished; metadata enrichment and deep history remain desktop-only.":"Scanner checkpoint saved.");
+      if(j.phase==="finished"){j.completedAt=Date.now();if(j.plan!=="targeted")j.fullCompletedAt=j.completedAt;}
+      await persist(j);await report(j.phase,j.phase==="finished"?"Android scanner finished; check individual task results.":"Scanner checkpoint saved.");
     }catch(e){
       // Only mutate this job, never a replacement or explicitly paused job.
       if(j&&syncForeground()){
@@ -3015,7 +3125,7 @@
           await put("dsqIdleReadStatusV1",{version:2,key:scope,jobId:j.id,state:"waiting",message:safeErrorMessage(e),tasks:j.tasks,at:Date.now(),requests:j.requests});
         }
       }
-    }finally{scannerSliceRunning=false;}
+    }finally{scannerSliceRunning=false;scannerMetrics.sliceMs+=Date.now()-sliceStart;}
   }
 
 
@@ -3128,9 +3238,14 @@
         const scanBefore=(await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB]));
         const scanPreset=scanBefore[SCANNER_SYNC_CONFIG];
         const scanScheduled=scanPreset&&["producer","both","local"].includes(scanPreset.role)&&scanBefore[SCANNER_SCAN_CONFIG]?.mode!=="disabled";
-        const scanDelay=scanScheduled?5*60000:Infinity;
+        let scanDelay=scanScheduled?5*60000:Infinity;
         nextDelay=Math.min(nextDelay,scanDelay);
-        try { if(scanScheduled)await runAndroidScannerSlice(); } catch (_) {}
+        try { if(scanScheduled){
+          await runAndroidScannerSlice();
+          const job=(await storageGet([SCANNER_JOB]))[SCANNER_JOB];
+          if(job?.key===scanPreset.scope&&["queued","running","waiting"].includes(job.phase))scanDelay=Math.max(15000,Math.min(60000,(job.retryAt||0)-Date.now()));
+          nextDelay=Math.min(nextDelay,scanDelay);
+        }} catch (_) {}
         if (!syncForeground() || !state.accountId || !auth.token || state.paused || state.automatic === false) return;
         const scanner=(await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SYNC_STATUS]));
         const config=scanner[SCANNER_SYNC_CONFIG];

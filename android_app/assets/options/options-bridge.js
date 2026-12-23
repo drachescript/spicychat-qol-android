@@ -2521,6 +2521,9 @@
       }
       const localKeys = [...NAMES, DEVICE_PREFS_KEY, LIST_LEDGER_KEY, REVISION_KEY, GRANULAR_PREFIX+"blockedBotIds",GRANULAR_PREFIX+"blockedBotNames"];
       const local = await storageGet(localKeys);
+      const latestAuditContext=await getStateAndAuth();
+      if(latestAuditContext.state.accountId!==state.accountId||latestAuditContext.state.deviceId!==state.deviceId||
+        latestAuditContext.auth.token!==auth.token)throw Error("Sync account or device changed during audit; retry.");
       const prefs = local.qolSyncDevicePrefsV1 || {};
       const ledger = local.qolSyncListLedgerV1 || {};
       let pendingParts = 0;
@@ -2544,9 +2547,23 @@
         summary.lastObservedMembers=ledger.lastIds?.[scope]?.length??null;
         const merged=new Map(best[scope]);
         for(const [id,op] of own)if(validJournalOp(op))merged.set(id,chooseListOp(merged.get(id),op));
-        const actualIds=new Set(listIds(localValue,scope));
-        if(scope==="blockedBots")for(const id of listIds({ids:local[GRANULAR_PREFIX+"blockedBotIds"],names:local[GRANULAR_PREFIX+"blockedBotNames"]},scope))actualIds.add(id);
-        summary.proposedRemovals=[...actualIds].filter(id=>merged.get(id)?.[1]===0).length;
+        const actualIds=new Set(listIds(localValue,scope)), localOps=new Map(own);
+        summary.primaryMembers=actualIds.size;
+        if(scope==="blockedBots"){
+          const mirrorIds=new Set(listIds({ids:local[GRANULAR_PREFIX+"blockedBotIds"],names:local[GRANULAR_PREFIX+"blockedBotNames"]},scope));
+          summary.mirrorMembers=mirrorIds.size;
+          summary.mirrorOnly=[...mirrorIds].filter(id=>!actualIds.has(id)).length;
+          summary.primaryOnly=[...actualIds].filter(id=>!mirrorIds.has(id)).length;
+          summary.mirrorPresent=Array.isArray(local[GRANULAR_PREFIX+"blockedBotIds"])&&Array.isArray(local[GRANULAR_PREFIX+"blockedBotNames"]);
+          for(const id of mirrorIds)actualIds.add(id);
+        }
+        const proposed=[...actualIds].filter(id=>merged.get(id)?.[1]===0);
+        summary.proposedRemovals=proposed.length;
+        summary.remoteOnlyTombstones=proposed.filter(id=>best[scope].get(id)?.[1]===0&&localOps.get(id)?.[1]!==0).length;
+        summary.localOnlyTombstones=proposed.filter(id=>localOps.get(id)?.[1]===0&&best[scope].get(id)?.[1]!==0).length;
+        summary.bothTombstones=proposed.filter(id=>localOps.get(id)?.[1]===0&&best[scope].get(id)?.[1]===0).length;
+        summary.localJournalMissing=[...actualIds].filter(id=>!validJournalOp(localOps.get(id))).length;
+        summary.localJournalMissingFromList=(ledger.lastIds?.[scope]||[]).filter(id=>!actualIds.has(id)).length;
         summary.unaccountedLocal=[...actualIds].filter(id=>!validJournalOp(merged.get(id))).length;
         summary.cloudOnlyAdditions=[...merged].filter(([id,op])=>op?.[1]===1&&!actualIds.has(id)).length;
         summary.quarantine=scopeQuarantines.get(scope)||null;
@@ -2804,7 +2821,7 @@
       if(!["background","idle","custom","manual"].includes(m))m="background";
       // Native Android schedules bounded slices only in the foreground.
       if(m!=="manual")m="background";
-      nextScan={inventory:true,favorites:true,collections:true,local:true,metadata:true,history:false,...scan,key:c.scope||scan.key||null,mode:m,enabled:m!=="manual",history:false,metadata:false};
+      nextScan={inventory:true,favorites:true,collections:true,local:true,metadata:true,history:false,...(scan.key===c.scope?scan:{}),key:c.scope||scan.key||null,mode:m,enabled:m!=="manual"};
     }
     const writes={[SCANNER_SYNC_CONFIG]:c,[SCANNER_SCAN_CONFIG]:nextScan};
     const j=d[SCANNER_JOB];

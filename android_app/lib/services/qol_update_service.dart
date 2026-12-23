@@ -99,6 +99,7 @@ class QolUpdateService extends ChangeNotifier {
     'content/translation.js',
     'content/lorebook-tags.js',
     'content/chat-history-navigator.js',
+    'content/card-workflow.js',
   };
   static const Set<String> androidUnavailableOptionalModules = <String>{
     // DS_ANDROID_031_RELIABILITY_V1: SCT is desktop only; preserve saved preferences.
@@ -136,6 +137,11 @@ class QolUpdateService extends ChangeNotifier {
           (relative == 'content/creation-bulk-input.js' && hash == '40bfec5230df138e4a2337574e22c883b267315c')) {
         return null;
       }
+    }
+    if (relative == 'content/card-workflow.js') {
+      final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
+      final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      return hash == '4b788cc91dd34f2e8a9db6c9e7f8c2d5e35a2c21' ? null : 'unreviewed mobile card-density source';
     }
     if (relative == 'content/persona-reader.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));

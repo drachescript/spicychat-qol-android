@@ -248,6 +248,14 @@ Map<String, String> encodeNativeLargeReplacements(Map<String, dynamic> values) {
       removed: removed, count: records.values.whereType<Map>().length);
 }
 
+String _decodeColdScannerEnvelope(Map<String,String> input) {
+  final envelope = jsonDecode(File(input['path']!).readAsStringSync());
+  if (envelope is! Map || envelope['key'] != input['key'] || envelope['value'] is! String) {
+    throw StateError('Saved scanner record unavailable');
+  }
+  return envelope['value'] as String;
+}
+
 /// Persistent storage backing the Android chrome.storage.local bridge.
 ///
 /// Small values stay in SharedPreferences. Larger JSON/string values use one
@@ -280,12 +288,54 @@ class SettingsService extends ChangeNotifier {
   };
 
   static bool _durableScannerKey(String key) =>
-      const {'dsqScannerSyncConfigV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
-      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:'].any((prefix) => key.startsWith(prefix));
+      const {'dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
+      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
   final Map<String, String> _largeStringValues = <String, String>{};
+  // Only durable, account-scoped scanner data is eligible. Keep saved lists,
+  // credentials, settings and arbitrary extension data on their existing path.
+  final Set<String> _coldScannerKeys = <String>{};
+  static bool _coldScannerKey(String key) => const [
+    'dsqScannerInventoryV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:',
+    'dsqScannerImportedV1:', 'dsqScannerCollectionsV2:', 'dsqIdleFavoritesV1:'
+  ].any((prefix) => key.startsWith(prefix));
+  bool _hasLargeValue(String key) => _largeStringValues.containsKey(key) || _coldScannerKeys.contains(key);
+  void _rememberLargeValue(String key, String value) {
+    if (_coldScannerKey(key) && (value.length >= 1024 * 1024 || !_canReuseProjection)) {
+      _largeStringValues.remove(key);
+      _coldScannerKeys.add(key);
+    } else {
+      _coldScannerKeys.remove(key);
+      _largeStringValues[key] = value;
+    }
+  }
+  void _evictScannerRawCache() {
+    for (final key in _largeStringValues.keys.where(_coldScannerKey).toList()) {
+      _largeStringValues.remove(key);
+      _coldScannerKeys.add(key);
+    }
+  }
+  String _decodeColdScanner(String key, String raw) {
+    final envelope = jsonDecode(raw);
+    if (envelope is! Map || envelope['key'] != key || envelope['value'] is! String) {
+      throw StateError('Saved scanner record unavailable');
+    }
+    return envelope['value'] as String;
+  }
+  String _readColdScannerSync(String key) =>
+      _decodeColdScanner(key, _largeFileForKey(key)!.readAsStringSync());
+  Future<Object?> _readStorageRaw(String key) async {
+    if (!_coldScannerKeys.contains(key)) return _authoritativeRaw(key);
+    _requireCloudKeyAvailable(key);
+    if (_uncertainRemovals.contains(key)) throw StateError('Storage removal unconfirmed');
+    final file = _largeFileForKey(key);
+    if (file == null) throw StateError('Saved scanner record unavailable');
+    // No cache repopulation. A racing write is detected by the projection
+    // revision guard; failed reads never become empty values.
+    return compute(_decodeColdScannerEnvelope, <String,String>{'key':key,'path':file.path});
+  }
   final Map<String, Object?> _memoryFallback = <String, Object?>{};
   bool _largeStorageReadIncomplete = false;
   final Set<String> _uncertainRemovals = <String>{};
@@ -298,6 +348,7 @@ class SettingsService extends ChangeNotifier {
     _projectionReuse.clear();
     _countCacheEpoch++;
     if (!foreground) {
+      _evictScannerRawCache();
       _qolCountCache.clear();
       _nativeByteCounts.clear();
     }
@@ -326,6 +377,7 @@ class SettingsService extends ChangeNotifier {
       _projectionClock.elapsedMilliseconds < _projectionPressureUntil ? 1 : 4;
   void noteAndroidMemoryPressure() {
     _projectionPressureUntil = _projectionClock.elapsedMilliseconds + 120000;
+    _evictScannerRawCache();
     _projectionReuse.clear();
     _countCacheEpoch++;
     _qolCountCache.clear();
@@ -334,7 +386,7 @@ class SettingsService extends ChangeNotifier {
   String get androidProjectionSummary => '${_readFlights.summary}; '
       'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
       'largestInputChars=$_largestProjectionInput; largestOutputChars=$_largestProjectionOutput; '
-      'cachedRawLargeKeys=${_largeStringValues.length}; '
+      'cachedRawLargeKeys=${_largeStringValues.length}; coldScannerKeys=${_coldScannerKeys.length}; '
       'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
       'memoryFallbackKeys=${_memoryFallback.length}; countCacheKeys=${_qolCountCache.length}; readFlightLimit=$_readFlightLimit; '
       'completedProjectionHits=${_projectionReuse.hits}; completedProjectionChars=${_projectionReuse.chars}; '
@@ -359,7 +411,7 @@ class SettingsService extends ChangeNotifier {
   AppSettings get settings => _settings;
   bool get persistentStorageAvailable => _prefs != null;
   bool get largeStorageAvailable => _largeStorageDir != null;
-  int get largeStorageKeyCount => _largeStringValues.length;
+  int get largeStorageKeyCount => _largeStringValues.length + _coldScannerKeys.length;
 
   Future<void> init() async {
     try {
@@ -400,7 +452,7 @@ class SettingsService extends ChangeNotifier {
             _largeStorageReadIncomplete = true;
             continue;
           }
-          _largeStringValues[key] = value;
+          _rememberLargeValue(key, value);
         } catch (e) {
           _largeStorageReadIncomplete = true;
           debugPrint(
@@ -424,6 +476,7 @@ class SettingsService extends ChangeNotifier {
       _largeStorageReadIncomplete = true;
       _largeStorageDir = null;
       _largeStringValues.clear();
+      _coldScannerKeys.clear();
     }
   }
 
@@ -468,7 +521,7 @@ class SettingsService extends ChangeNotifier {
         if (cloudTransaction || AndroidCloudTransaction.allowedKeys.contains(key) || _durableScannerKey(key)) 'verify': 'true',
       }));
 
-      _largeStringValues[key] = value;
+      _rememberLargeValue(key, value);
       _markAndroidChanged(key);
       _memoryFallback.remove(key);
       try {
@@ -483,6 +536,7 @@ class SettingsService extends ChangeNotifier {
 
   Future<void> _removeLargeValue(String key) async {
     _largeStringValues.remove(key);
+    _coldScannerKeys.remove(key);
     final file = _largeFileForKey(key);
     if (file == null) return;
     try {
@@ -505,7 +559,7 @@ class SettingsService extends ChangeNotifier {
 
     var migrated = 0;
     for (final key in keys) {
-      if (_largeStringValues.containsKey(key)) continue;
+      if (_hasLargeValue(key)) continue;
       Object? raw;
       try {
         raw = prefs.get(key);
@@ -526,6 +580,7 @@ class SettingsService extends ChangeNotifier {
 
   Object? _rawGet(String key) {
     _requireCloudKeyAvailable(key);
+    if (_coldScannerKeys.contains(key)) return _readColdScannerSync(key);
     if (_largeStringValues.containsKey(key)) {
       return _largeStringValues[key];
     }
@@ -566,6 +621,7 @@ class SettingsService extends ChangeNotifier {
       throw StateError('Native storage backing store unavailable');
     }
     if (_uncertainRemovals.contains(key)) throw StateError('Storage removal unconfirmed');
+    if (_coldScannerKeys.contains(key)) return _readColdScannerSync(key);
     if (_largeStringValues.containsKey(key)) return _largeStringValues[key];
     if (_integrityListKeys.contains(key) && _memoryFallback.containsKey(key)) {
       throw StateError('Critical list storage not durable');
@@ -587,7 +643,7 @@ class SettingsService extends ChangeNotifier {
     if (prefs == null || _largeStorageDir == null || _largeStorageReadIncomplete || _uncertainRemovals.isNotEmpty) {
       throw StateError('Complete storage key inventory unavailable');
     }
-    return <String>{...prefs.getKeys(), ..._largeStringValues.keys,
+    return <String>{...prefs.getKeys(), ..._largeStringValues.keys, ..._coldScannerKeys,
       ..._memoryFallback.keys}.toList()..sort();
   }
 
@@ -610,12 +666,12 @@ class SettingsService extends ChangeNotifier {
     try {
       return <String>{
         ...?_prefs?.getKeys(),
-        ..._largeStringValues.keys,
+        ..._largeStringValues.keys, ..._coldScannerKeys,
         ..._memoryFallback.keys,
       };
     } catch (_) {
       return <String>{
-        ..._largeStringValues.keys,
+        ..._largeStringValues.keys, ..._coldScannerKeys,
         ..._memoryFallback.keys,
       };
     }
@@ -987,7 +1043,7 @@ class SettingsService extends ChangeNotifier {
       await _writePrefsValue(key, value);
       // Only discard the previous large copy after the replacement value has
       // been committed to the small-value backend.
-      if (_largeStringValues.containsKey(key)) {
+      if (_hasLargeValue(key)) {
         await _removeLargeValue(key);
       }
     } catch (e) {
@@ -1018,6 +1074,7 @@ class SettingsService extends ChangeNotifier {
       throw StateError('Storage removal not confirmed');
     }
     _largeStringValues.remove(key);
+    _coldScannerKeys.remove(key);
     _memoryFallback.remove(key);
     _qolCountCache.remove(key);
     _nativeByteCounts.remove(key);
@@ -1055,7 +1112,8 @@ class SettingsService extends ChangeNotifier {
     final keyList = requested ?? (_allKeys().toList()..sort());
 
     for (final key in keyList) {
-      final raw = _integrityListKeys.contains(key) ? _authoritativeRaw(key) : _rawGet(key);
+      final raw = _coldScannerKeys.contains(key) ? await _readStorageRaw(key) :
+          (_integrityListKeys.contains(key) ? _authoritativeRaw(key) : _rawGet(key));
       if (raw != null) {
         result[key] = _decodeStoredValue(raw);
       } else if (keys is Map && keys.containsKey(key)) {
@@ -1102,7 +1160,8 @@ class SettingsService extends ChangeNotifier {
     final defaults = <String, dynamic>{};
     var chars = 0;
     for (final key in keyList) {
-      final value = _authoritativeRaw(key);
+      final value = await _readStorageRaw(key);
+      if (!current()) throw const AndroidReadCanceled('storage-changed');
       if (value != null) {
         raw[key] = value;
         if (value is String) chars += value.length;
@@ -1549,10 +1608,10 @@ class SettingsService extends ChangeNotifier {
     if (_prefs == null || _largeStorageDir == null) {
       throw StateError('Native record storage unavailable');
     }
-    if (!_largeStringValues.containsKey(key) && await _largeFileForKey(key)!.exists()) {
+    if (!_hasLargeValue(key) && await _largeFileForKey(key)!.exists()) {
       throw StateError('Saved record file unavailable');
     }
-    return _authoritativeRaw(key);
+    return _readStorageRaw(key);
   }
 
   Future<String> storageLargeValuesJson(dynamic keys, {bool Function()? isCurrent}) async {
@@ -1691,12 +1750,13 @@ class SettingsService extends ChangeNotifier {
         final keys = obj.keys.toList(growable: false);
         // Compare committed raw values first. Unchanged large Favorites
         // projections need no decode, re-encode or JS old/new callback.
-        Object? raw(String key) => _integrityListKeys.contains(key) ? _authoritativeRaw(key) : _rawGet(key);
-        final before = {for (final key in keys) key: raw(key)};
+        Future<Object?> raw(String key) async => _coldScannerKeys.contains(key) ? _readStorageRaw(key) :
+            (_integrityListKeys.contains(key) ? _authoritativeRaw(key) : _rawGet(key));
+        final before = {for (final key in keys) key: await raw(key)};
         await _storageSetUnlocked(obj);
         final changes = <String, dynamic>{};
         for (final key in keys) {
-          final committed = raw(key);
+          final committed = await raw(key);
           if (before[key] == committed) continue;
           final previous = _decodeStoredValue(before[key]);
           final current = _decodeStoredValue(committed);
@@ -1798,9 +1858,15 @@ class SettingsService extends ChangeNotifier {
     return total;
   });
 
-  Map<String, dynamic> getAllStorageAsJson() {
+  static bool _devicePrivateBackupKey(String key) =>
+      _qolSyncPrivateBackupKeys.contains(key) ||
+      key.startsWith('dsqPrivateForYouAutoV1:') ||
+      key.startsWith('dsqPrivateForYouSyncConsentV1:');
+
+  Map<String, dynamic> getAllStorageAsJson({bool excludeDevicePrivate = false}) {
     final result = <String, dynamic>{};
     for (final key in _allKeys()) {
+      if (excludeDevicePrivate && _devicePrivateBackupKey(key)) continue;
       final raw = _rawGet(key);
       if (raw != null) {
         result[key] = _decodeStoredValue(raw);
@@ -1830,8 +1896,7 @@ class SettingsService extends ChangeNotifier {
   }
 
   String exportFullBackup() {
-    final backup = getAllStorageAsJson()
-      ..removeWhere((key, _) => (_qolSyncPrivateBackupKeys.contains(key) || key.startsWith('dsqPrivateForYouAutoV1:') || key.startsWith('dsqPrivateForYouSyncConsentV1:')));
+    final backup = getAllStorageAsJson(excludeDevicePrivate: true);
     return jsonEncode(backup);
   }
 
@@ -1840,7 +1905,7 @@ class SettingsService extends ChangeNotifier {
 
     try {
       for (final entry in backup.entries) {
-        if ((_qolSyncPrivateBackupKeys.contains(entry.key) || entry.key.startsWith('dsqPrivateForYouAutoV1:') || entry.key.startsWith('dsqPrivateForYouSyncConsentV1:'))) continue;
+        if (_devicePrivateBackupKey(entry.key)) continue;
         final value = entry.value;
         if (value is String) {
           await _setRaw(entry.key, value);
