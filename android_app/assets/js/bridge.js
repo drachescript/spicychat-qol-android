@@ -114,7 +114,7 @@
   window.__dsAndroidCloudCompareSet = async (expected,payload) => {
     const raw = await window.flutter_inappwebview.callHandler("androidCompareCloudStorage", JSON.stringify(expected), JSON.stringify(payload));
     const result = storageReply(raw);
-    if (result?.ok !== true) return false;
+    if (result?.ok !== true) throw Object.assign(Error(result?.error || "cloud-list-write-unconfirmed"),{code:result?.error || "cloud-list-write-unconfirmed"});
     emitStorageChanges(result.changes);
     return true;
   };
@@ -343,7 +343,7 @@
         return Promise.resolve(response);
       }
       // DS_ANDROID_NATIVE_BACKLOG: reviewed 0.3.22 read-only and private evidence contracts.
-      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
+      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
           ["DSQ_MESSAGE_METADATA_LOOKUP", "DSQ_FAVORITES_SCAN_JOURNAL", "DS_NATIVE_MEMORY_PROBE", "DS_FAVORITES_RECOVERY_SEARCH", "DS_FETCH_PERSONA_IMAGE_DATA_URL"].includes(message?.type)) {
         const fail=()=>({ok:false,status:"native-evidence-unavailable",error:"Native evidence unavailable; existing data retained"});
         const operation=(async()=>{
@@ -355,7 +355,7 @@
           const before=await DS.readObservedAccountScope();
           if(!/^[a-f0-9]{64}$/.test(before?.scope||"")||!current())return fail();
           if(message.type==="DSQ_FAVORITES_SCAN_JOURNAL" && message.scope!==(before.importedScope||before.scope))return fail();
-          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32"].includes(String(window.__spicyChatQolBundledVersion||""));
+          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33"].includes(String(window.__spicyChatQolBundledVersion||""));
           const payload=isNew&&message.type==="DS_NATIVE_MEMORY_PROBE"?{...message,accountScope:before.scope}:message;
           if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(payload.type)&&payload.accountScope!==before.scope)return fail();
           const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(payload),token);
@@ -413,7 +413,7 @@
           if(window.top!==window)return {ok:false,error:"Top-level document required"};
           const token=String(window.__spicyChatQolAndroidDocumentToken||""),path=location.pathname;
           let payload=message;
-          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32"].includes(String(window.__spicyChatQolBundledVersion||""))){
+          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33"].includes(String(window.__spicyChatQolBundledVersion||""))){
             // This is a request claim, not admission. Native code independently
             // verifies the current observed account. Avoid redundant JS readback
             // before the bridge call, especially at generation completion.
@@ -1084,6 +1084,15 @@
   async function compareCloudStorage(expected, payload) {
     if (!await window.__dsAndroidCloudCompareSet(expected,payload)) throw Error("Cloud list or ledger changed; retry from authoritative storage");
   }
+  // Retry only an explicit native compare conflict, rebuilding from storage.
+  // Transport failures, uncertain commits and quarantine are not retryable.
+  async function retryCloudConflict(operation) {
+    for(let attempt=0;;attempt++){
+      try{return await operation();}
+      catch(error){if(error?.code!=="cloud-storage-conflict"||attempt>=2)throw error;
+        await new Promise(resolve=>setTimeout(resolve,80*(attempt+1)+Math.random()*60));}
+    }
+  }
   async function readListLedger() {
     const r = await storageGet([LIST_LEDGER_KEY]);
     const raw = r[LIST_LEDGER_KEY];
@@ -1577,7 +1586,8 @@
     return true;
   }
   const scopeQuarantines=new Map(), initQuarantines=new Set();
-  async function initializeSelectedLists(prefs) {
+  async function initializeSelectedLists(prefs) { return retryCloudConflict(()=>initializeSelectedListsOnce(prefs)); }
+  async function initializeSelectedListsOnce(prefs) {
     const ledger=await readListLedger();
     let modified=false;
     for(const [scope,info] of Object.entries(LIST_SOURCES)){
@@ -1593,11 +1603,13 @@
     return {ok:true};
   }
 
-  async function recordLocalListChange(scope, value) {
+  async function recordLocalListChange(scope, value) { return retryCloudConflict(()=>recordLocalListChangeOnce(scope, value)); }
+  async function recordLocalListChangeOnce(scope, value) {
     const { prefs } = await getSyncContext();
     if (prefs.listModes[scope] === "off") return;
     requireListShape(scope,value);
-    const actual = await storageGet([LIST_SOURCES[scope].storage]);
+    const mirrorKeys=scope==="blockedBots"?[`${GRANULAR_PREFIX}blockedBotIds`,`${GRANULAR_PREFIX}blockedBotNames`,INDEX_KEY]:[];
+    const actual = await storageGet([LIST_SOURCES[scope].storage,...mirrorKeys]);
     requireListShape(scope,actual[LIST_SOURCES[scope].storage]);
     const next = listIds(value, scope);
     if (JSON.stringify(next)!==JSON.stringify(listIds(actual[LIST_SOURCES[scope].storage],scope))) {
@@ -1621,6 +1633,15 @@
     const removals = [...before].filter(id => !after.has(id));
     if (!additions.length && !removals.length) return;
     requireSafeRemovalBatch(scope,before.size,removals.length);
+    if(scope==="blockedBots"&&removals.length){
+      const [idsKey,namesKey,indexKey]=mirrorKeys;
+      const index=actual[indexKey];
+      if(!Array.isArray(actual[idsKey])||!Array.isArray(actual[namesKey])||!Array.isArray(index)||
+         !index.includes("blockedBotIds")||!index.includes("blockedBotNames")||
+         JSON.stringify(listIds({ids:actual[idsKey],names:actual[namesKey]},scope))!==JSON.stringify(next)){
+        throw Object.assign(Error("Blocked list mirrors disagree; removals quarantined, no tombstones written"),{listQuarantine:scope});
+      }
+    }
     ledger.lastIds[scope] = next;
     ledger.local[scope] = ledger.local[scope] || {};
     ledger.dirty[scope] = ledger.dirty[scope] || [];
@@ -1634,7 +1655,9 @@
         if (!ledger.dirty[scope].includes(shard)) ledger.dirty[scope].push(shard);
       }
     }
-    await writeListLedger(ledger);
+    const expectedSnapshot={[LIST_LEDGER_KEY]:JSON.parse(cloudLedgerBaselines.get(ledger)),[LIST_SOURCES[scope].storage]:actual[LIST_SOURCES[scope].storage]};
+    if(scope==="blockedBots"&&removals.length)for(const key of mirrorKeys)expectedSnapshot[key]=actual[key]??null;
+    await compareCloudStorage(expectedSnapshot,{[LIST_LEDGER_KEY]:ledger});
     if (listMayUpload(prefs, scope)) {
       pendingListSources.add(scope);
       clearTimeout(listSyncTimer);
@@ -1663,7 +1686,8 @@
     if (Object.keys(out).length) await storageSet(out);
   }
 
-  async function mergeRemoteLists(prefs) {
+  async function mergeRemoteLists(prefs) { return retryCloudConflict(()=>mergeRemoteListsOnce(prefs)); }
+  async function mergeRemoteListsOnce(prefs) {
     const ledger = await readListLedger();
     for (const [scope, info] of Object.entries(LIST_SOURCES)) {
       if (!listMayDownload(prefs, scope)||initQuarantines.has(scope)) continue;
@@ -1789,7 +1813,8 @@
       });
     },Math.max(1200,due-Date.now(),Number(backoff.until||0)-Date.now()));
   }
-  async function syncListData({ explicit = false, uploadDueOnly = false } = {}) {
+  async function syncListData(options={}) { return retryCloudConflict(()=>syncListDataOnce(options)); }
+  async function syncListDataOnce({ explicit = false, uploadDueOnly = false } = {}) {
     const { state, auth, prefs } = await getSyncContext();
     if (!state.accountId || !auth.token) return { ok: false, error: "not_linked" };
     if ((state.paused || state.automatic===false) && !explicit) return { ok: true, skipped: true, reason: "paused" };
@@ -1827,6 +1852,14 @@
         const value = current[LIST_SOURCES[scope].storage];
         try {requireListShape(scope,value,(ledger.lastIds[scope]||[]).length===0);}catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
         if (JSON.stringify(listIds(value,scope)) !== JSON.stringify(ledger.lastIds[scope]||[])) { scopeQuarantines.set(scope,`Cloud ${scope} changed since journal; upload quarantined`); continue; }
+        if(scope==="blockedBots"){
+          const mirrors=await storageGet([`${GRANULAR_PREFIX}blockedBotIds`,`${GRANULAR_PREFIX}blockedBotNames`,INDEX_KEY]);
+          const ids=mirrors[`${GRANULAR_PREFIX}blockedBotIds`],names=mirrors[`${GRANULAR_PREFIX}blockedBotNames`],index=mirrors[INDEX_KEY];
+          if(!Array.isArray(ids)||!Array.isArray(names)||!Array.isArray(index)||!index.includes("blockedBotIds")||!index.includes("blockedBotNames")||
+              JSON.stringify(listIds({ids,names},scope))!==JSON.stringify(listIds(value,scope))){
+            scopeQuarantines.set(scope,"Blocked list mirrors disagree; upload quarantined");continue;
+          }
+        }
         const operations = Object.entries(ledger.local[scope]||{});
         if (operations.some(([,op])=>!validJournalOp(op))) {scopeQuarantines.set(scope,`Invalid ${scope} journal operation; local data retained`);continue;}
         const dirtySet = new Set(dirty);
@@ -2397,6 +2430,12 @@
     }
     return readVerifiedScannerAccount(explicit);
   }
+  // The options path must relay to the trusted main document, never infer
+  // the account from stale cached configuration.
+  async function sendAndroidMainTabMessage(message) {
+    const raw=await window.flutter_inappwebview.callHandler("optionsMainTabMessage",JSON.stringify(message));
+    return typeof raw==="string"?JSON.parse(raw):raw;
+  }
   async function readVerifiedScannerAccount(explicit){
     let id,label="SpicyChat account";
     if(IS_ANDROID_OPTIONS){
@@ -2488,7 +2527,7 @@
     const r=await nativeVaultRequest(operation,{id:key.id,salt:key.salt,iv:scannerB64(iv),aad:scannerB64(aad),data:scannerB64(bytes)});
     return scannerUn64(r.data);
   }
-  const scannerAAD=(scope,id,i,n,kind="scanner")=>new TextEncoder().encode((kind==="personaCorrections"?"qol-private-persona-corrections-v1:":"qol-private-scanner-v1:")+scope+":"+id+":"+i+":"+n);
+  const scannerAAD=(scope,id,i,n,kind="scanner")=>new TextEncoder().encode((kind==="personaCorrections"?"qol-private-persona-corrections-v1:":kind==="forYou"?"qol-private-for-you-chunks-v2:":"qol-private-scanner-v1:")+scope+":"+id+":"+i+":"+n);
   const scannerUuid=id=>typeof id==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id);
   const scannerCount=v=>Number.isSafeInteger(v)&&v>=0?v:0;
   const scannerText=(v,n)=>typeof v==="string"?v.slice(0,n):"";
@@ -2541,7 +2580,7 @@
     if(!Array.isArray(remote.chunks)||remote.chunks.length!==m.count)throw Error("Incomplete encrypted scanner data");
     try{for(let i=0;i<m.count;i++){const c=remote.chunks[i];parts.push(await privateCrypto("decrypt",k,scannerUn64(c.iv),scannerAAD(scope,m.id,i,m.count,kind),scannerUn64(c.cipher)));}}catch{throw Error("The private scanner key does not match the cloud snapshot. Re-enter the same passphrase on this device.");}
     const packed=new Uint8Array(parts.reduce((n,p)=>n+p.length,0));let offset=0;for(const p of parts){packed.set(p,offset);offset+=p.length;}
-    const value=JSON.parse(new TextDecoder().decode(await scannerTransform(packed,false,32*1024*1024)));return kind==="personaCorrections"?correctionValidate(scope,value):scannerValidate(scope,value);
+    const value=JSON.parse(new TextDecoder().decode(await scannerTransform(packed,false,32*1024*1024)));return kind==="personaCorrections"?correctionValidate(scope,value):kind==="forYou"?privateFyValidate(scope,value):scannerValidate(scope,value);
   }
   async function scannerEncrypt(scope,v,base,kind="scanner"){
     const packed=await scannerTransform(new TextEncoder().encode(JSON.stringify(v)),true,19*34000);
@@ -2613,10 +2652,17 @@
     const latest=(await getSyncContext()).state;
     if(latest.accountId!==state.accountId||latest.deviceId!==state.deviceId)throw Error("Linked QoL account changed. Retry this scanner setup.");
     if(!await storageSet(writes))throw Error("Could not save this device's scanner preset.");
+    const retained=await strictStorageGet([SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,...(writes[SCANNER_JOB]?[SCANNER_JOB]:[])]);
+    if(retained[SCANNER_SYNC_CONFIG]?.role!==role||retained[SCANNER_SYNC_CONFIG]?.scope!==c.scope||
+      (!scanEnabled&&(retained[SCANNER_SCAN_CONFIG]?.mode!=="disabled"||retained[SCANNER_SCAN_CONFIG]?.enabled!==false))||
+      (writes[SCANNER_JOB]&&retained[SCANNER_JOB]?.phase!==writes[SCANNER_JOB].phase))throw Error("Scanner preset storage acknowledgement unconfirmed.");
+
     if(old&&scannerSharing(old)&&(!scannerSharing(c)||scannerVaultId(old)!==scannerVaultId(c)))try{await scannerVault("delete",scannerVaultId(old));}catch{}
     if(!scannerSharing(c))await storageRemove([SCANNER_SYNC_CACHE,"dsqPersonaCorrectionsCloudCacheV1"]);
     await scannerSetStatus(c,{message:scannerSharing(c)?"Automatic private scanner sync enabled.":role==="off"?"Scanning and scanner sharing disabled.":"Local scanning only; automatic sharing disabled.",lastDigest:null,lastRemoteId:null});
-    await ensureScannerAlarm({soon:true});return scannerStatus();
+    await ensureScannerAlarm({soon:true});
+    if(role==="receiver"&&!state.paused){try{await autoScannerRun({explicit:true});}catch(e){await scannerSetStatus(c,{message:safeErrorMessage(e)});}}
+    return scannerStatus();
   }
   const correctionKey=scope=>"dsqPersonaHistoryCorrectionsV1:"+scope;
   const correctionImportedKey=scope=>"dsqPersonaHistoryCorrectionsImportedV1:"+scope;
@@ -2669,10 +2715,8 @@
       const verify=async()=>{await requireScannerScope(c.scope,false);const latest=await getSyncContext(),v=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(v,latest.state)||v.scope!==c.scope||v.role!==c.role||v.personaCorrections!==c.personaCorrections||latest.state.paused||latest.auth.token!==auth.token||!await cloudProviderSelected())throw Error("Scanner sync account or device role changed.");};
       let correctionStatus="",correctionError=false;try{correctionStatus=await syncPersonaCorrections(c,base,verify);}catch(e){correctionError=true;correctionStatus="Persona corrections: "+safeErrorMessage(e);}
       const j=d[SCANNER_JOB],active=j?.key===c.scope&&["queued","running","waiting"].includes(j.phase);
-      // Results are published when a scan (including optional deep recovery) settles.
-      // Explicit Sync now can share the checkpointed lightweight evidence mid-scan.
-      const lightDone=active&&Object.entries(j.tasks||{}).filter(([k])=>k!=='history').every(([,v])=>['complete','partial','error'].includes(v.state));
-      const local=scannerUpload(c)&&(!active||explicit||lightDone)?scannerProjection(c.scope,await strictStorageGet(scannerDataKeys(c.scope))):null;
+      // Share committed lightweight evidence progressively, independent of deep recovery.
+      const local=scannerUpload(c)?scannerProjection(c.scope,await strictStorageGet(scannerDataKeys(c.scope))):null;
       const actualLocal=local&&[local.usage,local.favorites,local.collections,local.metadata,local.inventory].some(Boolean)?local:null;
       const digest=await scannerDigest(actualLocal);
       const upload=!!actualLocal&&(explicit||digest!==status.lastDigest);
@@ -2704,33 +2748,42 @@
 
   // Separate, explicitly invoked encrypted snapshot transport. Never project into settings.
   async function privateForYouTransport(message, sender) {
-    if(IS_ANDROID_OPTIONS)throw Error('Private For You requires the main WebView.');await requireScannerScope(String(message.scope||''),true);
+    if(IS_ANDROID_OPTIONS)throw Error('Private For You requires the main WebView.');
+    await requireScannerScope(String(message.scope||''),true);
     const scope = String(message.scope || '');
-    if (!/^[a-f0-9]{64}$/.test(scope)) throw Error('Invalid private account scope.');
+    if (!scannerScope(scope)) throw Error('Invalid private account scope.');
     const {state, auth} = await getSyncContext();
-    if (!state.accountId || !auth.token || state.paused || !await cloudProviderSelected()) throw Error('Link and unpause QoL Cloud Sync first.');
-    const key = 'qolPrivateForYouV1_' + scope;
-    let cursor = 0, revision = 0, value = null, complete = false;
-    for (let page = 0; page < 40; page++) {
-      const r = await api('/v1/sync?since=' + cursor, {token:auth.token});
-      if (Object.hasOwn(r.changes || {}, key)) value = r.changes[key];
-      if ((r.deletedKeys || []).includes(key)) value = null;
-      revision = Number(r.revision);
-      if (!r.hasMore) {complete = true; break;}
-      const next = Number(r.maxReturnedRevision);
-      if (!Number.isFinite(next) || next <= cursor) throw Error('Incomplete private cloud read.');
-      cursor = next;
+    const consentKey=privateFyConsentKey(scope);
+    if (!state.accountId || !auth.token || state.paused || !await cloudProviderSelected() || (await strictStorageGet([consentKey]))[consentKey]!==true) throw Error('Link/unpause Cloud Sync and enable private For You sync first.');
+    const key = 'qolPrivateForYouV1_' + scope,chunkKey=i=>key+'_'+i,cacheKey='dsqPrivateFyCipherCacheV2';
+    const cache=(await strictStorageGet([cacheKey]))[cacheKey],bound=cache?.scope===scope&&cache.cloudAccount===state.accountId&&cache.deviceId===state.deviceId&&Number.isSafeInteger(cache.revision)&&cache.revision>=0;
+    let cursor=bound?cache.revision:0,revision=0,complete=false,values=bound?{...cache.values}:{};
+    for(let page=0;page<40;page++){
+      const r=await api('/v1/sync?since='+cursor,{token:auth.token});revision=Number(r.revision);
+      if(revision<cursor){cursor=0;values={};continue;}
+      for(const [k,v] of Object.entries(r.changes||{}))if(k===key||k.startsWith(key+'_'))values[k]=v;
+      for(const k of r.deletedKeys||[])delete values[k];
+      if(!r.hasMore){complete=true;break;}
+      const next=Number(r.maxReturnedRevision);if(!Number.isFinite(next)||next<=cursor)throw Error('Incomplete private cloud read.');cursor=next;
     }
-    if (!complete) throw Error('Private cloud read exceeded page limit.');
+    if(!complete)throw Error('Private cloud read exceeded page limit.');
     await requireScannerScope(scope,false);
-    const valid = v => v && v.version === 1 && /^[A-Za-z0-9+/=]{24}$/.test(v.salt || '') && /^[A-Za-z0-9+/=]{16}$/.test(v.iv || '') && typeof v.cipher === 'string' && v.cipher.length <= 48000 && /^[A-Za-z0-9+/=]+$/.test(v.cipher);
-    if (value !== null && !valid(value)) throw Error('Unrecognized private cloud snapshot; nothing overwritten.');
-    if (message.action === 'read') return {ok:true, value, revision};
-    if (message.action !== 'write' || !valid(message.value) || !equalValue(value, message.expected)) throw Error('Cloud snapshot changed or is invalid; reopen and retry.');
-    const latest = await getSyncContext();
-    if (latest.state.accountId !== state.accountId || latest.state.deviceId !== state.deviceId || latest.auth.token !== auth.token || latest.state.paused || !await cloudProviderSelected()) throw Error('Sync account changed.');
+    const value=values[key]??null;
+    const saltOk=v=>/^[A-Za-z0-9+/=]{24}$/.test(v?.salt||'');
+    const validChunk=v=>v&&/^[A-Za-z0-9+/=]{16}$/.test(v.iv||'')&&typeof v.cipher==='string'&&v.cipher.length<=48000&&/^[A-Za-z0-9+/=]+$/.test(v.cipher);
+    const valid=(v,chunks)=>v&&saltOk(v)&&(v.version===1&&validChunk(v)||v.version===2&&scannerUuid(v.id)&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19&&Array.isArray(chunks)&&chunks.length===v.count&&chunks.every(validChunk));
+    const chunks=value?.version===2&&Number.isInteger(value.count)&&value.count>=1&&value.count<=19?Array.from({length:value.count},(_,i)=>values[chunkKey(i)]):[];
+    if(value!==null&&!valid(value,chunks))throw Error('Unrecognized or incomplete private cloud snapshot; nothing overwritten.');
+    if(!await storageSet({[cacheKey]:{scope,cloudAccount:state.accountId,deviceId:state.deviceId,revision,values}}))throw Error('Could not retain private ciphertext cache.');
+    if(message.action==='read')return {ok:true,value,chunks,revision};
+    if(message.action!=='write'||!valid(message.value,message.chunks)||!equalValue(value,message.expected))throw Error('Cloud snapshot changed or is invalid; reopen and retry.');
+    const latest=await getSyncContext();
+    if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected()||(await strictStorageGet([consentKey]))[consentKey]!==true)throw Error('Sync account or consent changed.');
     await requireScannerScope(scope,false);
-    await api('/v1/sync', {method:'POST',token:auth.token,body:{changes:{[key]:message.value},deletedKeys:[],baseRevision:revision}});
+    const next=message.value,count=next.version===2?next.count:0,changes={[key]:next};
+    for(let i=0;i<count;i++)changes[chunkKey(i)]=message.chunks[i];
+    const deletedKeys=Array.from({length:Math.max(0,(value?.version===2?value.count:0)-count)},(_,i)=>chunkKey(count+i));
+    await api('/v1/sync',{method:'POST',token:auth.token,body:{changes,deletedKeys,baseRevision:revision}});
     return {ok:true};
   }
 
@@ -2788,12 +2841,12 @@
     try{
       const local=privateFyValidate(scope,message.snapshot??null),ld=await privateFyDigest(local),r=await privateForYouTransport({scope,action:"read"},sender),aad=new TextEncoder().encode("qol-private-for-you-v1:"+scope);
       let remote=null;
-      if(r.value){const v=r.value;remote=privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),aad,scannerUn64(v.cipher)))));}
+      if(r.value?.version===2){remote=await scannerDecrypt(scope,{manifest:r.value,chunks:r.chunks},base,"forYou");}else if(r.value){const v=r.value;remote=privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),aad,scannerUn64(v.cipher)))));}
       const rd=await privateFyDigest(remote),decision=privateFyDecision(ld,rd,old.lastDigest||"",old.mode);
       await verify();
       if(decision==="conflict"){await checkpoint({message:"Different local and cloud snapshots. Resolve using manual upload/download; nothing overwritten."});return {ok:true,conflict:true,message:"Private sync conflict; local and cloud data retained."};}
       if(decision==="download"){await checkpoint({pendingDigest:rd,message:"Encrypted snapshot received; awaiting local save."});return {ok:true,download:remote,digest:rd};}
-      if(decision==="upload"){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),cipher=scannerB64(await privateCrypto("encrypt",await scannerDerive(base,salt),iv,aad,new TextEncoder().encode(JSON.stringify(local))));if(cipher.length>48000)throw Error("Snapshot exceeds the current transport limit; cloud data retained.");await verify();await privateForYouTransport({scope,action:"write",expected:r.value,value:{version:1,salt:scannerB64(salt),iv:scannerB64(iv),cipher}},sender);}
+      if(decision==="upload"){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),cipher=scannerB64(await privateCrypto("encrypt",await scannerDerive(base,salt),iv,aad,new TextEncoder().encode(JSON.stringify(local))));let payload={value:{version:1,salt:scannerB64(salt),iv:scannerB64(iv),cipher}};if(cipher.length>48000){const packed=await scannerEncrypt(scope,local,base,"forYou");payload={value:{...packed.manifest,version:2},chunks:packed.chunks};}await verify();await privateForYouTransport({scope,action:"write",expected:r.value,...payload},sender);}
       await checkpoint({lastDigest:ld,pendingDigest:null,lastSuccessAt:now(),message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."});return {ok:true,message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."};
     }catch(e){await verify().then(()=>checkpoint({message:"Private sync failed; saved snapshots retained."})).catch(()=>{});throw e;}
   }
@@ -2804,7 +2857,7 @@
   const SCANNER_LAST_SCAN="dsqAndroidScannerLastScanV1";
   let scannerSliceRunning=false;
   async function runAndroidScannerSlice(){
-    if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||String(window.__spicyChatQolBundledVersion)!=="0.3.32")return;
+    if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||!["0.3.32","0.3.33"].includes(String(window.__spicyChatQolBundledVersion)))return;
     const DS=window.DragonScriptQoL;
     if(!DS?.readAndroidScanner||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))return;
     const readKeys=[SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB,SCANNER_LAST_SCAN,"dsqSharedScannerCommandV2"];
@@ -2815,7 +2868,7 @@
     const pause=message=>Object.assign(Error(message),{scanPause:true});
     const scope=preset.scope;
     let j=initial[SCANNER_JOB],stamp=initial[SCANNER_LAST_SCAN]||{},command=initial.dsqSharedScannerCommandV2;
-    const selected=["local","favorites","collections","inventory"].filter(k=>scan[k]!==false);
+    let selected=["local","favorites","collections","inventory"].filter(k=>scan[k]!==false);
     if(!selected.length)return;
     scannerSliceRunning=true;
     try{
@@ -2823,7 +2876,14 @@
       if(command?.key===scope&&typeof command.id==="string"&&stamp.command!==command.id){
         if(j&&["pause","cancel"].includes(command.type)){j.phase=command.type==="pause"?"paused":"cancelled";await put(SCANNER_JOB,j);}
         if(j&&command.type==="resume"&&["paused","cancelled","waiting"].includes(j.phase)){j.phase="queued";j.retryAt=0;await put(SCANNER_JOB,j);}
-        if(command.type==="run"&&(!j||["finished","failed","cancelled"].includes(j.phase)))j=null;
+        if(command.type==="run"&&(!j||["finished","failed","cancelled"].includes(j.phase))){
+          j=null;
+          const tasks=Array.isArray(command.tasks)?command.tasks:selected;
+          const supported=selected.filter(t=>tasks.includes(t));
+          if(!supported.length){await put("dsqIdleReadStatusV1",{version:2,key:scope,state:"waiting",message:"Selected tasks are not available on Android.",at:Date.now()});await put(SCANNER_LAST_SCAN,{...stamp,command:command.id,force:false});return;}
+          j={version:2,id:crypto.randomUUID(),key:scope,manual:true,plan:["quick","staged"].includes(command.plan)?command.plan:"selected",phase:"queued",createdAt:Date.now(),requests:0,tasks:Object.fromEntries(tasks.filter(t=>supported.includes(t)||["metadata","history"].includes(t)).map(t=>[t,supported.includes(t)?{state:"pending",done:0,total:null}:{state:"partial",done:0,note:"Desktop scanner task unavailable on Android"}]))};
+          await put(SCANNER_JOB,j);
+        }
         stamp={...stamp,command:command.id,force:command.type==="run"||command.type==="resume"};await put(SCANNER_LAST_SCAN,stamp);
       }
       if(j&&["paused","cancelled"].includes(j.phase))return;
@@ -2833,8 +2893,9 @@
         await put(SCANNER_JOB,j);await put(SCANNER_LAST_SCAN,{...stamp,force:false});
       }
       if(j.retryAt>Date.now())return;
+      selected=selected.filter(t=>Object.hasOwn(j.tasks,t));
       const start=Date.now();let requests=0;
-      const account=await verifiedScannerAccount(true);if(account.key!==scope)throw pause("Native account changed; scanner paused.");
+      const account=await verifiedScannerAccount(false).catch(()=>verifiedScannerAccount(true));if(account.key!==scope)throw pause("Native account changed; scanner paused.");
       const accountId=await DS.readPersonaHistoryAccount({cachedOnly:true});
       if(!accountId)throw pause("Verify the native account before scanning.");
       const guard=async()=>{
@@ -2853,7 +2914,7 @@
       async function inventory(j,read,guard){
        const k=scoped('dsqScannerInventoryV2',j.key),old=await get(k);let s=old?.jobId===j.id?old:{version:2,jobId:j.id,outer:'',seeds:null,i:0,inner:'',outerSeen:[],innerSeen:[],bots:{},conversations:{},visited:0,finished:false};
        // Persist only compact identities, timestamps and counters. No message text.
-       const normalize=(r,b)=>{const id=String(r?.id||'').toLowerCase(),bot=String(r?.character_id||b||'').toLowerCase();if(!uuid(id)||!uuid(bot)||(b&&b!==bot))throw Error('Invalid conversation identity');return {...r,id,character_id:bot};};
+       const normalize=(r,b)=>{const id=String(r?.id||'').toLowerCase(),bot=String(r?.character_id||b||'').toLowerCase();if(!uuid(id)||!uuid(bot)||(b&&b!==bot))throw Error('Invalid conversation identity');return Object.fromEntries(Object.entries({...r,id,character_id:bot}).filter(([k])=>["id","character_id","botName","botTitle","botAvatar","user_persona_id","num_messages","message_count","userMessageCount","hasConfirmedUserMessage","updatedAt"].includes(k)));};
        const setting=await chrome.storage.local.get(['settings','dsSettingV1:enablePersonaChatHistory']);
        const collectPersona=(setting['dsSettingV1:enablePersonaChatHistory']??setting.settings?.enablePersonaChatHistory)===true;
        // Keep previously confirmed associations even if a new run is interrupted.
@@ -2961,7 +3022,7 @@
   async function handleAndroidSyncMessage(message) {
     const type = String(message?.type || "");
     if (!syncForeground()) return {ok:false,error:'foreground-tab-required'};
-    if (/^DS_QOL_SYNC_(?:SCANNER_|PRIVATE_)/.test(type)&&String(window.__spicyChatQolBundledVersion)!=="0.3.32")return {ok:false,error:"unsupported_version"};
+    if (/^DS_QOL_SYNC_(?:SCANNER_|PRIVATE_)/.test(type)&&!["0.3.32","0.3.33"].includes(String(window.__spicyChatQolBundledVersion)))return {ok:false,error:"unsupported_version"};
     if (!type.startsWith("DS_QOL_SYNC_")) {
       return { ok: false, error: "unknown_sync_action", message: "Unknown QoL sync action." };
     }
@@ -3107,6 +3168,9 @@
         const recheck = autoRecheckPending;
         autoRecheckPending = false;
         armAutomaticSync(recheck ? 1200 : nextDelay);
+        // Run the shared private For You reconciler outside the sync queue,
+        // otherwise its runtime messages would wait on their own caller.
+        if(syncForeground())void window.DragonScriptQoL?.maybeSyncPrivateForYou?.().catch(()=>{});
       });
     };
     // Called once when native Options closes/refreshes state. Re-read only

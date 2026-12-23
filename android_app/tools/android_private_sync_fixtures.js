@@ -12,7 +12,7 @@ async function test(file) {
   const data={dsqScannerSyncConfigV1:config,dsqIdleReadConfigV1:{mode:"disabled"},dsqSharedScannerJobV2:{phase:"paused",key:scope}};
   const cloud={};let writes=0,nativeId="native-test";
   let nativeReads=0;
-  const window={__spicyChatQolBundledVersion:"0.3.32",DragonScriptQoL:{readPersonaHistoryAccount:async()=>nativeId,readAndroidScanner:async()=>{nativeReads++;throw Error("Unexpected native read");}},flutter_inappwebview:{callHandler:async(_name,request)=>{
+  const window={__spicyChatQolBundledVersion:"0.3.33",DragonScriptQoL:{readPersonaHistoryAccount:async()=>nativeId,readAndroidScanner:async()=>{nativeReads++;throw Error("Unexpected native read");}},flutter_inappwebview:{callHandler:async(_name,request)=>{
     const r=JSON.parse(request);
     if(r.action==="get")return {ok:true,present:true};
     if(r.action==="decrypt"||r.action==="encrypt"){
@@ -74,7 +74,24 @@ async function test(file) {
     assert.equal(data.dsqIdleReadConfigV1.mode==="disabled",["off","receiver"].includes(role));
   }
   assert.equal((await run("privateFyAuto({scope,action:'status'},null)")).enabled,false);
-  console.log("PASS "+file+" private encryption, receiver, account mismatch, conflict");
+  data["dsqPrivateForYouSyncConsentV1:"+scope]=true;
+  const fy={version:1,account:scope,profiles:{version:1,selected:"p",profiles:{p:{name:"fixture"}}},reviews:{version:1,records:{}}};
+  ctx.fy=fy;
+  const packed=await run('scannerEncrypt(scope,fy,{password},"forYou")');
+  ctx.packed=packed;
+  const restored=await run('scannerDecrypt(scope,packed,{password},"forYou")');
+  assert.equal(restored.profiles.profiles.p.name,"fixture");
+  await assert.rejects(run('scannerDecrypt(scope,packed,{password},"scanner")'),/key does not match/);
+  const fyKey="qolPrivateForYouV1_"+scope;
+  cloud[fyKey]={...packed.manifest,version:2};packed.chunks.forEach((c,i)=>cloud[fyKey+"_"+i]=c);
+  const received=await run('privateForYouTransport({scope,action:"read"},null)');
+  assert.equal(received.value.version,2);
+  assert.equal(received.chunks.length,packed.chunks.length);
+  await assert.rejects(run('privateForYouTransport({scope,action:"write",expected:null,value:{...packed.manifest,version:2},chunks:packed.chunks},null)'),/changed or is invalid/);
+  delete cloud[fyKey+"_0"];
+  delete data.dsqPrivateFyCipherCacheV2;
+  await assert.rejects(run('privateForYouTransport({scope,action:"read"},null)'),/incomplete private cloud snapshot/);
+  console.log("PASS "+file+" private encryption, chunk transport, consent, receiver, account mismatch, conflict");
 }
 async function testExportAdapter(){
   const dart=fs.readFileSync(path.join(__dirname,"../lib/services/js_bundle_service.dart"),"utf8");

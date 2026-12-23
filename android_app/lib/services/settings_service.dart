@@ -135,6 +135,15 @@ String? mergeNativeStorageRecords(Map<String, dynamic> input) {
 
 // POSIX rename replaces the destination atomically on Android. Never unlink
 // the last committed file before the new envelope has been flushed.
+dynamic canonicalCloudValue(dynamic value) {
+  if (value is Map) {
+    final keys = value.keys.cast<String>().toList()..sort();
+    return <String,dynamic>{for (final key in keys) key: canonicalCloudValue(value[key])};
+  }
+  if (value is List) return value.map(canonicalCloudValue).toList();
+  return value;
+}
+
 bool writeNativeLargeEnvelope(Map<String, String> input) {
   final target = File(input['path']!);
   final temp = File('${target.path}.tmp');
@@ -143,6 +152,12 @@ bool writeNativeLargeEnvelope(Map<String, String> input) {
       'key': input['key']!, 'value': input['value']!,
     }), flush: true);
     temp.renameSync(target.path);
+    if (input['verify'] == 'true') {
+      final committed = jsonDecode(target.readAsStringSync());
+      if (committed is! Map || committed['key'] != input['key'] || committed['value'] != input['value']) {
+        throw StateError('Native storage readback unconfirmed');
+      }
+    }
     return true;
   } finally {
     if (temp.existsSync()) temp.deleteSync();
@@ -261,7 +276,12 @@ class SettingsService extends ChangeNotifier {
     'dsqIdleReadStatusV1',
     'dsqAndroidScannerLastScanV1',
     'dsqPersonaCorrectionsCloudCacheV1',
+    'dsqPrivateFyCipherCacheV2',
   };
+
+  static bool _durableScannerKey(String key) =>
+      const {'dsqScannerSyncConfigV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
+      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
@@ -445,6 +465,7 @@ class SettingsService extends ChangeNotifier {
     try {
       await _projectInOrder(() => compute(writeNativeLargeEnvelope, <String, String>{
         'path': file.path, 'key': key, 'value': value,
+        if (cloudTransaction || AndroidCloudTransaction.allowedKeys.contains(key) || _durableScannerKey(key)) 'verify': 'true',
       }));
 
       _largeStringValues[key] = value;
@@ -862,7 +883,7 @@ class SettingsService extends ChangeNotifier {
       final raw = await _checkedNativeLargeRaw(entry.key);
       if (_memoryFallback.containsKey(entry.key)) throw StateError('Cloud storage not durable');
       final value = _decodeStoredValue(raw);
-      if (jsonEncode(value) != jsonEncode(entry.value)) throw StateError('Cloud list changed; retry from authoritative storage');
+      if (jsonEncode(canonicalCloudValue(value)) != jsonEncode(canonicalCloudValue(entry.value))) throw StateError('Cloud list changed; retry from authoritative storage');
       before[entry.key] = value;
     }
     if (!isCurrent()) throw StateError('Cloud document stale');
@@ -940,6 +961,12 @@ class SettingsService extends ChangeNotifier {
       return;
     }
 
+    if (_durableScannerKey(key)) {
+      if (!await _storeLargeString(key, value is String ? value : jsonEncode(value))) {
+        throw StateError('Scanner configuration or checkpoint not durable');
+      }
+      return;
+    }
     if (_integrityListKeys.contains(key)) {
       _validateIntegrityValue(key, value);
       final previous = await _checkedNativeLargeRaw(key);

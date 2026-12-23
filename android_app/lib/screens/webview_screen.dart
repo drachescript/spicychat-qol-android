@@ -378,6 +378,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   String _lastNavigationCause = 'initial';
   // DS_ANDROID_PERF59_DIAGNOSTICS: time renderer stalls without extra probes.
   DateTime? _rendererUnresponsiveSince;
+  DateTime? _lastSuccessfulRendererProbeAt;
   bool _appIsResumed = true;
   bool _messageLongPressMenuOpen = false;
   String? _androidMessageLongPressSource;
@@ -1921,7 +1922,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     unawaited(
                       _appLog.log(
                         'Renderer',
-                        'Android WebView renderer became unresponsive; url=${url ?? _lastKnownUrl}',
+                        'Android WebView renderer became unresponsive; recovery=deferred; route=${_safeRouteCategory(_lastKnownUrl)}; lastProbe=${_lastSuccessfulRendererProbeAt?.toIso8601String() ?? 'none'}',
                         level: 'WARN',
                       ),
                     );
@@ -3593,7 +3594,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final nav = _navigationSequence, spa = _spaRouteSequence;
         bool current() => mounted && _slotAlive && _foregroundBridge &&
             controller == _webController && _optionsPageOpen &&
-            _documentQolVersion == '0.3.32' && _lastInjectionVerified &&
+            const {'0.3.32','0.3.33'}.contains(_documentQolVersion) && _lastInjectionVerified &&
             (Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl))) &&
             nav == _navigationSequence && spa == _spaRouteSequence &&
             expectedToken == _lastInjectedDocumentToken;
@@ -4088,7 +4089,7 @@ $source
         final nav=_navigationSequence, spa=_spaRouteSequence;
         bool current()=>mounted&&_slotAlive&&_foregroundBridge&&controller==_webController&&
             !_rendererExitBlocksCurrentWebView&&_lastInjectionVerified&&token.isNotEmpty&&
-            token==_lastInjectedDocumentToken&&_documentQolVersion=='0.3.32'&&
+            token==_lastInjectedDocumentToken&&const {'0.3.32','0.3.33'}.contains(_documentQolVersion)&&
             nav==_navigationSequence&&spa==_spaRouteSequence;
         if (!current() || !RegExp(r'^[a-fA-F0-9-]{36}$').hasMatch(id) ||
             !const {'start','touch','end'}.contains(phase) ||
@@ -4134,7 +4135,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -4168,7 +4169,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4297,7 +4298,15 @@ $source
           final payload = jsonDecode(args[1].toString()) as Map<String, dynamic>;
           final changes = await settingsService.androidCompareCloudStorage(expected, payload, isCurrent: current);
           return {'ok': true, 'changes': changes};
-        } catch (_) { return {'ok': false, 'error': 'cloud-list-write-unconfirmed'}; }
+        } catch (error) {
+          final message = error is StateError ? error.message : '';
+          final code = message == 'Cloud list changed; retry from authoritative storage'
+              ? 'cloud-storage-conflict'
+              : message.startsWith('Large saved-list shrink quarantined')
+                  ? 'cloud-list-quarantined'
+                  : 'cloud-list-write-unconfirmed';
+          return {'ok': false, 'error': code};
+        }
       },
     );
 
@@ -4356,7 +4365,7 @@ $source
         bool current() => mounted && _foregroundBridge && !_optionsPageOpen &&
             _webController == controller && !_rendererExitBlocksCurrentWebView &&
             _lastInjectionVerified && token.isNotEmpty && token == _lastInjectedDocumentToken &&
-            nav == _navigationSequence && spa == _spaRouteSequence && _documentQolVersion == '0.3.32' &&
+            nav == _navigationSequence && spa == _spaRouteSequence && const {'0.3.32','0.3.33'}.contains(_documentQolVersion) &&
             Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl));
         if (!current() || !await _isCurrentUrlTrusted(controller)) return {'ok':false};
         try {
@@ -4416,7 +4425,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4492,7 +4501,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';
@@ -4578,7 +4587,7 @@ $source
               return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
             }
             final version = _documentQolVersion ?? '';
-            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && version == '0.3.32';
+            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33'}.contains(version);
             if (!reviewedStream && !AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
@@ -7165,6 +7174,7 @@ $source
       if (_rendererUnresponsiveSince != null) return;
       final probe = await _probeWebView(lightweight: _listingHealthRoute);
       if (!current()) return;
+      if (probe != null) _lastSuccessfulRendererProbeAt = DateTime.now();
       if (probe?['lightweight'] == true) {
         // Responsive document evidence, not a rendered-surface verification.
         _blankHealthFailures = 0;
@@ -7293,8 +7303,7 @@ $source
       );
     }
 
-    // Non-chat pages still retain automatic blank-screen recovery, but require
-    // three consecutive failures instead of two.
+    // Repeated blank evidence is diagnostic only; it does not authorize a reload.
     if (_blankHealthFailures >= 3) {
       _blankHealthFailures = 0;
       unawaited(
