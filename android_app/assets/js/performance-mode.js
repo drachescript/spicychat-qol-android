@@ -75,12 +75,13 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   function removeChatWindowControl() {
+    if (chatWindowControl) document.getElementById("ds-long-chat-window-menu")?.remove();
     chatWindowControl?.remove?.();
     chatWindowControl = null;
   }
 
   function clearChatWindowState({ keepRoute = false } = {}) {
-    chunkedDomJobs.delete("message-window");
+    cancelChunkedDomWork("message-window");
     document.querySelectorAll(".ds-chat-message-windowed, .ds-chat-message-far").forEach(root => {
       root.classList.remove("ds-chat-message-windowed", "ds-chat-message-far");
     });
@@ -93,8 +94,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   function clearMessageClasses() {
-    chunkedDomJobs.delete("message-lite");
-    chunkedDomJobs.delete("message-window");
+    cancelChunkedDomWork("message-lite");
+    cancelChunkedDomWork("message-window");
     document.querySelectorAll(
       ".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed, [data-ds-performance-observed='1'], [data-ds-performance-newest='1']"
     ).forEach(el => {
@@ -116,33 +117,48 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     return s.desktopAppPerformanceGuard !== false && !!env.installedApp && !env.android;
   }
 
-  function scheduleChunkedDomWork(key, items, callback, { chunkSize = 12, timeout = 900 } = {}) {
-    const token = Symbol(key);
-    chunkedDomJobs.set(key, token);
+  function cancelChunkedDomWork(key) {
+    const job = chunkedDomJobs.get(key);
+    if (!job) return;
+    chunkedDomJobs.delete(key);
+    if (job.handle != null) {
+      if (job.idle) globalThis.cancelIdleCallback?.(job.handle);
+      else cancelAnimationFrame(job.handle);
+    }
+    // Release references even on browsers that deliver a cancelled callback.
+    job.items.length = 0;
+  }
+
+  function scheduleChunkedDomWork(key, items, callback, { chunkSize = 12, timeout = 900, needsUpdate = () => true } = {}) {
+    cancelChunkedDomWork(key);
+    const pending = [];
+    for (let i = 0; i < items.length; i++) if (items[i]?.isConnected && needsUpdate(items[i], i)) pending.push([items[i], i]);
+    if (!pending.length) return;
+    const job = { items: pending, handle: null, idle: typeof requestIdleCallback === "function" };
+    chunkedDomJobs.set(key, job);
     let index = 0;
     const route = chatRouteKey();
-
+    const enqueue = () => {
+      job.handle = job.idle ? requestIdleCallback(run, { timeout }) : requestAnimationFrame(() => run(null));
+    };
     const run = deadline => {
-      if (chunkedDomJobs.get(key) !== token || chatRouteKey() !== route) return;
+      job.handle = null;
+      if (chunkedDomJobs.get(key) !== job) return;
+      if (chatRouteKey() !== route || !isActiveChatPerformance()) { cancelChunkedDomWork(key); return; }
       const started = performance.now();
       let count = 0;
-      while (index < items.length && count < chunkSize) {
-        const item = items[index++];
-        if (item?.isConnected) callback(item, index - 1);
-        count += 1;
+      while (index < job.items.length && count < chunkSize) {
+        const [item, originalIndex] = job.items[index];
+        job.items[index++] = null;
+        if (item?.isConnected && needsUpdate(item, originalIndex)) callback(item, originalIndex);
+        count++;
         if (deadline?.timeRemaining && deadline.timeRemaining() < 2) break;
         if (!deadline && performance.now() - started > 6) break;
       }
-      if (index >= items.length) {
-        if (chunkedDomJobs.get(key) === token) chunkedDomJobs.delete(key);
-        return;
-      }
-      if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout });
-      else requestAnimationFrame(() => run(null));
+      if (index >= job.items.length) { cancelChunkedDomWork(key); return; }
+      enqueue();
     };
-
-    if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout });
-    else requestAnimationFrame(() => run(null));
+    enqueue();
   }
 
   function applyStaticLightweightClasses(roots) {
@@ -161,7 +177,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
       if ("dsPerformanceObserved" in root.dataset) delete root.dataset.dsPerformanceObserved;
       if ("dsPerformanceNewest" in root.dataset) delete root.dataset.dsPerformanceNewest;
-    });
+    }, { needsUpdate: (root, index) => root.classList.contains("ds-chat-message-lite") !== (index < liteUntil) ||
+      "dsPerformanceObserved" in root.dataset || "dsPerformanceNewest" in root.dataset });
   }
 
   function scrollContainerFor(roots = messageRoots()) {
@@ -328,6 +345,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }, delay);
   }
 
+  let autoReloadThresholdRoute = "", autoReloadThresholdSince = 0;
   function evaluateAutoLongChatReload() {
     clearTimeout(autoReloadTimer);
     autoReloadTimer = 0;
@@ -339,7 +357,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if (document.hidden || DS.canStartForegroundWork?.() === false || DS.isQolPausedForTab?.() || !autoLongChatReloadWanted()) return;
     const s = settings();
     if (!s.enabled || !s.autoReloadLargeChats || !DS.isSingleChatPage?.()) return;
-    if (DS.isChatStartupWarmup?.() || DS.state?.bulkChatHistoryLoadActive) {
+    if (performance.now() < 60000 || DS.isChatStartupWarmup?.() || DS.state?.bulkChatHistoryLoadActive || DS.state?.chatExportLock?.active) {
       scheduleAutoReloadRetry(1800);
       return;
     }
@@ -352,6 +370,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if (guard && guard.routeKey !== routeKey) clearAutoReloadGuard();
 
     if (mounted < threshold) {
+      autoReloadThresholdSince = 0;
       if (guard?.routeKey === routeKey) clearAutoReloadGuard();
       return;
     }
@@ -360,6 +379,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     // threshold again, stay disarmed instead of entering a refresh loop. The
     // guard is re-armed once this route is observed below the threshold.
     if (guard?.routeKey === routeKey) return;
+    if (autoReloadThresholdRoute !== routeKey || !autoReloadThresholdSince) {
+      autoReloadThresholdRoute = routeKey; autoReloadThresholdSince = Date.now();
+    }
+    if (Date.now() - autoReloadThresholdSince < 15000) {
+      scheduleAutoReloadRetry(3000); return;
+    }
 
     if (generationLikelyActive() || DS.hasActiveMessageEditor?.() || autoReloadComposerBusy()) {
       scheduleAutoReloadRetry(1200);
@@ -424,19 +449,23 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     DS.scheduleMessageLane?.(source || "performance-window-change");
   }
 
-  function changeVisibleWindow(nextVisible, source) {
+  function changeVisibleWindow(nextVisible, source, inlineAnchor) {
     const roots = messageRoots();
     if (!roots.length) return;
     const scroller = scrollContainerFor(roots);
     const wasNearBottom = nearBottom(scroller);
-    const anchor = firstVisibleMessage(roots);
+    // At the history boundary, keep the controls in view as rows appear below.
+    // Actions from the compact menu retain the existing message anchor.
+    const anchor = inlineAnchor || firstVisibleMessage(roots);
+    const route = chatWindowRouteKey;
     const beforeTop = anchor?.getBoundingClientRect?.().top;
 
     chatWindowVisibleCount = Math.max(1, Math.min(roots.length, Number(nextVisible) || 1));
     forceChatWindowRefresh(source);
 
     requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (anchor?.isConnected && Number.isFinite(beforeTop)) {
+      if (route !== chatRouteKey() || !isActiveChatPerformance()) return;
+      if (anchor?.isConnected && !anchor.classList.contains("ds-chat-message-windowed") && Number.isFinite(beforeTop)) {
         const afterTop = anchor.getBoundingClientRect().top;
         const delta = afterTop - beforeTop;
         if (Math.abs(delta) > 1) {
@@ -449,81 +478,101 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }));
   }
 
-  function positionChatWindowControl() {
-    if (!chatWindowControl?.isConnected) return;
-    let top = 124;
-    const profileLink = document.querySelector("a[aria-label='chatbot-profile']");
-    let node = profileLink;
-    for (let depth = 0; node && depth < 8; depth += 1, node = node.parentElement) {
-      if (!(node instanceof HTMLElement)) continue;
-      if (!node.querySelector?.("button[aria-label='chat-dropdown']")) continue;
-      const rect = node.getBoundingClientRect?.();
-      if (!rect || rect.height < 40 || rect.height > 120) continue;
-      top = Math.max(72, Math.round(rect.bottom + 8));
-      break;
+  // Only expose actions for the current, mounted window. A SPA route change or
+  // a settings change can precede the next message-lane reconciliation.
+  function windowControlsAvailable() {
+    return chatWindowApplied && chatWindowRouteKey === chatRouteKey() &&
+      isActiveChatPerformance() && settings().showChatWindowControls !== false &&
+      chatWindowControl?.isConnected;
+  }
+
+  function makeChatWindowControl(closeMenu) {
+    const compact = !!closeMenu;
+    const control = document.createElement(compact ? "details" : "aside");
+    control.id = compact ? "ds-long-chat-window-menu" : "ds-long-chat-window-control";
+    control.dataset.dsOwned = "1";
+    control.setAttribute("aria-label", "Long chat controls");
+
+    const status = document.createElement(compact ? "summary" : "span");
+    status.className = "ds-long-chat-window-status";
+    const actions = document.createElement("div");
+    actions.className = "ds-long-chat-window-actions";
+    control.append(status, actions);
+    for (const [action, label] of [
+      ["older", "Show older"], ["all", "Show all"], ["fold", "Fold old"], ["refresh", "Refresh chat"]
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.action = action;
+      button.textContent = label;
+      if (action === "refresh") button.title = "Reload this chat, preserve the current draft and return to the bottom.";
+      actions.append(button);
     }
-    const value = `${top}px`;
-    if (chatWindowControl.style.getPropertyValue("--ds-long-chat-window-top") !== value) {
-      chatWindowControl.style.setProperty("--ds-long-chat-window-top", value);
+
+    // The inline control stays in the conversation. The optional compact menu
+    // uses the same actions without jumping away from the reader's position.
+    actions.addEventListener("click", event => {
+      const button = event.target instanceof Element ? event.target.closest("button[data-action]") : null;
+      if (!button || button.hidden || !control.isConnected || !windowControlsAvailable()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const action = button.dataset.action;
+      closeMenu?.();
+      if (action === "refresh") {
+        refreshChatForPerformance();
+        return;
+      }
+      const config = chatWindowConfig();
+      const next = action === "older" ? chatWindowVisibleCount + config.reveal :
+        action === "all" ? Infinity : config.keep;
+      const source = action === "fold" ? "performance-window-refold" : "performance-window-show-" + action;
+      changeVisibleWindow(next, source, compact ? null : control);
+    });
+    return control;
+  }
+
+  function updateChatWindowControl(control, hiddenCount, total, config) {
+    const status = control.firstElementChild;
+    const [older, all, fold] = control.lastElementChild.children;
+    const compact = control.tagName === "DETAILS";
+    const statusText = compact
+      ? (hiddenCount ? `Long chat · ${hiddenCount} folded` : `Long chat · ${total} shown`)
+      : (hiddenCount
+        ? `${hiddenCount} older message${hiddenCount === 1 ? "" : "s"} folded · ${total - hiddenCount} shown`
+        : `All ${total} messages shown`);
+    if (status.textContent !== statusText) status.textContent = statusText;
+    const label = hiddenCount ? `Show ${Math.min(config.reveal, hiddenCount)} older` : "Show older";
+    if (older.textContent !== label) older.textContent = label;
+    const focused = document.activeElement;
+    if (older.hidden !== !hiddenCount) older.hidden = !hiddenCount;
+    if (all.hidden !== !hiddenCount) all.hidden = !hiddenCount;
+    if (fold.hidden !== !!hiddenCount) fold.hidden = !!hiddenCount;
+    if (focused?.hidden && focused.parentElement === control.lastElementChild) {
+      (hiddenCount ? older : fold).focus({ preventScroll: true });
     }
   }
 
-  function ensureChatWindowControl({ hiddenCount, total, config }) {
-    // A hidden toolbar is a presentation choice, not an opt-out from folding.
-    // Keep the bounded message window; the user can re-enable these controls
-    // in Settings whenever they need to reveal older messages.
-    if (settings().showChatWindowControls === false) {
+  DS.createChatWindowMenu = function createChatWindowMenu(closeMenu) {
+    if (!windowControlsAvailable()) return null;
+    const control = makeChatWindowControl(closeMenu);
+    const hidden = DS.state.performanceWindowHiddenCount;
+    updateChatWindowControl(control, hidden, hidden + DS.state.performanceWindowVisibleCount, chatWindowConfig());
+    return control;
+  };
+
+  function ensureChatWindowControl(first, hiddenCount, total, config) {
+    if (settings().showChatWindowControls === false || !first?.parentElement) {
       removeChatWindowControl();
       return;
     }
-    if (!chatWindowControl?.isConnected) {
-      const control = document.createElement("div");
-      control.id = "ds-long-chat-window-control";
-      control.dataset.dsOwned = "1";
-      control.setAttribute("role", "status");
-      control.innerHTML = `
-        <span class="ds-long-chat-window-status"></span>
-        <button type="button" data-action="older"></button>
-        <button type="button" data-action="all">Show all</button>
-        <button type="button" data-action="fold">Fold old</button>
-        <button type="button" data-action="refresh">Refresh chat</button>
-      `;
-      control.addEventListener("click", event => {
-        const button = event.target instanceof Element ? event.target.closest("button[data-action]") : null;
-        if (!button) return;
-        const action = button.dataset.action;
-        const roots = messageRoots();
-        const currentConfig = chatWindowConfig();
-        if (action === "older") changeVisibleWindow(chatWindowVisibleCount + currentConfig.reveal, "performance-window-show-older");
-        else if (action === "all") changeVisibleWindow(roots.length, "performance-window-show-all");
-        else if (action === "fold") changeVisibleWindow(currentConfig.keep, "performance-window-refold");
-        else if (action === "refresh") refreshChatForPerformance();
-      });
-      (document.body || document.documentElement).appendChild(control);
-      chatWindowControl = control;
-    }
-
-    positionChatWindowControl();
-
-    const status = chatWindowControl.querySelector(".ds-long-chat-window-status");
-    const older = chatWindowControl.querySelector("button[data-action='older']");
-    const all = chatWindowControl.querySelector("button[data-action='all']");
-    const fold = chatWindowControl.querySelector("button[data-action='fold']");
-    const refresh = chatWindowControl.querySelector("button[data-action='refresh']");
-    const statusText = hiddenCount
-      ? `${hiddenCount} older message${hiddenCount === 1 ? "" : "s"} folded · ${total - hiddenCount} shown`
-      : `All ${total} messages shown`;
-    if (status && status.textContent !== statusText) status.textContent = statusText;
-    if (older) {
-      const amount = Math.min(config.reveal, hiddenCount);
-      const label = amount ? `Show ${amount} older` : "Show older";
-      if (older.textContent !== label) older.textContent = label;
-      if (older.hidden !== (hiddenCount <= 0)) older.hidden = hiddenCount <= 0;
-    }
-    if (all && all.hidden !== (hiddenCount <= 0)) all.hidden = hiddenCount <= 0;
-    if (fold && fold.hidden !== (hiddenCount > 0 || total <= config.keep)) fold.hidden = hiddenCount > 0 || total <= config.keep;
-    const title = "Reload this chat, preserve the current composer draft, and return to the bottom. QoL does not alter SpicyChat's own draft storage.";
-    if (refresh && refresh.title !== title) refresh.title = title;
+    // Folded rows have display:none. The first mounted row is a stable anchor
+    // even when the visible boundary changes with every new reply. Keep the
+    // native history loader above us and keep QoL out of message text/exports.
+    chatWindowControl ||= makeChatWindowControl();
+    if (chatWindowControl.nextElementSibling !== first) first.before(chatWindowControl);
+    updateChatWindowControl(chatWindowControl, hiddenCount, total, config);
+    const menu = document.getElementById("ds-long-chat-window-menu");
+    if (menu) updateChatWindowControl(menu, hiddenCount, total, config);
   }
 
   function applyChatWindowing(roots) {
@@ -561,11 +610,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       const hidden = index < hiddenCount;
       root.classList.toggle("ds-chat-message-windowed", hidden);
       root.classList.toggle("ds-chat-message-far", hidden);
-    });
+    }, { needsUpdate: (root, index) => root.classList.contains("ds-chat-message-windowed") !== (index < hiddenCount) ||
+      root.classList.contains("ds-chat-message-far") !== (index < hiddenCount) });
 
     DS.state.performanceWindowHiddenCount = hiddenCount;
     DS.state.performanceWindowVisibleCount = roots.length - hiddenCount;
-    ensureChatWindowControl({ hiddenCount, total: roots.length, config });
+    ensureChatWindowControl(roots[0], hiddenCount, roots.length, config);
 
     if (firstApply && wasNearBottom) {
       requestAnimationFrame(() => scrollToBottom(scroller));
@@ -765,7 +815,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
     if (!active) {
       DS.setClassState?.(document.documentElement, "ds-chat-performance", false);
-      if (DS.state.performanceModeApplied || document.querySelector(".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed")) {
+      if (chunkedDomJobs.size || DS.state.performanceModeApplied || document.querySelector(".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed")) {
         clearMessageClasses();
       }
       DS.state.performanceModeApplied = false;
@@ -775,10 +825,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }
 
     const revision = Number(DS.state.domRevision || 0);
+    const planKey = `${chatRouteKey()}|${performanceProfile()}|${pressureMaximumActive()}|${desktopAppGuardActive()}`;
     if (
-      DS.state.performanceModeApplied &&
+      DS.state.performanceModeApplied && DS.state.performanceModePlanKey === planKey &&
       DS.state.performanceModeRevision === revision &&
-      DS.state.performanceModeWindowControlsVisible === (s.showChatWindowControls !== false)
+      DS.state.performanceModeWindowControlsVisible === (s.showChatWindowControls !== false) &&
+      (!chatWindowApplied || s.showChatWindowControls === false || chatWindowControl?.isConnected)
     ) {
       return;
     }
@@ -800,11 +852,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         // A younger chat must never inherit an older chat's folded messages.
         clearChatWindowState();
       }
-    } else if (DS.state.performanceModeApplied || document.querySelector(".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed")) {
+    } else if (chunkedDomJobs.size || DS.state.performanceModeApplied || document.querySelector(".ds-chat-message-lite, .ds-chat-message-far, .ds-chat-message-windowed")) {
       clearMessageClasses();
     }
 
     DS.state.performanceModeApplied = lightweight;
+    DS.state.performanceModePlanKey = planKey;
     DS.state.performanceModeRevision = revision;
     DS.state.performanceModeWindowControlsVisible = s.showChatWindowControls !== false;
     DS.state.performanceModeMessageCount = roots.length;

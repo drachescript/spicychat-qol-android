@@ -18,10 +18,20 @@ if (!(() => { try {
     return true;
   }
 
+  // Numeric, document-local ownership evidence only. No URL, account or response contents.
+  const ownedAccountCounts={health:0,privateRead:0,stats:0};
+  function noteOwnedAccountRead(kind){
+    if(!Object.hasOwn(ownedAccountCounts,kind))return;
+    try{setRootAttribute('data-dsq-owned-account-'+kind.toLowerCase(),++ownedAccountCounts[kind]);}catch{}
+  }
+
   // Chrome/Brave loads this file directly in MAIN world at document_start.
   // Expose readiness immediately so the isolated-world loader does not race the
   // site's first authenticated history request or inject a redundant copy.
-  try { setRootAttribute("data-ds-card-token-main-bridge", "2"); } catch {}
+  // Advertise JSON transport together with readiness, so a caller never sees
+  // a ready bridge without it (a later failure in setup would otherwise leave
+  // Firefox callers on unreadable object replies).
+  try { setRootAttribute("data-ds-card-token-json-reads", "1"); setRootAttribute("data-ds-card-token-main-bridge", "2"); } catch {}
 
   // Firefox page/content compartments cannot reliably share object-valued CustomEvent detail.
   // Only clients that request the JSON transport get JSON responses; legacy callers keep objects.
@@ -77,6 +87,7 @@ if (!(() => { try {
   const TIMEOUT_MS = 7000;
 
   let capturedToken = "";
+  let personalSessionToken = "", personalSessionIdentity = null;
   let capturedGuest = "";
   let capturedCountry = "";
   let capturedAppVersion = "";
@@ -252,6 +263,13 @@ if (!(() => { try {
 
   function exposeCapturedAuthState() {
     try {
+      if(personalSessionToken!==capturedToken){
+        const previous=personalSessionIdentity,next=quotaBearerIdentity(capturedToken);
+        const changed=!!personalSessionToken&&(!previous||!next||previous!==next);
+        personalSessionToken=capturedToken;personalSessionIdentity=next;
+        if(changed)window.dispatchEvent(new CustomEvent("ds-qol-private-session-changed-v1"));
+      }
+
       setRootAttribute("data-ds-card-token-main-auth", isJwt(capturedToken) ? "1" : "0");
       setRootAttribute("data-ds-card-token-main-guest", isGuest(capturedGuest) ? "1" : "0");
       setRootAttribute("data-ds-card-token-main-auth-at", String(Math.max(0, Number(capturedAt || 0))));
@@ -568,18 +586,19 @@ if (!(() => { try {
   // Official collection limits announced 2026-12-14. Read older/larger evidence
   // without truncation; only guard new writes. Server remains authoritative.
   const NATIVE_COLLECTION_LIMIT=60, NATIVE_COLLECTION_ITEM_LIMIT=2000;
-  async function readCollectionSnapshot(requestId) {
+  async function readCollectionSnapshot(requestId, plan) {
     const send = result => window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE,{detail:readResponseDetail({requestId,...result})}));
     if (!active || !collectionReadRoute() || favoritesReadBusy || favoritesWriteBusy || !isJwt(capturedToken)) {send({ok:false,status:'collection-read-unavailable'});return;}
     const token=capturedToken, identity=quotaBearerIdentity(token);
+    const allowBackground=/^[a-f0-9]{64}$/.test(plan?.backgroundAccountKey||'');
     if (!identity) {send({ok:false,status:'account-unverified'});return;}
     favoritesReadBusy=true;favoritesReadStop=false;
     const ctl=new AbortController(), timer=setTimeout(()=>ctl.abort(),90000);
     let ids=[], collections=[], collectionIds=[], listComplete=false, membershipComplete=false, status='success';
-    const check=()=>{if(favoritesReadStop)throw Error('scan stopped');if(!active||!collectionReadRoute()||token!==capturedToken||document.hidden||ctl.signal.aborted)throw Error('session or page changed');};
+    const check=()=>{if(favoritesReadStop)throw Error('scan stopped');if(!active||!collectionReadRoute()||(allowBackground?quotaBearerIdentity(capturedToken)!==identity:token!==capturedToken)||(!allowBackground&&document.hidden)||ctl.signal.aborted)throw Error('session or page changed');};
     const read=async path=>{
       check();
-      const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
+      const headers={Accept:'application/json',Authorization:'Bearer '+(allowBackground?capturedToken:token),'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
       const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');
       if(version&&version.length<80)headers['x-app-version']=version;
       if(capturedCountry)headers['x-country']=capturedCountry;
@@ -602,6 +621,7 @@ if (!(() => { try {
     try {
       accountKey=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-favorites-native-v1:'+identity))),x=>x.toString(16).padStart(2,'0')).join('');
       check();
+      if(allowBackground&&accountKey!==plan.backgroundAccountKey){send({ok:false,status:'account-changed'});return;}
       try {
         const rows=await read('/users/favorite-collections');
         if(!Array.isArray(rows)||rows.length>10000)throw Error('invalid collection list');
@@ -662,7 +682,7 @@ if (!(() => { try {
       status=message(e);
       // Never dispatch account evidence after an account/route change. The
       // caller can retain its previous snapshot and explicitly retry later.
-      if(!accountKey||!active||token!==capturedToken||!collectionReadRoute()||document.hidden){send({ok:false,status:'session-changed'});}
+      if(!accountKey||!active||(allowBackground?quotaBearerIdentity(capturedToken)!==identity:token!==capturedToken)||!collectionReadRoute()||(!allowBackground&&document.hidden)){send({ok:false,status:'session-changed'});}
       else{send({...result(),ok:false});}
     }finally{clearTimeout(timer);favoritesReadBusy=false;favoritesReadStop=false;}
   }
@@ -699,7 +719,7 @@ if (!(() => { try {
         ids.forEach(id=>all.add(id));targets.set(name,{collectionId,maxItems,ids:new Set(ids)});
       }
       if(!current())throw Error('Account or page changed');
-      const message=plan.kind==='later'?`Add up to ${all.size} selected Later bots to main native Favorites? Existing Favorites are skipped. Later and collections stay unchanged.`:`Run all ${all.size} reviewed assignments across ${targets.size} native collection(s)? New collections may be created as reviewed. Main-list behavior may change. No unfavoriting or removal from other collections.`;
+      const message=plan.kind==='later'?`Add up to ${all.size} selected Later bots to main native Favorites? Existing Favorites are skipped. Later and collections stay unchanged.`:`Run all ${all.size} assignments across ${targets.size} native collection(s)?\n${[...targets].map(([name,target])=>name+": "+target.ids.size+(target.collectionId?"":" (may create)")).join("\n")}\nMain-list behavior may change. No unfavoriting or removal from other collections.`;
       if(!window.confirm(message+' Progress is saved in batches. Stop at any time. Continue?'))return send({ok:false,status:'cancelled'});
       if(!current())throw Error('Account or page changed');
       favoriteRunPermit={runId:plan.runId,kind:plan.kind,token,accountKey,scopeKey,targets,expires:Date.now()+180000};
@@ -708,7 +728,7 @@ if (!(() => { try {
   }
   function approvedFavoriteBatch(kind,plan,ids,token){
     const permit=favoriteRunPermit,target=permit?.targets.get(kind==='later'?'':plan.name);
-    if(!permit||permit.runId!==plan.runId||permit.kind!==kind||permit.token!==token||permit.accountKey!==plan.accountKey||kind==='later'&&permit.scopeKey!==plan.scopeKey||!active||!collectionReadRoute()||document.hidden||Date.now()>permit.expires||!target||kind==='collections'&&(target.collectionId!==String(plan.collectionId||'').toLowerCase()||target.maxItems!==plan.maxItems)||ids.some(id=>!target.ids.has(id)))throw Error('Run approval expired or batch differs from reviewed plan; resume explicitly');
+    if(!permit||permit.runId!==plan.runId||permit.kind!==kind||permit.token!==token||permit.accountKey!==plan.accountKey||kind==='later'&&permit.scopeKey!==plan.scopeKey||!active||!collectionReadRoute()||(kind!=='collections'&&document.hidden)||Date.now()>permit.expires||!target||kind==='collections'&&(target.collectionId!==String(plan.collectionId||'').toLowerCase()||target.maxItems!==plan.maxItems)||ids.some(id=>!target.ids.has(id)))throw Error('Run approval expired or batch differs from reviewed plan; resume explicitly');
     permit.expires=Date.now()+180000;return {permit,target};
   }
   function finishFavoriteBatch(approval,ids,collectionId){
@@ -717,7 +737,7 @@ if (!(() => { try {
     for(const id of ids)approval.target.ids.delete(id);
     approval.permit.expires=Date.now()+180000;
   }
-  document.addEventListener('visibilitychange',()=>{if(document.hidden&&favoriteRunPermit){revokeFavoriteRun();favoritesWriteStop=true;}});
+  document.addEventListener('visibilitychange',()=>{if(document.hidden&&favoriteRunPermit&&favoriteRunPermit.kind!=='collections'){revokeFavoriteRun();favoritesWriteStop=true;}});
   async function runNativeCollectionBatch(requestId, plan) {
     const transactionId=plan?.transactionId;
     const send=result=>window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE,{detail:readResponseDetail({requestId,...(transactionId?{transactionVersion:1,transactionId}:{}),...result})}));
@@ -737,7 +757,7 @@ if (!(() => { try {
     favoritesWriteBusy=true;favoritesWriteStop=false;
     const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),90000);
     const verified=[],notCurrent=[];let collectionId=target,status='success',verifiedAccountKey=null,retryAfterMs=null;
-    const check=()=>{if(!active||!collectionReadRoute()||token!==capturedToken||document.hidden||ctl.signal.aborted)throw Error('account or page changed');};
+    const check=()=>{if(!active||!collectionReadRoute()||token!==capturedToken||(!approval&&document.hidden)||ctl.signal.aborted)throw Error('account or page changed');};
     const request=async(path,body)=>{
       check();const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
       const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');
@@ -804,7 +824,7 @@ if (!(() => { try {
     finally{clearTimeout(timer);favoritesWriteBusy=false;favoritesWriteStop=false;}
     // If the session changed, the saved plan will be reconciled on a later
     // explicit resume rather than accepting results across accounts.
-    if(token!==capturedToken||!collectionReadRoute()||document.hidden){send({ok:false,status:'session changed; resume to verify'});return;}
+    if(token!==capturedToken||!collectionReadRoute()||(!approval&&document.hidden)){send({ok:false,status:'session changed; resume to verify'});return;}
     if(verifiedAccountKey)finishFavoriteBatch(approval,[...verified,...notCurrent],collectionId);
     send({ok:status==='success',status,collectionId,verified,notCurrent,retryAfterMs,...(transactionId&&verifiedAccountKey?{accountKey:verifiedAccountKey}: {})});
   }
@@ -813,9 +833,10 @@ if (!(() => { try {
   async function organizerRead(requestId, action, plan) {
     const send=value=>window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE,{detail:readResponseDetail({requestId,...value})}));
     const token=capturedToken,identity=quotaBearerIdentity(token);
-    if(!active||!collectionReadRoute()||document.hidden||!identity)return send({ok:false,status:'account-unverified'});
+    const readScanIdentity=action==='organizer-account'&&plan?.readScanIdentity===true;
+    if(!active||!collectionReadRoute()||(!readScanIdentity&&document.hidden)||!identity)return send({ok:false,status:'account-unverified'});
     const hash=async prefix=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(prefix+identity))),x=>x.toString(16).padStart(2,'0')).join('');
-    const check=()=>{if(!active||!collectionReadRoute()||document.hidden||token!==capturedToken)throw Error('account or page changed');};
+    const check=()=>{if(!active||!collectionReadRoute()||(!readScanIdentity&&document.hidden)||(readScanIdentity?quotaBearerIdentity(capturedToken)!==identity:token!==capturedToken))throw Error('account or page changed');};
     let ownsRead=false, timer=null,retryAfterMs=null;
     try{
       const [accountKey,scopeKey]=await Promise.all([hash('dsq-favorites-native-v1:'),hash('dsq-quota-bearer-v1:')]);check();
@@ -897,17 +918,49 @@ if (!(() => { try {
     finishFavoriteBatch(approval,likedIds);
     send({ok:true,accountKey,scopeKey,checkedIds:[...new Set(checkedIds)],likedIds:[...new Set(likedIds)],attempted,status,retryAfterMs});
   }
+  // One explicit Home recommendation Favorite, using the same observed native
+  // PATCH/check contract as the organizer. Explicit single-ID removal is separate from all collection operations.
+  async function recommendationFavorite(requestId,plan){
+    const send=value=>window.dispatchEvent(new CustomEvent(FAVORITES_ACCOUNT_RESPONSE,{detail:readResponseDetail({requestId,...value})}));
+    const token=capturedToken,identity=quotaBearerIdentity(token),id=String(plan?.id||'').toLowerCase(),route=location.href;
+    const readOnly=Array.isArray(plan?.ids);const ids=readOnly?[...new Set(plan.ids.map(v=>String(v||'').toLowerCase()))]:[id];
+    const home=/^\/(?:discover|recommended-bots|recommendations)?\/?$/i.test(location.pathname);
+    const guard=()=>active&&home&&location.href===route&&!document.hidden&&token===capturedToken;
+    if(!guard()||!identity||!isJwt(token)||(!ids.length||ids.length>20||ids.some(v=>!favoriteIdPattern.test(v)))||favoritesReadBusy||favoritesWriteBusy)return send({ok:false,status:'Native Favorites busy or unavailable'});
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-favorites-native-v1:'+identity))),x=>x.toString(16).padStart(2,'0')).join('');
+    if(hash!==plan.accountKey||!guard()||favoritesReadBusy||favoritesWriteBusy)return send({ok:false,status:'Account changed or native work in progress'});
+    if(!readOnly&&typeof plan?.favorite!=='boolean')return send({ok:false,status:'Invalid Favorite action'});
+    const desired=plan.favorite;
+    if(!readOnly&&!window.confirm(desired?'Add this chatbot to your native Favorites?':'Remove this chatbot from your native Favorites?'))return send({ok:false,status:'cancelled'});
+    if(readOnly){favoritesReadBusy=true;favoritesReadStop=false;}else{favoritesWriteBusy=true;favoritesWriteStop=false;}const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),20000);
+    try{
+      const headers={Accept:'application/json',Authorization:'Bearer '+token,'Content-Type':'application/json','x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
+      const version=clean(capturedAppVersion||'');if(version)headers['x-app-version']=version;
+      if(capturedCountry)headers['x-country']=capturedCountry;if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
+      const request=async(path,method,body)=>{if(!guard()||(readOnly?favoritesReadStop:favoritesWriteStop))throw Error('Account, page or operation changed');const r=await nativeFetch('https://prod.nd-api.com'+path,{method,headers,credentials:'include',cache:'no-store',redirect:'error',signal:ctl.signal,body:JSON.stringify(body)});if(!r.ok||!guard())throw Error('Favorite not verified (HTTP '+r.status+')');return r;};
+      const checkIds=async()=>{const r=await request('/users/favorites/characters/check','POST',{ids});const data=await r.json();if(!Array.isArray(data?.likedIds)||data.likedIds.some(v=>!ids.includes(v)))throw Error('Unexpected native Favorite readback');return data.likedIds;};
+      if(readOnly){const likedIds=await checkIds();if(!guard())throw Error('Account or page changed');return send({ok:true,accountKey:hash,likedIds});}
+      const check=async()=>(await checkIds()).includes(id);
+      const before=await check();
+      if(before!==desired){
+        await request('/v2/users/settings','PATCH',desired?{likedBot:id}:{unlikedBot:id});
+        if(await check()!==desired)throw Error('Native Favorite readback did not confirm the requested change. No automatic retry.');
+      }
+      if(!guard())throw Error('Account or page changed');send({ok:true,id,accountKey:hash,favorite:desired});
+    }catch(e){send({ok:false,status:String(e.message||e).slice(0,160)});}finally{clearTimeout(timer);if(readOnly){favoritesReadBusy=false;favoritesReadStop=false;}else{favoritesWriteBusy=false;favoritesWriteStop=false;}}
+  }
   window.addEventListener(FAVORITES_ACCOUNT_REQUEST, event => {
     const detail=bridgeDetail(event),requestId=clean(detail.requestId);
     if(!/^[a-z0-9-]{12,90}$/i.test(requestId))return;
     if(detail.action==='end-favorite-run'){if(favoriteRunPermit?.runId===detail.plan?.runId){revokeFavoriteRun();if(favoritesWriteBusy)favoritesWriteStop=true;}return;}
     if(detail.action==='stop-collection-write'){favoritesWriteStop=true;revokeFavoriteRun();return;}
     if(detail.action==='stop-collection-read'){favoritesReadStop=true;return;}
+    if(detail.action==='recommendation-favorite'){void recommendationFavorite(requestId,detail.plan);return;}
     if (!active || !collectionReadRoute()) return;
     if(['organizer-account','organizer-check'].includes(detail.action)){void organizerRead(requestId,detail.action,detail.plan);return;}
     if(detail.action==='authorize-favorite-run'){void authorizeFavoriteRun(requestId,detail.plan);return;}
     if(detail.action==='organizer-add-favorites'){void organizerAddFavorites(requestId,detail.plan);return;}
-    if(detail.action==='read-collections'){void readCollectionSnapshot(requestId);return;}
+    if(detail.action==='read-collections'){void readCollectionSnapshot(requestId,detail.plan);return;}
     if(detail.action==='collection-write'){void runNativeCollectionBatch(requestId,detail.plan);return;}
     if (!['read', 'read-fresh'].includes(String(detail.action || ''))) return;
     if (detail.action === 'read-fresh') {
@@ -982,6 +1035,94 @@ if (!(() => { try {
     if (!active || !cached || Date.now()-cached.capturedAt > 300000 || cached.route !== location.pathname || cached.token !== capturedToken || cached.guest !== capturedGuest || cached.fields.characterId !== String(event.detail || '').toLowerCase()) return;
     window.dispatchEvent(new CustomEvent('ds-qol-native-persona-rule-result-v1', {detail:JSON.stringify(cached.fields)}));
   });
+  // A deliberately narrow clone receipt observer. Unknown endpoint/payload
+  // shapes are ignored; similar message content is never ancestry evidence.
+  const cloneUUID=v=>typeof v==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+  function nativeCloneAttempt(input,init){
+    if(!active)return null;
+    const url=parseApiUrl(input),method=String(init?.method||(input instanceof Request?input.method:'GET')).toUpperCase();
+    if(method!=='POST'||url?.origin!=='https://'+API_HOST||!/\/clone\/?$/i.test(url.pathname)||!url.pathname.includes('/conversations/'))return null;
+    const token=String(new Headers(init?.headers??(input instanceof Request?input.headers:undefined)).get('authorization')||'').replace(/^bearer\s+/i,'');
+    const identity=statsIdentity;
+    if(!token||identity?.token!==token||capturedToken!==token||Date.now()-identity.at>300000)return null;
+    const match=url.pathname.match(/\/conversations\/([0-9a-f-]{36})\/clone\/?$/i);
+    if(!cloneUUID(match?.[1]))return null;
+    return {token,account:identity.id,source:match[1].toLowerCase()};
+  }
+  async function nativeCloneReceipt(attempt,response){
+    if(!response?.ok||!active||capturedToken!==attempt.token||statsIdentity?.id!==attempt.account)return;
+    const reader=response.clone().body?.getReader();if(!reader)return;
+    let size=0,raw='';const decode=new TextDecoder();
+    try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536){void reader.cancel().catch(()=>{});return;}raw+=decode.decode(value,{stream:true});}raw+=decode.decode();}finally{reader.releaseLock();}
+    const result=JSON.parse(raw),row=result?.conversation??result?.data?.conversation??result?.data??result;
+    const source=row?.source_conversation_id??result?.source_conversation_id,dest=row?.id??row?.conversation_id,bot=row?.character_id??row?.bot_id;
+    // Require explicit echoed source and distinct destination, not just a new ID.
+    if(!cloneUUID(source)||source.toLowerCase()!==attempt.source||!cloneUUID(dest)||dest.toLowerCase()===attempt.source||!cloneUUID(bot))return;
+    const message=row.source_message_id??result.source_message_id,mode=row.clone_type??result.clone_type;
+    if(!active||capturedToken!==attempt.token||statsIdentity?.id!==attempt.account)return;
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-your-stats-native-account-v1:'+(cloneUUID(attempt.account)?attempt.account.toLowerCase():attempt.account)));
+    if(!active||capturedToken!==attempt.token||statsIdentity?.id!==attempt.account)return;
+    const scope=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
+    window.dispatchEvent(new CustomEvent('ds-qol-native-clone-evidence-v1',{detail:JSON.stringify({scope,source:attempt.source,destination:dest.toLowerCase(),bot:bot.toLowerCase(),sourceMessageId:cloneUUID(message)?message.toLowerCase():null,mode:['full','partial'].includes(mode)?mode:null,observedAt:Date.now()})}));
+  }
+  // Mutation receipts invalidate a saved capture; they never increment counts.
+  // Only the known exact native history resource on the matching chat route qualifies.
+  function historyMutationAttempt(input,method,token){
+    if(!active||!['POST','PUT','PATCH','DELETE'].includes(String(method||'').toUpperCase()))return null;
+    const url=parseApiUrl(input),match=url?.pathname.match(/^\/characters\/([0-9a-f-]{36})\/messages\/([0-9a-f-]{36})\/?$/i);
+    const route=location.pathname.toLowerCase().match(/^\/(?:[a-z]{2}\/)?chat\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/?$/i);
+    if(url?.origin!=='https://'+API_HOST||!route||!cloneUUID(route[1])||!cloneUUID(route[2])||!token||capturedToken!==token||statsIdentity?.token!==token||Date.now()-statsIdentity.at>300000)return null;
+    const bot=route[1],conversation=route[2],verb=String(method).toUpperCase();
+    const clear=verb==='DELETE'&&url.pathname.toLowerCase().replace(/\/$/,'')==='/conversations/'+conversation+'/messages';
+    const update=verb==='PATCH'&&url.pathname.toLowerCase().replace(/\/$/,'')==='/conversation/'+conversation;
+    if(!clear&&!update&&(!match||match[1].toLowerCase()!==bot||match[2].toLowerCase()!==conversation))return null;
+    return {bot,conversation,token,account:statsIdentity.id,kind:clear?'clear':'mutation'};
+  }
+  async function historyMutationReceipt(attempt,status){
+    if(!attempt||!Number.isInteger(status)||status<200||status>=300||!active||capturedToken!==attempt.token||statsIdentity?.id!==attempt.account)return;
+    const scope=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-your-stats-native-account-v1:'+(cloneUUID(attempt.account)?attempt.account.toLowerCase():attempt.account)))),b=>b.toString(16).padStart(2,'0')).join('');
+    if(active&&capturedToken===attempt.token&&statsIdentity?.id===attempt.account)window.dispatchEvent(new CustomEvent('ds-qol-native-history-invalidated-v1',{detail:JSON.stringify({scope,bot:attempt.bot,conversation:attempt.conversation,kind:attempt.kind,at:Date.now()})}));
+  }
+  function creationAttempt(input,method,token){
+    if(!active||String(method).toUpperCase()!=='POST'||!token||token!==capturedToken||statsIdentity?.token!==token||Date.now()-statsIdentity.at>300000)return null;
+    const url=parseApiUrl(input),m=url?.pathname.match(/^\/characters\/([0-9a-f-]{36})\/conversations\/?$/i),route=location.pathname.toLowerCase().match(/^\/(?:[a-z]{2}\/)?chat\/([0-9a-f-]{36})(?:\/([0-9a-f-]{36}))?\/?$/i);
+    if(url?.origin!=='https://'+API_HOST||!m||!route||!cloneUUID(m[1])||m[1].toLowerCase()!==route[1])return null;
+    return {token,account:statsIdentity.id,bot:route[1],oldConversation:route[2]||null,kind:'creation'};
+  }
+  async function creationReceipt(attempt,result,status){
+    if(!result||result.error||result.success===false)return;
+    const row=result.conversation??result.data?.conversation??result.data??result,id=row?.conversation_id??row?.id??result.conversation_id,bot=row?.character_id??row?.bot_id;
+    if(!cloneUUID(id)||id.toLowerCase()===attempt.oldConversation||bot!=null&&(!cloneUUID(bot)||bot.toLowerCase()!==attempt.bot))return;
+    await historyMutationReceipt({...attempt,conversation:id.toLowerCase()},status);
+  }
+  function memoryObservationAttempt(input,method,token){
+    if(!active||document.documentElement?.getAttribute('data-dsq-passive-memory-evidence')!=='1'||String(method||'GET').toUpperCase()!=='GET')return null;
+    const url=parseApiUrl(input),m=url?.pathname.match(/^\/conversations\/([0-9a-f-]{36})\/memories\/?$/i),route=location.pathname.toLowerCase().match(/^\/(?:[a-z]{2}\/)?chat\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/?$/i);
+    if(url?.origin!=='https://'+API_HOST||!m||!route||!cloneUUID(route[1])||m[1].toLowerCase()!==route[2]||['last_id','cursor','offset','page','lastKey'].some(k=>url.searchParams.has(k))||!token||token!==capturedToken||statsIdentity?.token!==token||Date.now()-statsIdentity.at>300000)return null;
+    return {token,account:statsIdentity.id,bot:route[1],conversation:route[2],path:location.pathname,at:Date.now()};
+  }
+  async function memoryObservationReceipt(attempt,data){
+    const current=()=>active&&attempt.token===capturedToken&&statsIdentity?.id===attempt.account&&location.pathname===attempt.path;
+    if(!current())return;
+    const rows=Array.isArray(data)?data:Array.isArray(data?.memories)?data.memories:Array.isArray(data?.data?.memories)?data.data.memories:Array.isArray(data?.data)?data.data:null;
+    if(!rows||rows.length>5000||rows.some(r=>!r||typeof r!=='object'||Array.isArray(r)))return;
+    const ids=rows.map(r=>String(r.id||'').toLowerCase());
+    // Native memory keys may be composite conversation/message IDs.
+    const valid=id=>cloneUUID(id)||id.startsWith(attempt.conversation+'.')&&cloneUUID(id.slice(37));
+    if(ids.some(id=>!valid(id))||new Set(ids).size!==ids.length)return;
+    const count={observed:rows.length,auto:rows.filter(r=>r.memory_type==='auto').length,user:rows.filter(r=>r.memory_type==='user').length,pinned:rows.filter(r=>r.is_pinned===true).length};
+    const scope=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-your-stats-native-account-v1:'+(cloneUUID(attempt.account)?attempt.account.toLowerCase():attempt.account)))),b=>b.toString(16).padStart(2,'0')).join('');
+    if(current())window.dispatchEvent(new CustomEvent('ds-qol-native-memory-evidence-v1',{detail:JSON.stringify({scope,bot:attempt.bot,conversation:attempt.conversation,at:attempt.at,...count})}));
+  }
+  async function boundedObservedResponse(response,limit){
+    if(!response?.ok||Number(response.headers?.get('content-length')||0)>limit)return null;
+    const reader=response.clone().body?.getReader();if(!reader)return;
+    let bytes=0;const chunks=[];
+    try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>limit){void reader.cancel().catch(()=>{});return null;}chunks.push(value);}}finally{reader.releaseLock();}
+    const all=new Uint8Array(bytes);let offset=0;for(const c of chunks){all.set(c,offset);offset+=c.length;}
+    return JSON.parse(new TextDecoder().decode(all));
+  }
+  async function observeMemoryResponse(attempt,response){const data=await boundedObservedResponse(response,1048576);if(data)await memoryObservationReceipt(attempt,data);}
   function observedFetch(input, init) {
     let historySeq = 0;
     let historyStartedAt = 0;
@@ -1009,10 +1150,16 @@ if (!(() => { try {
     const importAttempt = lorebookImportAttempt(input, init?.method || (input instanceof Request ? input.method : "GET"));
     const personaBot = nativePersonaRuleBot(input, init?.method || (input instanceof Request ? input.method : 'GET'));
     const personaRoute = location.pathname, personaToken = capturedToken, personaGuest = capturedGuest;
+    let cloneAttempt=null,mutationAttempt=null,memoryAttempt=null,createAttempt=null;try{cloneAttempt=nativeCloneAttempt(input,init);mutationAttempt=historyMutationAttempt(input,init?.method||(input instanceof Request?input.method:'GET'),String(new Headers(init?.headers??(input instanceof Request?input.headers:undefined)).get('authorization')||'').replace(/^bearer\s+/i,''));}catch{}
+    try{const method=init?.method||(input instanceof Request?input.method:'GET'),token=String(new Headers(init?.headers??(input instanceof Request?input.headers:undefined)).get('authorization')||'').replace(/^bearer\s+/i,'');memoryAttempt=memoryObservationAttempt(input,method,token);createAttempt=creationAttempt(input,method,token);}catch{}
     const pending = nativeFetch(input, init);
-    if (!historySeq && !favoritesSettings && !favoritePage && !importAttempt && !quotaRead && !personaBot) return pending;
+    if (!historySeq && !favoritesSettings && !favoritePage && !importAttempt && !quotaRead && !personaBot && !cloneAttempt && !mutationAttempt && !memoryAttempt && !createAttempt) return pending;
     return pending.then(
       response => {
+        if(createAttempt)void boundedObservedResponse(response,65536).then(data=>creationReceipt(createAttempt,data,response.status)).catch(()=>{});
+        if(memoryAttempt)void observeMemoryResponse(memoryAttempt,response).catch(()=>{});
+        if(mutationAttempt)void historyMutationReceipt(mutationAttempt,response?.status).catch(()=>{});
+        if(cloneAttempt)void nativeCloneReceipt(cloneAttempt,response).catch(()=>{});
         if (personaBot && response?.ok) try {
           const size = Number(response.headers?.get('content-length') || 0);
           if (size <= 2500000) void response.clone().json().then(data => captureNativePersonaRuleMetadata(personaBot, personaRoute, data, personaToken, personaGuest)).catch(()=>{});
@@ -1042,6 +1189,7 @@ if (!(() => { try {
   }
 
   function observedOpen(method, url, ...rest) {
+    this.__dsHistoryMutationToken=null;
     try {
       if (active) rememberRecombeeSignedRequest(url);
       this.__dsCardTokenImportMethod = method;
@@ -1067,6 +1215,7 @@ if (!(() => { try {
 
   function observedSetRequestHeader(name, value) {
     try { if (active && this.__dsCardTokenApi) rememberHeader(name, value);
+      if(this.__dsCardTokenApi&&String(name).toLowerCase()==='authorization')this.__dsHistoryMutationToken=String(value||'').replace(/^bearer\s+/i,'');
       if(this.__dsCardTokenQuotaProfile&&String(name).toLowerCase()==='authorization')this.__dsCardTokenQuotaBearer=quotaBearerIdentity(String(value||'').replace(/^bearer\s+/i,''));
     } catch {}
     return nativeSetRequestHeader.call(this, name, value);
@@ -1075,6 +1224,10 @@ if (!(() => { try {
   function observedSend(...args) {
     try {
       const personaBot = this.__dsCardTokenPersonaBot;
+      const creation=creationAttempt(this.__dsCardTokenUrl,this.__dsCardTokenImportMethod,this.__dsHistoryMutationToken);if(creation)this.addEventListener('loadend',()=>{if(this.status<200||this.status>=300)return;try{if(this.responseType==='json'){void creationReceipt(creation,this.response,this.status).catch(()=>{});return;}const raw=this.responseText;if(raw.length<=65536)void creationReceipt(creation,JSON.parse(raw),this.status).catch(()=>{});}catch{}},{once:true});
+      const memory=memoryObservationAttempt(this.__dsCardTokenUrl,this.__dsCardTokenImportMethod,this.__dsHistoryMutationToken);
+      if(memory)this.addEventListener('loadend',()=>{if(this.status<200||this.status>=300)return;try{const raw=this.responseType==='json'?null:this.responseText;if(raw===null){if(Number(this.getResponseHeader('content-length')||0)<=1048576)void memoryObservationReceipt(memory,this.response).catch(()=>{});return;}if(raw.length<=1048576)void memoryObservationReceipt(memory,JSON.parse(raw)).catch(()=>{});}catch{}},{once:true});
+      const mutation=historyMutationAttempt(this.__dsCardTokenUrl,this.__dsCardTokenImportMethod,this.__dsHistoryMutationToken);this.__dsHistoryMutationToken=null;if(mutation)this.addEventListener('loadend',()=>{void historyMutationReceipt(mutation,this.status).catch(()=>{});},{once:true});
       if (active && personaBot && typeof this.addEventListener === 'function') {
         const route = location.pathname, token = capturedToken, guest = capturedGuest;
         this.addEventListener('loadend', () => {
@@ -1303,6 +1456,7 @@ if (!(() => { try {
       if(version&&version.length<80)headers['x-app-version']=version;
       if(capturedCountry)headers['x-country']=capturedCountry;
       if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
+      noteOwnedAccountRead('health');
       const response=await nativeFetch('https://prod.nd-api.com/v2/users',{method:'GET',credentials:'include',cache:'no-store',redirect:'error',headers,signal:ctl.signal});
       if(token!==capturedToken){send('session-verification-unavailable');return;}
       if(response.status===401){send('authentication-required');return;}
@@ -1353,6 +1507,7 @@ if (!(() => { try {
       if (version && version.length < 80) headers['x-app-version'] = version;
       if (capturedCountry) headers['x-country'] = capturedCountry;
       if (isGuest(capturedGuest)) headers['x-guest-userid'] = capturedGuest;
+      if(path==='/v2/users')noteOwnedAccountRead('privateRead');
       const response = await nativeFetch('https://prod.nd-api.com'+path, {
         method:'GET', credentials:'include', cache:'no-store', headers, signal:ctl.signal
       });
@@ -1759,8 +1914,10 @@ if (!(() => { try {
     try { window.dispatchEvent(new CustomEvent('ds-qol-chat-history-ack-v1', {detail:readResponseDetail({requestId})})); } catch {}
 
     const resolved = resolveAuth(detail);
+    const initialIdentity=quotaBearerIdentity(resolved.token);
+    const startingCaptured=capturedToken;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 25000);
+    const timer = setTimeout(() => controller.abort(), 40000);
     const started = Date.now();
 
     const path = conversationId
@@ -1839,6 +1996,18 @@ if (!(() => { try {
         return;
       }
 
+      // The Firefox script bridge may miss initial native requests. Only
+      // adopt a bearer after a successful history HTTP response, and never
+      // replace another account's concurrently observed session.
+      const actualIdentity=quotaBearerIdentity(attempt.token);
+      const liveIdentity=quotaBearerIdentity(capturedToken);
+      if((initialIdentity&&actualIdentity!==initialIdentity)||(liveIdentity&&actualIdentity!==liveIdentity)){
+        historySend({requestId,ok:false,status:'account-changed',httpStatus:response.status,elapsedMs,limit,authRefreshes});
+        return;
+      }
+      if(actualIdentity&&(!capturedToken||capturedToken===startingCaptured)&&capturedToken!==attempt.token)
+        rememberHeader('authorization','Bearer '+attempt.token);
+
       historySend({
         requestId, ok: true, status: "success", httpStatus: response.status,
         elapsedMs, authSource, authProvided: !!headers.Authorization, limit, authRefreshes, data
@@ -1866,19 +2035,38 @@ if (!(() => { try {
   // no fallback identity is substituted, and no scan runs without a page request.
   let statsIdentity = null, statsBusy = false;
   const statsUuid = v => typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(v);
+  // Only structured native evidence; never send rulebook text, journal contents
+  // or guessed per-message Persona associations to the statistics accumulator.
+  function statsMessageFeatures(m){
+    const object=v=>v&&typeof v==='object'&&!Array.isArray(v);
+    const state=object(m?.rulebook)?m.rulebook:null,meters=object(state?.meters)?state.meters:{};
+    const story=Object.entries(meters).some(([id,v])=>object(v)&&(id==='story-moments'||(/story[ -]?moments?/i.test(id)&&v.journal===true)));
+    const persona=m?.role==='user'&&statsUuid(m.user_persona_id)?m.user_persona_id.toLowerCase():null;
+    const model=m?.role==='bot'&&typeof (m.model_id??m.model)==='string'?(m.model_id??m.model).trim().slice(0,160):null;
+    return {rulebook:!!state,story,persona,model:model||null};
+  }
+  function statsHistoryHeaderFeatures(data){
+    const object=v=>v&&typeof v==='object'&&!Array.isArray(v),hud=object(data?.rulebook_hud)?data.rulebook_hud:null,definition=object(hud?.rulebook)?hud.rulebook:object(data?.rulebook)?data.rulebook:null;
+    const initial=object(hud?.initial_state)?hud.initial_state:object(data?.rulebook?.initial_state)?data.rulebook.initial_state:null;
+    const meters=Array.isArray(definition?.meters)?definition.meters:[],story=meters.some(m=>m?.id==='story-moments'||m?.journal===true&&/story[ -]?moments?/i.test(String(m?.label||'')))||object(initial?.meters?.['story-moments']);
+    return {definitionSeen:!!definition,initialStateSeen:!!initial,storyDefinitionSeen:!!story};
+  }
   function statsReadError(code, message, httpStatus=0, observedStructure='unknown', observedRows=null) {
     return Object.assign(Error(message),{code,httpStatus,observedStructure,observedRows});
   }
   const statsAccountId = v => typeof v === 'string' && v.length > 0 && v.length <= 160 && !/[\s\x00-\x1f\x7f]/.test(v);
   window.addEventListener('ds-qol-your-stats-request-v1', async event => {
     const d=bridgeDetail(event), requestId=d.requestId;
-    const speed=d.researchSpeed===true;
+    const speed=d.researchSpeed===true, organizer=d.organizerRead===true;
+    // Explicit Favorites Read-evidence scan, sharing the Speed native endpoints.
+    // The bridge returns only compact identities and positive role evidence.
+    if(organizer&&(speed||!collectionReadRoute()||!['list','history'].includes(d.action)||! /^[a-f0-9]{64}$/.test(d.scopeKey||'')))return;
     if(speed && (location.pathname!=='/chats'||new URLSearchParams(location.search).get('ds-research-export')!=='1'||!['account','list','history'].includes(d.action)))return;
-    if(!active||!statsUuid(requestId)||!['account','list','history','favorites','botMetadata','personaMetadata','cachedAccount'].includes(d.action))return;
+    if(!active||!statsUuid(requestId)||!['account','list','history','favorites','botMetadata','personaMetadata','cachedAccount','favoritePage','collections','collectionMembers'].includes(d.action))return;
     const now=()=>typeof performance!=='undefined'?performance.now():Date.now(),handlerAt=now();
-    const timing={version:1,nativeRequests:0,accountRequests:0,fetchBodyMs:0,decodeMs:0};
+    const timing={version:1,nativeRequests:0,accountRequests:0,fetchBodyMs:0,decodeMs:0},scannerAttempts=[];
     const send=(data)=>{
-      let detail={requestId,...data};
+      let detail={requestId,...data,...(d.idleRead===true?{scannerAttempts}: {})};
       if(speed){
         const serializeAt=now(),payload=JSON.stringify(detail);
         // Measure serialization of the original envelope once. Append a
@@ -1888,30 +2076,58 @@ if (!(() => { try {
       }else if(typeof event.detail==='string')detail=JSON.stringify(detail);
       window.dispatchEvent(new CustomEvent('ds-qol-your-stats-response-v1',{detail}));
     };
-    if(!speed&&d.action==='cachedAccount'){const identity=statsIdentity;send(identity&&isJwt(capturedToken)&&identity.token===capturedToken&&Date.now()-identity.at<=60000?{ok:true,id:identity.id}:{ok:false,error:'No current verified account'});return;}
+    if(!speed&&d.action==='cachedAccount'){const identity=statsIdentity;send(identity&&isJwt(capturedToken)&&identity.token===capturedToken&&Date.now()-identity.at<=300000?{ok:true,id:identity.id}:{ok:false,error:'No current verified account'});return;}
     if(statsBusy){send({ok:false,error:'A native statistics read is already running.',...(speed?{code:'reader-busy'}:{})});return;}
     const token=capturedToken;
     if(!isJwt(token)||!quotaBearerIdentity(token)){send({ok:false,error:'Native session not captured. Open or reload My Chats.',...(speed?{code:'authentication'}:{})});return;}
-    if(d.action!=='account'&&(!statsAccountId(d.accountId)||(d.idleRead!==true&&!['botMetadata','personaMetadata'].includes(d.action)&&!/^\/(?:[a-z]{2}\/)?chats\/?$/i.test(location.pathname)))){send({ok:false,error:'Scanning requires a verified account; manual scans require My Chats.'});return;}
-    if(d.action==='history'&&(!statsUuid(d.botId)||!statsUuid(d.conversationId))||d.botId&&!statsUuid(d.botId)||d.cursor&&!statsUuid(d.cursor)){send({ok:false,error:'Invalid native read identifiers.'});return;}
-    statsBusy=true;let lastReadStatus=0;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),25000);
-    const check=()=>{if(!active||token!==capturedToken)throw statsReadError('session-changed','Native session changed. Reconnect and resume.');};
+    if(!organizer&&d.action!=='account'&&(!statsAccountId(d.accountId)||(d.idleRead!==true&&!['botMetadata','personaMetadata'].includes(d.action)&&!/^\/(?:[a-z]{2}\/)?chats\/?$/i.test(location.pathname)))){send({ok:false,error:'Scanning requires a verified account; manual scans require My Chats.'});return;}
+    if(['favoritePage','collections','collectionMembers'].includes(d.action)&&d.idleRead!==true){send({ok:false,error:'Shared scanner action required.'});return;}
+    if(d.action==='history'&&(!statsUuid(d.botId)||!statsUuid(d.conversationId))||d.botId&&!statsUuid(d.botId)||d.cursor&&d.action!=='favoritePage'&&!statsUuid(d.cursor)){send({ok:false,error:'Invalid native read identifiers.'});return;}
+    statsBusy=true;let lastReadStatus=0;const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),speed&&d.action==='history'?45000:25000);
+    const initialBearer=organizer?quotaBearerIdentity(token):null;
+    const check=()=>{if(!active)throw statsReadError('bridge-inactive','Native reader is no longer active. Reopen Favorites and resume.');if(organizer){if(!collectionReadRoute())throw statsReadError('route-changed','Favorites page changed. Reopen and resume.');if(!initialBearer||quotaBearerIdentity(capturedToken)!==initialBearer)throw statsReadError('account-changed','Native account changed or disconnected. Reconnect and resume.');}else if(token!==capturedToken)throw statsReadError('session-changed','Native session changed. Reconnect and resume.');};
     const read=async(path)=>{
       check();lastReadStatus=0;const headers={Accept:'application/json',Authorization:'Bearer '+token,'x-app-id':'spicychat','x-platform':'WEB','x-platform-os':'DESKTOP'};
       const version=clean(capturedAppVersion||document.querySelector('meta[name="app-version"]')?.content||'');if(version&&version.length<80)headers['x-app-version']=version;
       if(capturedCountry)headers['x-country']=capturedCountry;
       if(isGuest(capturedGuest))headers['x-guest-userid']=capturedGuest;
       const fetchAt=now();let r,size=0,chunks=[];
+      let fetched=false;const scannerAttempt=d.idleRead===true?{endpointClass:path==='/v2/users'?'account':d.action==='history'?'history':d.action==='favoritePage'||d.action==='favorites'?'favorites':['collections','collectionMembers'].includes(d.action)?'collections':d.action==='list'?'inventory':'other'}:null;
       if(speed){timing.nativeRequests++;if(path==='/v2/users')timing.accountRequests++;}
+      if(path==='/v2/users')noteOwnedAccountRead('stats');
       try { r=await nativeFetch('https://prod.nd-api.com'+path,{[Symbol.for('dsq.ownedHistoryRead')]:true,method:'GET',credentials:'include',cache:'no-store',redirect:'error',headers,signal:ctl.signal});
       lastReadStatus=r.status;check();if(!r.ok){if(r.status===401)statsIdentity=null;throw statsReadError('http','Native request HTTP '+r.status+(speed?'.':'; scan stopped without automatic retry.'),r.status);}
       const reader=r.body?.getReader();if(!reader)throw statsReadError('response-unavailable','Native response unavailable.',r.status);
       try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16*1024*1024){await reader.cancel();throw statsReadError('response-too-large','Native response exceeded 16 MB.',r.status);}chunks.push(value);}}finally{reader.releaseLock();}
-      }finally{if(speed)timing.fetchBodyMs+=Math.max(0,now()-fetchAt);}
+      fetched=true;
+      }finally{if(speed)timing.fetchBodyMs+=Math.max(0,now()-fetchAt);if(scannerAttempt)scannerAttempts.push({...scannerAttempt,status:r?.status||0,outcome:fetched?'ok':r?.status===429?'retry':'failed',requestMs:Math.round(now()-fetchAt),bytes:size});}
       const decodeAt=now();
       try{const bytes=new Uint8Array(size);let offset=0;for(const c of chunks){bytes.set(c,offset);offset+=c.length;}let json;try{json=JSON.parse(new TextDecoder().decode(bytes));}catch{throw statsReadError('malformed-json','Native response was not valid JSON.',r.status,'invalid-json');}check();return json;}finally{if(speed)timing.decodeMs+=Math.max(0,now()-decodeAt);}
     };
     try{
+      if(organizer){
+        const bearer=quotaBearerIdentity(token);
+        const scope=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('dsq-quota-bearer-v1:'+bearer))),x=>x.toString(16).padStart(2,'0')).join('');
+        check();if(scope!==d.scopeKey)throw statsReadError('account-changed','Native account changed.');
+        const params=new URLSearchParams({limit:d.action==='history'?'50':d.botId?'25':'100'});if(d.cursor)params.set('last_id',d.cursor);
+        if(d.action==='list'){
+          params.set('sort','latest');const rows=await read((d.botId?'/v2/characters/'+d.botId+'/conversations':'/v2/conversations')+'?'+params);
+          if(!Array.isArray(rows)||rows.length>100)throw statsReadError('unexpected-structure','Unexpected conversation list.');
+          const compact=rows.map(r=>{
+            const id=String(r?.id||r?.conversation_id||'').toLowerCase(),botId=String(r?.character_id||r?.character?.id||d.botId||'').toLowerCase();
+            if(!statsUuid(id)||!statsUuid(botId)||(d.botId&&botId!==d.botId.toLowerCase()))throw statsReadError('invalid-identity','Invalid conversation identity.');
+            const n=r.num_user_messages??r.user_message_count??r.user_messages_count;
+            const count=(typeof n==='number'||(typeof n==='string'&&/^\d+$/.test(n)))&&Number.isSafeInteger(Number(n))&&Number(n)>0;
+            const last=r.last_text_message||r.last_message;
+            return {id,botId,confirmed:!!(count||(last?.role==='user'&&statsUuid(last.id)))};
+          });
+          check();send({ok:true,organizerRead:true,scopeKey:scope,rows:compact});return;
+        }
+        const data=await read('/characters/'+d.botId+'/messages/'+d.conversationId+'?'+params+'&');
+        const rows=data?.messages;
+        if(!Array.isArray(rows)||rows.length>10000||rows.some(m=>!statsUuid(m?.id)||(m.conversation_id!=null&&String(m.conversation_id).toLowerCase()!==d.conversationId.toLowerCase())))throw statsReadError('invalid-history','Unexpected history identity or structure.');
+        const oldest=rows.at(-1);check();send({ok:true,organizerRead:true,scopeKey:scope,confirmed:rows.some(m=>m.role==='user'),next:oldest?.id?.toLowerCase()||'',terminal:!rows.length||(Object.hasOwn(oldest,'prev_id')&&!oldest.prev_id)});return;
+      }
       // Fresh on account selection; bounded reuse during a scan of the SAME bearer.
       if(d.action==='account'||!statsIdentity||statsIdentity.token!==token||Date.now()-statsIdentity.at>60000){
         const data=await read('/v2/users'),u=data?.user||data?.data?.user||data?.data||data;
@@ -1932,6 +2148,31 @@ if (!(() => { try {
         if(!Array.isArray(rows)||rows.length>5000)throw Error('Persona list unavailable');
         send({ok:true,rows:rows.filter(p=>statsUuid(p?.id)).map(p=>({id:p.id.toLowerCase(),name:String(p.name||'').slice(0,200)}))});return;
       }
+      if(d.action==='favoritePage'){
+        const params=new URLSearchParams({limit:'2000'});
+        if(d.cursor){if(typeof d.cursor!=='string'||d.cursor.length>4096)throw Error('Invalid Favorites cursor');params.set('lastKey',d.cursor);}
+        const data=await read('/users/favorites/characters?'+params),ids=strictFavoriteIds(data?.data);
+        if(ids.length>2000)throw Error('Unexpected Favorites page size');
+        const next=data.lastKey??null;
+        if(!Object.hasOwn(data,'lastKey')&&ids.length===2000){send({ok:true,ids,cursor:null,terminal:false,cursorAvailable:false});return;}
+        // The native Favorites list returns a Dynamo-style lastKey object; send it as JSON (read-only).
+        // Confirm exact page identity and no overlaps in the scanner before publishing a snapshot.
+        const structured=next&&typeof next==='object'&&!Array.isArray(next)&&Object.keys(next).length>0&&Object.keys(next).length<=12&&Object.values(next).every(v=>typeof v==='string'&&v.length<=512||typeof v==='number'&&Number.isFinite(v));
+        const cursor=next===null||next===''?null:typeof next==='string'&&next.length<=4096?next:structured?JSON.stringify(next):undefined;
+        send({ok:true,ids,cursor:cursor??null,terminal:next===null||next==='',cursorAvailable:cursor!==undefined});return;
+      }
+      if(d.action==='collections'){
+        const data=await read('/users/favorite-collections');
+        if(!Array.isArray(data)||data.length>10000)throw Error('Invalid native collection list');
+        const rows=data.map(c=>({id:String(c?.id||'').toLowerCase(),name:String(c?.name||'').slice(0,200),itemCount:typeof c?.itemCount==='number'||typeof c?.itemCount==='string'&&/^\d+$/.test(c.itemCount)?Number(c.itemCount):NaN}));
+        if(rows.some(c=>!statsUuid(c.id)||!Number.isSafeInteger(c.itemCount)||c.itemCount<0)||new Set(rows.map(c=>c.id)).size!==rows.length)throw Error('Invalid collection identities');
+        send({ok:true,rows});return;
+      }
+      if(d.action==='collectionMembers'){
+        if(!statsUuid(d.collectionId))throw Error('Invalid collection ID');
+        const data=await read('/users/favorite-collections/'+d.collectionId+'/characters');
+        send({ok:true,ids:strictFavoriteIds(data?.characterIds)});return;
+      }
       if(d.action==='favorites'){
         const data=await read('/users/settings');
         const keys=['favorite_characters','favorite_character_ids','favorite_characters_ids','favoriteCharacters','favoriteCharacterIds','favoriteCharactersIds'];
@@ -1944,7 +2185,7 @@ if (!(() => { try {
       if(d.action==='list'){
         params.set('sort','latest');const rows=await read((d.botId?'/v2/characters/'+d.botId+'/conversations':'/v2/conversations')+'?'+params);
         if(!Array.isArray(rows)||rows.length>100)throw Error('Unexpected native conversation list.');
-        const result=rows.map(r=>({id:r.id||r.conversation_id,character_id:r.character_id||r.character?.id||d.botId,createdAt:r.createdAt,user_persona_id:r.user_persona_id,num_messages:r.num_messages,message_count:r.message_count,updatedAt:r.updatedAt||r.last_message_at||r.last_activity_at||r.updated_at,last_message_id:r.last_message_id||r.last_message?.id,botName:typeof r.character?.name==='string'?r.character.name.slice(0,200):typeof r.character_name==='string'?r.character_name.slice(0,200):null,botTitle:typeof r.character?.title==='string'?r.character.title.slice(0,200):null,botAvatar:typeof r.character?.avatar_url==='string'?r.character.avatar_url.slice(0,1000):null}));
+        const result=rows.map(r=>({userMessageCount:(()=>{const n=r.num_user_messages??r.user_message_count??r.user_messages_count;return (typeof n==='number'||typeof n==='string'&&/^\d+$/.test(n))&&Number.isSafeInteger(Number(n))&&Number(n)>=0?Number(n):null;})(),hasConfirmedUserMessage:(r.last_text_message||r.last_message)?.role==='user',id:r.id||r.conversation_id,character_id:r.character_id||r.character?.id||d.botId,createdAt:r.createdAt,user_persona_id:r.user_persona_id,num_messages:r.num_messages,message_count:r.message_count,updatedAt:r.updatedAt||r.last_message_at||r.last_activity_at||r.updated_at,last_message_id:r.last_message_id||r.last_message?.id,botName:typeof r.character?.name==='string'?r.character.name.slice(0,200):typeof r.character_name==='string'?r.character_name.slice(0,200):null,botTitle:typeof r.character?.title==='string'?r.character.title.slice(0,200):null,botAvatar:typeof r.character?.avatar_url==='string'?r.character.avatar_url.slice(0,1000):null}));
         send({ok:true,rows:speed?result.map(r=>({id:r.id,character_id:r.character_id,character_name:r.botName,num_messages:r.num_messages,message_count:r.message_count,createdAt:r.createdAt,user_persona_id:r.user_persona_id})):result});
       }else{
         const data=await read('/characters/'+d.botId+'/messages/'+d.conversationId+'?'+params+'&');
@@ -1958,8 +2199,8 @@ if (!(() => { try {
           throw statsReadError(Array.isArray(data?.messages)?'page-too-large':'unexpected-structure','Unexpected native history page.',lastReadStatus,structure,Array.isArray(data?.messages)?data.messages.length:null);
         }
         if(speed){send({ok:true,httpStatus:lastReadStatus,rows:data.messages,expected:data.num_messages,personaId:data.userPersona?.id,personaName:typeof data.userPersona?.name==='string'?data.userPersona.name.slice(0,200):null});return;}
-        const rows=data.messages.map(m=>({id:m.id,conversation_id:m.conversation_id,createdAt:m.createdAt,role:m.role,content:m.content,is_alternative:m.is_alternative,image_url:typeof m.image_url==='string'&&m.image_url?'present':null,audio_url:(typeof m.audio_url==='string'&&m.audio_url||typeof m.greeting_audio_url==='string'&&m.greeting_audio_url)?'present':null,prev_id:m.prev_id}));
-        send({ok:true,rows,expected:data.num_messages,personaId:data.userPersona?.id,personaName:typeof data.userPersona?.name==='string'?data.userPersona.name.slice(0,200):null});
+        const rows=data.messages.map(m=>({nativeFeatures:statsMessageFeatures(m),id:m.id,conversation_id:m.conversation_id,createdAt:m.createdAt,role:m.role,content:m.content,is_alternative:m.is_alternative,image_url:typeof m.image_url==='string'&&m.image_url?'present':null,audio_url:(typeof m.audio_url==='string'&&m.audio_url||typeof m.greeting_audio_url==='string'&&m.greeting_audio_url)?'present':null,prev_id:m.prev_id}));
+        send({ok:true,rows,nativeHeaderFeatures:statsHistoryHeaderFeatures(data),expected:data.num_messages,personaId:data.userPersona?.id,personaName:typeof data.userPersona?.name==='string'?data.userPersona.name.slice(0,200):null});
       }
     }catch(e){
       if(speed){
@@ -1967,10 +2208,12 @@ if (!(() => { try {
         const code=structured?e.code:(e.name==='AbortError'?'timeout':e instanceof TypeError?'network-error':'native-read-failure');
         // Only categorical, bounded metadata crosses the diagnostic boundary.
         send({ok:false,error:structured?e.message:'Native read failed ('+code+').',code,httpStatus:e.httpStatus||lastReadStatus||0,observedStructure:e.observedStructure||'unknown',observedRows:Number.isSafeInteger(e.observedRows)?e.observedRows:null});
-      }else send({ok:false,error:String(e.message||e).slice(0,200)});
+      }else if(organizer){const code=e.code||(e.name==='AbortError'?'timeout':e instanceof TypeError?'network-error':'native-read-failure');send({ok:false,organizerRead:true,code,error:e.code?String(e.message||e).slice(0,160):'Native Read request failed ('+code+').',httpStatus:e.httpStatus||lastReadStatus||0});}
+      else send({ok:false,error:String(e.message||e).slice(0,200)});
     }finally{clearTimeout(timer);statsBusy=false;}
   });
 
+  if(!setRootAttribute("data-dsq-shared-scanner-bridge","2"))document.addEventListener("DOMContentLoaded",()=>setRootAttribute("data-dsq-shared-scanner-bridge","2"),{once:true});
   // The stats request handler is registered; distinguish updated scripts from stale tabs.
   if(!setRootAttribute("data-dsq-your-stats-bridge", "1"))document.addEventListener("DOMContentLoaded",()=>setRootAttribute("data-dsq-your-stats-bridge", "1"),{once:true});
 

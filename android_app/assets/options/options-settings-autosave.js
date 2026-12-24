@@ -45,6 +45,10 @@ function readSettingsFromPage() {
     botEditorAutoOpenAdvanced: checked("botEditorAutoOpenAdvanced"),
     rememberBotImagePrompt: checked("rememberBotImagePrompt"),
     botEditorSaveActions: checked("botEditorSaveActions"),
+    botEditorNavCounts: checked("botEditorNavCounts"),
+    botEditorNavLeft: checked("botEditorNavLeft"),
+    botEditorNavSmooth: checked("botEditorNavSmooth"),
+    botEditorQuickNavigation: checked("botEditorQuickNavigation"),
     botEditorSaveChatNewTab: checked("botEditorSaveChatNewTab"),
     enableBotEditorDraftHistory: checked("enableBotEditorDraftHistory"),
     botEditorDraftHistoryLimit: Math.max(3, Math.min(20, Number(value("botEditorDraftHistoryLimit", "8")) || 8)),
@@ -59,6 +63,7 @@ function readSettingsFromPage() {
     lorebookProtectEntryDrafts: checked("lorebookProtectEntryDrafts", false),
     lorebookEditShortcuts: checked("lorebookEditShortcuts", false),
     lorebookEntryManager: checked("lorebookEntryManager", false),
+    lorebookEntryOrganizer: checked("lorebookEntryOrganizer", false),
     lorebookMultiEntryWorkspace: checked("lorebookMultiEntryWorkspace", false),
     lorebookEntrySelectionCheckbox: checked("lorebookEntrySelectionCheckbox", true),
     lorebookEntryShowTokenCount: checked("lorebookEntryShowTokenCount", true),
@@ -106,6 +111,7 @@ function readSettingsFromPage() {
 
 
     chatTopBarAddLaterButton: checked("chatTopBarAddLaterButton"),
+    chatTopBarPublicLorebook: checked("chatTopBarPublicLorebook"),
     closeChatTabAfterSavingLater: checked("closeChatTabAfterSavingLater"),
     showPerCharacterChatHistory: checked("showPerCharacterChatHistory"),
     showQuickNewChatButton: checked("showQuickNewChatButton"),
@@ -128,6 +134,9 @@ function readSettingsFromPage() {
     chatListRenameShortcut: checked("chatListRenameShortcut"),
     chatCollections: value("chatCollections", ""),
     showSavedChatQuickActions: checked("showSavedChatQuickActions"),
+    conversationDefaultTitle: value("conversationDefaultTitle", "").slice(0,50),
+    conversationCloneTitle: value("conversationCloneTitle", "").slice(0,50),
+    conversationCloneMode: value("conversationCloneMode", "native"),
 
 
 
@@ -165,6 +174,8 @@ function readSettingsFromPage() {
 
 
     enableChatIndex: checked("enableChatIndex"),
+    personaHistoryIncludePrevious: checked("personaHistoryIncludePrevious"),
+    enablePersonaChatHistory: checked("enablePersonaChatHistory"),
     chatIndexEnhanceNativeSearch: checked("chatIndexEnhanceNativeSearch"),
     chatIndexStandaloneLauncher: checked("chatIndexStandaloneLauncher"),
 
@@ -191,6 +202,7 @@ function readSettingsFromPage() {
     showFavoritesScanButton: checked("showFavoritesScanButton", true),
     showFavoriteHistoryButton: checked("showFavoriteHistoryButton"),
     enableFavoritesRecovery: checked("enableFavoritesRecovery"),
+    enableFavoritesCollectionManager: checked("enableFavoritesCollectionManager"),
     favoriteBotSortMode: value("favoriteBotSortMode", "newest"),
     favoriteBotRelationFilter: value("favoriteBotRelationFilter", "all"),
     favoriteBotFolderFilter: value("favoriteBotFolderFilter", "all"),
@@ -210,6 +222,7 @@ function readSettingsFromPage() {
     laterBotStateFilter: value("laterBotStateFilter", "all"),
 
 
+    favoriteGroupCollectionPicker: checked("favoriteGroupCollectionPicker"),
     favoritePageFoldersEnabled: checked("favoritePageFoldersEnabled"),
     favoritePageSortEnabled: checked("favoritePageSortEnabled"),
     lorebookUnknownSafeFilter: checked("lorebookUnknownSafeFilter"),
@@ -223,8 +236,10 @@ function readSettingsFromPage() {
 
 
     hideChatPlusButton: checked("hideChatPlusButton"),
+    hideChatAdvancedMenu: checked("hideChatAdvancedMenu"),
     hideNativeChatQuickFormatting: checked("hideNativeChatQuickFormatting"),
     hideChatImageButton: checked("hideChatImageButton"),
+    hideChatImageMenuAction: checked("hideChatImageMenuAction"),
     replaceChatImageWithOocButton: checked("replaceChatImageWithOocButton"),
     showAsteriskButton: false,
     composerShortcutPlacement: ["inside-right", "outside-left", "outside-right"].includes(value("composerShortcutPlacement")) ? value("composerShortcutPlacement") : "inside-right",
@@ -596,6 +611,10 @@ function readSingleSettingFromPage(settingKey) {
 
     case "botEditorAutoOpenAdvanced": return (checked("botEditorAutoOpenAdvanced"));
     case "rememberBotImagePrompt": return (checked("rememberBotImagePrompt"));
+    case "botEditorQuickNavigation": return checked("botEditorQuickNavigation");
+    case "botEditorNavSmooth": return checked("botEditorNavSmooth");
+    case "botEditorNavLeft": return checked("botEditorNavLeft");
+    case "botEditorNavCounts": return checked("botEditorNavCounts");
     case "botEditorSaveActions": return (checked("botEditorSaveActions"));
     case "botEditorSaveChatNewTab": return (checked("botEditorSaveChatNewTab"));
     case "enableBotEditorDraftHistory": return (checked("enableBotEditorDraftHistory"));
@@ -610,6 +629,7 @@ function readSingleSettingFromPage(settingKey) {
     case "lorebookRememberEntrySort": return (checked("lorebookRememberEntrySort", false));
     case "lorebookProtectEntryDrafts": return (checked("lorebookProtectEntryDrafts", false));
     case "lorebookEditShortcuts": return (checked("lorebookEditShortcuts", false));
+    case "lorebookEntryOrganizer": return checked("lorebookEntryOrganizer", false);
     case "lorebookEntryManager": return (checked("lorebookEntryManager", false));
     case "lorebookMultiEntryWorkspace": return (checked("lorebookMultiEntryWorkspace", false));
     case "lorebookEntrySelectionCheckbox": return (checked("lorebookEntrySelectionCheckbox", true));
@@ -657,6 +677,7 @@ function readSingleSettingFromPage(settingKey) {
 
 
 
+    case "chatTopBarPublicLorebook": return checked("chatTopBarPublicLorebook");
     case "chatTopBarAddLaterButton": return (checked("chatTopBarAddLaterButton"));
     case "closeChatTabAfterSavingLater": return (checked("closeChatTabAfterSavingLater"));
     case "showPerCharacterChatHistory": return (checked("showPerCharacterChatHistory"));
@@ -675,6 +696,9 @@ function readSingleSettingFromPage(settingKey) {
     case "enableChatPins": return (checked("enableChatPins"));
     case "chatListTwoColumns": return checked("chatListTwoColumns");
     case "chatCollections": return (value("chatCollections", ""));
+    case "conversationDefaultTitle": return value("conversationDefaultTitle", "").slice(0,50);
+    case "conversationCloneTitle": return value("conversationCloneTitle", "").slice(0,50);
+    case "conversationCloneMode": return value("conversationCloneMode", "native");
     case "showSavedChatQuickActions": return (checked("showSavedChatQuickActions"));
 
 
@@ -711,6 +735,8 @@ function readSingleSettingFromPage(settingKey) {
 
 
 
+    case "enablePersonaChatHistory": return checked("enablePersonaChatHistory");
+    case "personaHistoryIncludePrevious": return checked("personaHistoryIncludePrevious");
     case "enableChatIndex": return checked("enableChatIndex");
     case "chatIndexEnhanceNativeSearch": return checked("chatIndexEnhanceNativeSearch");
     case "chatIndexStandaloneLauncher": return checked("chatIndexStandaloneLauncher");
@@ -738,6 +764,7 @@ function readSingleSettingFromPage(settingKey) {
     case "showFavoritesScanButton": return (checked("showFavoritesScanButton", true));
     case "showFavoriteHistoryButton": return (checked("showFavoriteHistoryButton"));
     case "enableFavoritesRecovery": return (checked("enableFavoritesRecovery"));
+    case "enableFavoritesCollectionManager": return (checked("enableFavoritesCollectionManager"));
     case "favoriteBotSortMode": return (value("favoriteBotSortMode", "newest"));
     case "favoriteBotRelationFilter": return (value("favoriteBotRelationFilter", "all"));
     case "favoriteBotFolderFilter": return (value("favoriteBotFolderFilter", "all"));
@@ -766,8 +793,10 @@ function readSingleSettingFromPage(settingKey) {
 
 
     case "hideChatPlusButton": return (checked("hideChatPlusButton"));
+    case "hideChatAdvancedMenu": return (checked("hideChatAdvancedMenu"));
     case "hideNativeChatQuickFormatting": return (checked("hideNativeChatQuickFormatting"));
     case "hideChatImageButton": return (checked("hideChatImageButton"));
+    case "hideChatImageMenuAction": return (checked("hideChatImageMenuAction"));
     case "replaceChatImageWithOocButton": return (checked("replaceChatImageWithOocButton"));
     case "showAsteriskButton": return false;
     case "composerShortcutPlacement": return (["inside-right", "outside-left", "outside-right"].includes(value("composerShortcutPlacement")) ? value("composerShortcutPlacement") : "inside-right");
@@ -1124,6 +1153,7 @@ function queueSettingsAutosaveForControl(control, eventType = "change") {
   const keys = autosaveSettingKeysForControl(control);
   if (!keys.length) return;
   for (const key of keys) {
+    settingsExternallyChangedKeys.delete(key); // explicit control edit
     const next = readSingleSettingFromPage(key);
     if (next !== SETTINGS_AUTOSAVE_MISSING) queueSettingsAutosaveValue(key, next, { delay: autosaveDelayForControl(control, eventType) });
   }
@@ -1132,6 +1162,7 @@ function queueSettingsAutosaveForControl(control, eventType = "change") {
 function queueFullSettingsDiffFromPage({ delay = 0 } = {}) {
   const current = readSettingsFromPage();
   for (const [key, next] of Object.entries(current)) {
+    if (settingsExternallyChangedKeys.has(key)) continue;
     // Deferred feature panels do not have controls until hydrated. Reading a
     // nonexistent checkbox as false here could silently disable a setting
     // when Save now is pressed on another tab. Preserve the stored value.
@@ -1151,6 +1182,7 @@ function queueSettingsDiffForContainer(container, { delay = 80 } = {}) {
     autosaveSettingKeysForControl(control).forEach(key => keys.add(key));
   });
   for (const key of keys) {
+    if (settingsExternallyChangedKeys.has(key)) continue;
     const next = readSingleSettingFromPage(key);
     if (next === SETTINGS_AUTOSAVE_MISSING || storageValueMatches(loadedSettingsSnapshot[key], next)) continue;
     queueSettingsAutosaveValue(key, next, { delay });

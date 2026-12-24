@@ -115,7 +115,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         !/^(?:\/|\/discover\/?|\/favorite-bots\/?|\/recommendations\/?)$/i.test(DS.normalizedRoutePath?.() || location.pathname) ||
         /(?:[?&])ds-?(?:qol|research|persona|quick)/i.test(location.search) ||
         DS.adaptiveConversationProtectionObserved?.() || window.__DSQ_DESKTOP_GENERATION_OBSERVED__?.() || state.activeMessageEditRoots?.size ||
-        state.persistedSettingsReady !== true || state.settings?.enabled !== true || state.settings?.adaptiveTabLifecycle !== true || state.settings?.pauseQolInHiddenTabs !== true ||
+        state.persistedSettingsReady !== true || state.settings?.enabled !== true || (state.settings?.adaptiveTabLifecycle !== true && state.settings?.runtimePerformanceMode !== "maximum") || state.settings?.pauseQolInHiddenTabs !== true ||
         state.quickDislikeWorker || state.recommendationWorker || state.listingRefillWorker || state.autoFillRunning ||
         state.listingRefillHelperRequestActive || state.bulkChatHistoryLoadActive || !navigator.locks?.request) return null;
     if (optionalListingWait && optionalListingRoute === location.href) return optionalListingWait;
@@ -258,7 +258,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       const plan = DS.getRuntimePlan?.(page, { listing }) || runtimePlan(listing);
       runtimeCounters().currentRuntimePlan = plan.key || page.routeType || "other";
       const profile = runtimeProfile();
-      const listingMaintenanceInterval = profile === "maximum" ? 5200 : profile === "aggressive" ? 3600 : profile === "adaptive" ? 2200 : 1200;
+      const maintenanceListing = listing || chatList;
+      const listingMaintenanceInterval = chatList ? 4000 : profile === "maximum" ? 5200 : profile === "aggressive" ? 3600 : profile === "adaptive" ? 2200 : 1200;
       const listingCardInterval = profile === "maximum" ? 2600 : profile === "aggressive" ? 1800 : profile === "adaptive" ? 1200 : 700;
 
       if (singleChat && chatStartupQuietActive()) {
@@ -274,6 +275,10 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         runtimeCounters().slowPassCleanSkips = Number(runtimeCounters().slowPassCleanSkips || 0) + 1;
         DS.diagScheduler?.("skipped", { lane: "slow", reason: "nothing-dirty" });
         return;
+      }
+
+      if ((page.isBotProfilePage && settings.textNormalizationEnabled && settings.normalizeFancyUnicode) || DS.hasProfileDisplayNormalization?.()) {
+        await runStep("profile text normalization", () => DS.applyProfileDisplayNormalization?.());
       }
 
       // A settled message/reply should never wake unrelated document-wide
@@ -307,24 +312,28 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       // listing/banner work so a busy chat cannot leave SpicyChat UI elements
       // visible just because the cosmetic lane was delayed.
       await runFeatureStep("top bar", topBarWanted(settings) || !!document.querySelector("[data-ds-reason^='topbar:']"), () => DS.applyTopBarCleanup?.());
-      if (settings.redesignedSidebarEnabled || document.getElementById("ds-qol-navigation-redesign")) DS.applyRedesignedSidebar?.();
+      if (!chatList && (settings.redesignedSidebarEnabled || document.getElementById("ds-qol-navigation-redesign"))) DS.applyRedesignedSidebar?.();
       const sidebarWanted = !!settings.redesignedSidebarEnabled || !!settings.showLaterFavoritesTab || !!settings.showQolSidebarButton || !!settings.restorePersonasSidebarPosition || !!DS.sidebarPersonasMoved?.() || Object.keys(settings).some(key => key.startsWith("hideSidebar") && settings[key]);
-      if (listing) {
-        await runThrottledFeatureStep("sidebar", sidebarWanted || !!document.querySelector("[data-ds-reason^='sidebar:'],#ds-qol-sidebar-btn,#ds-qol-sidebar-later"), listingMaintenanceInterval, () => DS.applySidebarCleanup?.(), !!options.force);
+      if (maintenanceListing) {
+        await runThrottledFeatureStep("sidebar", sidebarWanted || !!document.querySelector("[data-ds-reason^='sidebar:'],#ds-qol-sidebar-btn,#ds-qol-sidebar-later"), listingMaintenanceInterval, () => { if (chatList && (settings.redesignedSidebarEnabled || document.getElementById("ds-qol-navigation-redesign"))) DS.applyRedesignedSidebar?.(); return DS.applySidebarCleanup?.(); }, !!options.force);
       } else {
         await runFeatureStep("sidebar", sidebarWanted || !!document.querySelector("[data-ds-reason^='sidebar:'],#ds-qol-sidebar-btn,#ds-qol-sidebar-later"), () => DS.applySidebarCleanup?.());
       }
       await runFeatureStep("main footer", !!settings.enableMainFooterManagement || !!document.querySelector("[data-ds-reason^='main-footer:'],[data-ds-main-footer-root]"), () => DS.applyMainFooterManagement?.());
 
-      const favoriteDataWanted = anySetting(settings, ["trackFavoriteBots", "neverHideFavorites", "protectFavoritesFromBlocking", "showFavoriteHistoryButton", "recommendationHideFavoriteBots", "enableFavoritesRecovery"]);
+      if(settings.favoriteGroupCollectionPicker||document.getElementById("ds-qol-group-collections"))await runFeatureStep("group collections",true,()=>DS.applyGroupCollectionPicker?.());
+      // Bounded opt-in private sync, independent of the Home recommendation UI.
+      void DS.maybeSyncPrivateForYou?.();
+      const favoriteDataWanted = anySetting(settings, ["trackFavoriteBots", "neverHideFavorites", "protectFavoritesFromBlocking", "showFavoriteHistoryButton", "recommendationHideFavoriteBots", "enableFavoritesRecovery", "enableFavoritesCollectionManager"]);
       await runRoutedFeatureStep(plan, "listings", "favorite bots import", favoriteDataWanted, () => DS.importVisibleFavoriteBots?.());
       await runRoutedFeatureStep(plan, "listings", "public personality control", () => !!document.querySelector('[data-testid="FeaturesCapabilityGate-Header"]'), () => DS.syncPublicPersonalityControl?.());
-      await runRoutedFeatureStep(plan, "listings", "favorite history", () => !!settings.showFavoriteHistoryButton || !!settings.enableFavoritesRecovery || !!settings.favoritePageFoldersEnabled || !!settings.favoritePageSortEnabled || !!document.querySelector("[data-ds-favorite-history],#ds-favorite-history,#ds-favorite-qol-controls"), () => DS.applyFavoriteHistoryButton?.());
+      await runRoutedFeatureStep(plan, "listings", "favorite history", () => !!settings.showFavoriteHistoryButton || !!settings.enableFavoritesRecovery || !!settings.enableFavoritesCollectionManager || !!settings.favoritePageFoldersEnabled || !!settings.favoritePageSortEnabled || !!document.querySelector("[data-ds-favorite-history],#ds-favorite-history,#ds-favorite-qol-controls,#ds-favorites-collection-manager-button,#ds-favorites-collection-manager,#ds-favorites-full-open"), () => DS.applyFavoriteHistoryButton?.());
       await runRoutedFeatureStep(plan, "listings", "NSFW toggle", String(settings.globalNsfwMode || "ignore") !== "ignore", () => DS.setGlobalNsfwSwitch?.());
+      DS.syncDiscoveryDefaultVisit?.();
       await runRoutedFeatureStep(plan, "listings", "tag template", !!settings.autoTags, () => DS.applyAutoTags?.());
       await runRoutedFeatureStep(plan, "listings", "excluded tag grouping", () => !!settings.groupExcludedTags || !!DS.hasGroupedExcludedTags?.(), () => DS.applyExcludedTagGrouping?.());
       await runRoutedFeatureStep(plan, "listings", "tag template button", () => !!settings.showTagTemplateButton || !!document.querySelector(".ds-tag-template-button"), () => DS.addTagTemplateButton?.());
-      if (listing) {
+      if (maintenanceListing) {
         await runThrottledFeatureStep("premium cleanup", !!settings.hidePremium || !!settings.hideFloatingPremiumPopups || !!document.querySelector("[data-ds-reason^='premium']"), listingMaintenanceInterval, () => DS.hidePremiumStuff?.(), !!options.force);
         if (options.force || DS.isAdvertBannerCleanupDirty?.()) {
           await runThrottledFeatureStep("advert banners", !!settings.hideAdvertBanners || !!document.querySelector("[data-ds-reason^='advert']") || !!DS.isAdvertBannerCleanupDirty?.(), listingMaintenanceInterval, () => DS.applyAdvertBannerCleanup?.(), !!options.force);
@@ -422,7 +431,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         await runFeatureStep("bot name expander", true, () => DS.applyBotNameExpander?.());
         // Recommendation helpers load local creator identity before the final
         // card pass so own-bot filtering can work without extra page requests.
-        await runThrottledFeatureStep("recommendation helpers", !!settings.enableRecommendationHelpers || !!document.querySelector("[data-ds-recommendation-helper]"), listingMaintenanceInterval, () => DS.applyRecommendationHelpers?.(), !!options.force);
+        await runThrottledFeatureStep("recommendation helpers", !!settings.enableRecommendationHelpers || (settings.personalForYouPlacement && settings.personalForYouPlacement !== "native") || !!document.querySelector("[data-ds-recommendation-helper]"), listingMaintenanceInterval, () => DS.applyRecommendationHelpers?.(), !!options.force);
         // Description expansion runs only after promo/banner cleanup and a fresh
         // blocking/opened-card pass so hidden cards do not expand first and flash.
         await runThrottledFeatureStep("card hiding settled", cardFilteringWanted(settings) || !!document.querySelector("[data-ds-hidden-card],.ds-card-hidden,.ds-card-dimmed"), listingCardInterval, () => DS.applyCardHiding?.(), !!options.force);
@@ -451,7 +460,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       }
 
       if (!listing) {
-        await runFeatureStep("recommendation helper cleanup", !!DS.state.recommendationHelpersWasActive || !!document.querySelector("[data-ds-recommendation-helper]"), () => DS.removeRecommendationHelpers?.());
+        await runFeatureStep("recommendation helper cleanup", !!DS.state.recommendationHelpersWasActive || !!DS.personalForYouListingActive?.() || !!document.querySelector("[data-ds-recommendation-helper]"), () => DS.removeRecommendationHelpers?.());
         await runFeatureStep("smart filter cleanup", !!document.querySelector("[data-ds-smart-filter],#ds-smart-filter-toolbar"), () => DS.removeSmartFilterPresets?.());
         await runFeatureStep("lorebook search filter cleanup", !!document.getElementById("ds-lorebook-search-filter") || !!document.querySelector(".ds-lorebook-search-filter-hidden"), () => DS.removeLorebookSearchFilter?.());
         await runFeatureStep("listing name sort cleanup", !!document.getElementById("ds-listing-name-sort"), () => DS.removeListingSortTools?.());

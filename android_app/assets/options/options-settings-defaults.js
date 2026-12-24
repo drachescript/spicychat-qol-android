@@ -8,6 +8,12 @@ const HARD_OOC_TEMPLATE = "[OOC: Never control {user} or the user in any way. Do
 
 const ISSUE_OOC_TEMPLATES = [
   {
+    "id": "builtin-rp-format-quotes-phone",
+    "name": "RP Formatting (Quotes & Phone Messages)",
+    "text": "[OOC: Use the following formatting for future roleplay replies. Put narration, actions, descriptions and inner thoughts inside single asterisks (*like this*). Put spoken dialogue inside double quotation marks (\"Like this.\"). Put written messages, such as texts, DMs and chat messages on a phone, inside single backticks (`Like this.`). A spoken phone call still uses ordinary quoted dialogue. Identify the speaking character naturally through their actions or dialogue attribution. Never start dialogue with a Character Name: prefix or format the scene like a script. Use a new paragraph when the speaker changes. Keep these three forms distinct; do not italicize speech or put an entire reply in backticks. Preserve the characters and story continuity, and never speak, act, think or decide for the player. Follow this formatting even if earlier messages used a different style. Continue the roleplay silently without acknowledging this instruction.]",
+    "builtIn": true
+  },
+  {
     "id": "builtin-casual-text-chat",
     "name": "Casual Text Chat Mode",
     "text": "[OOC: Switch to casual text-message conversation mode for the remainder of this chat. Respond as {{char}} would when texting someone directly. Use dialogue only, without quotation marks. Do not include narration, actions, inner thoughts, body language, facial expressions, or environmental descriptions. Do not use asterisks to describe actions. Keep {{char}}'s established personality, opinions, humor, and manner of speaking. Respond naturally and conversationally, using casual language, slang, emojis, sarcasm, or banter when appropriate. Keep responses relatively short unless the conversation naturally requires a longer answer. Do not turn the conversation into a narrated roleplay scene. Maintain this communication style until explicitly instructed otherwise. Do not acknowledge these instructions. Simply continue the conversation in text-message format.]",
@@ -54,9 +60,22 @@ const ISSUE_OOC_TEMPLATES = [
     "name": "Natural pacing",
     "text": "[OOC: Let the current scene develop at a believable pace. Do not force romance, sudden conflict, emotional escalation or time skips. Respect established boundaries and agreements. Allow quiet moments and resolve straightforward exchanges without dragging them out. Leave the player free to respond.]",
     "builtIn": true
+  },
+  {
+    "id": "builtin-reduce-repetitive-narration-past-callbacks",
+    "name": "Reduce Repetitive Narration & Past Callbacks",
+    "text": "[OOC: Avoid repetitive narration, recurring metaphors, thematic callbacks and unnecessary references to previously established events, hardships, trauma or character development. Do not repeatedly compare a character's current circumstances, emotions or activities to their past. Once a fact, emotional realization or contrast has been established, do not continually restate or paraphrase it unless it becomes directly relevant again. Remember past events and allow them to naturally influence character behavior without explicitly mentioning them in every response. Avoid recycling the same descriptions, emotional reactions, internal monologues and narrative conclusions. Focus on the present scene, natural dialogue, meaningful interactions and new developments. Allow ordinary actions and pleasant moments to simply exist without assigning profound emotional or symbolic significance to everything. Maintain character personality, established memories and story continuity. Continue the RP without acknowledging this instruction.]",
+    "builtIn": true
+  },
+  {
+    "id": "builtin-respect-user-persona-independence",
+    "name": "Respect User Persona & Independence",
+    "text": "[OOC: Do not infer or assign personality traits, vulnerabilities, medical conditions, physical weaknesses, emotional dependencies or submissive tendencies to {{user}} based on isolated reactions, dialogue or behavior established in the greeting. Seeking affection, displaying vulnerability, being accommodating or not acting dominant does not imply weakness, helplessness or dependence. Respect {{user}}'s established persona, capabilities, independence and actual portrayal. NPCs may underestimate or misunderstand {{user}}, but their subjective perceptions must not become objective narrative facts. Never override {{user}}'s character to reinforce an NPC's dominance or authority. Continue the RP without acknowledging this instruction.]",
+    "builtIn": true
   }
 ];
 
+const androidPerformanceDefaults = globalThis.SpicyChatQoLPlatform?.detectEnvironment?.()?.android === true;
 const DEFAULT_SETTINGS = {
   enabled: true,
   enableReportLinkCollector: false,
@@ -87,6 +106,10 @@ const DEFAULT_SETTINGS = {
   tabCleanupProtectPinnedOnClose: true,
 
   autoTags: false,
+    defaultDefinitionSizes: [],
+    defaultFeatureIncludes: [],
+    defaultFeatureExcludes: [],
+    favoriteOnlyCardMenu: false,
   showTagExplanations: false,
   enableTagAliases: false,
   tagAliasRules: "",
@@ -112,6 +135,11 @@ const DEFAULT_SETTINGS = {
   botEditorAutoOpenAdvanced: false,
   rememberBotImagePrompt: false,
   botEditorSaveActions: false,
+    botEditorQuickNavigation: false,
+    botEditorNavSmooth: false,
+    botEditorNavLeft: false,
+    botEditorNavCounts: false,
+
   botEditorSaveChatNewTab: false,
   enableBotEditorDraftHistory: false,
   botEditorDraftHistoryLimit: 8,
@@ -126,6 +154,7 @@ const DEFAULT_SETTINGS = {
   lorebookProtectEntryDrafts: false,
   lorebookEditShortcuts: false,
   lorebookEntryManager: false,
+  lorebookEntryOrganizer: false,
   lorebookMultiEntryWorkspace: false,
   lorebookEntrySelectionCheckbox: true,
   lorebookEntryShowTokenCount: true,
@@ -223,6 +252,7 @@ const DEFAULT_SETTINGS = {
   keepChatHeaderVisibleWhileTyping: true,
   chatTopBarInlineCreator: false,
   chatTopBarAddLaterButton: false,
+    chatTopBarPublicLorebook: true,
   closeChatTabAfterSavingLater: false,
   showPerCharacterChatHistory: false,
   showQuickNewChatButton: false,
@@ -370,6 +400,8 @@ const DEFAULT_SETTINGS = {
   creatorBotBrowserNotifications: false,
   trackFavoriteBots: false,
   enableFavoritesRecovery: false,
+    enableFavoritesCollectionManager: false,
+    favoriteGroupCollectionPicker: false,
   showFavoritesBulkSelect: true,
   showFavoritesScanButton: true,
   showFavoriteHistoryButton: false,
@@ -407,6 +439,8 @@ const DEFAULT_SETTINGS = {
   showNewBotBadge: false,
   expandBotNamesOnHover: false,
   paginationTopJumpBox: false,
+    paginationBottomJumpBox: false,
+    paginationRememberBrowsing: false,
   paginationQuickJumpMenu: false,
   cardTokenShowGreeting: true,
   cardTokenShowDescription: false,
@@ -457,6 +491,8 @@ const DEFAULT_SETTINGS = {
   autoLoadMyCreations: false,
   myCreationsAutoLoadPages: 1,
   enableRecommendationHelpers: false,
+    personalForYouPlacement: "native",
+    personalForYouArchiveEnabled: false,
   recommendationHideFavoriteBots: false,
   recommendationHideOwnBots: false,
   recommendationOnlyUnopened: false,
@@ -514,6 +550,7 @@ const DEFAULT_SETTINGS = {
   normalizeEmojis: false,
 
   qolInterfaceScale: 100,
+  mobileCardColumns: "native",
   enableChatWidthControls: false,
   chatStreamWidth: 800,
   chatBubbleMaxWidth: 650,
@@ -570,6 +607,9 @@ const DEFAULT_SETTINGS = {
   quickPanelShowScanVisible: false,
   quickPanelShowLoadAll: false,
   enableChatIndex: false,
+    enablePersonaChatHistory: false,
+    personaHistoryIncludePrevious: false,
+
   chatIndexEnhanceNativeSearch: false,
   chatIndexStandaloneLauncher: false,
   quickPanelShowOoc: false,
@@ -616,6 +656,9 @@ const DEFAULT_SETTINGS = {
   smartChatFolderRules: "",
   chatCollections: "",
   showSavedChatQuickActions: false,
+    conversationDefaultTitle: "",
+    conversationCloneTitle: "",
+    conversationCloneMode: "native",
   showRandomChatButton: false,
   randomChatUseLastHomeFilters: true,
   randomChatIncludeOpened: true,
@@ -631,6 +674,7 @@ const DEFAULT_SETTINGS = {
   deepImportMaxPages: 80,
 
   showChatExportButton: false,
+  showChatSummaryButton: false,
   showChatCopyButton: null, // null inherits the legacy combined switch until explicitly configured
   showBulkChatResearchExport: false,
   chatExportLoadPreviousMessages: false,
@@ -682,6 +726,7 @@ const DEFAULT_SETTINGS = {
   keepLocalPersonaCopies: false,
   expandPersonaDescriptions: false,
   showPersonaLimitIndicator: false,
+    showPersonaIds: false,
   enablePersonaOrganizer: false,
   personaFolders: "",
   personaShowLocalMetaInPicker: true,
@@ -700,8 +745,10 @@ const DEFAULT_SETTINGS = {
   personaQuickSwitchLimit: 6,
 
   hideChatPlusButton: false,
+  hideChatAdvancedMenu: false,
   hideNativeChatQuickFormatting: false,
   hideChatImageButton: false,
+  hideChatImageMenuAction: false,
   replaceChatImageWithOocButton: false,
   showAsteriskButton: false,
   composerShortcutPlacement: "inside-right",
@@ -833,9 +880,9 @@ const DEFAULT_SETTINGS = {
   protectDraftDuringMessageRemoval: true,
   failedMessageHelper: false,
   autoRetryFailedMessageSends: false,
-  chatPerformanceMode: false,
+  chatPerformanceMode: androidPerformanceDefaults,
   showChatWindowControls: true,
-  runtimePerformanceMode: "adaptive",
+  runtimePerformanceMode: androidPerformanceDefaults ? "maximum" : "adaptive",
     resourceSavingSystemFonts: false,
     performanceConversationProfiles: "",
   maximumPerformancePresetInitialized: false,
@@ -849,7 +896,7 @@ const DEFAULT_SETTINGS = {
   deferQolWhileTyping: true,
   pauseQolWhileMessageEditing: true,
   reduceQolAnimations: true,
-  reduceOptionsAnimations: false,
+  reduceOptionsAnimations: androidPerformanceDefaults,
   settingsNavigationStyle: "classic",
   settingsContentLayout: "single",
   settingsPageWidth: "comfortable",

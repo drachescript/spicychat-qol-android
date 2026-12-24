@@ -11,6 +11,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   let pendingRestores = null;
+  let topBarPass = null;
+  function passQuery(key, selector) {
+    if (!topBarPass) return document.querySelector(selector);
+    if (!Object.hasOwn(topBarPass, key)) topBarPass[key] = document.querySelector(selector);
+    return topBarPass[key];
+  }
   function unhideReason(reason) {
     if (pendingRestores) { pendingRestores.add(reason); return; }
     DS.qsa(`[data-ds-reason='chat-topbar:${reason}']`).forEach(el => DS.unhideElement?.(el));
@@ -27,19 +33,19 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   function getBotProfileAnchor() {
-    return document.querySelector("a[aria-label='chatbot-profile'][href*='/chatbot/']");
+    return passQuery("botProfile", "a[aria-label='chatbot-profile'][href*='/chatbot/']");
   }
 
   function getChatProfileAnchor() {
-    return getBotProfileAnchor() || document.querySelector("a[aria-label='chatbot-profile'][href*='/group/']");
+    return getBotProfileAnchor() || passQuery("groupProfile", "a[aria-label='chatbot-profile'][href*='/group/']");
   }
 
   function getCreatorAnchor() {
-    return document.querySelector("a[aria-label='creator-profile'][href*='/creator/']");
+    return passQuery("creator", "a[aria-label='creator-profile'][href*='/creator/']");
   }
 
   function getChatDropdownButton() {
-    return document.querySelector("button[aria-label='chat-dropdown']");
+    return passQuery("dropdown", "button[aria-label='chat-dropdown']");
   }
 
   // SpicyChat renders the owner-only "Edit Chatbot" menu entry as a button.
@@ -119,14 +125,10 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     return true;
   }
 
-  function compactChatHeader() {
-    try { return window.matchMedia?.("(max-width: 700px)")?.matches ?? window.innerWidth <= 700; }
-    catch { return window.innerWidth <= 700; }
-  }
-
   function getTitleActionsContainer(host, profile) {
     if (!host) return null;
 
+    if(topBarPass?.actionsHost===host&&topBarPass.actions?.parentElement===host&&topBarPass.actions.isConnected)return topBarPass.actions;
     let actions = host.querySelector(":scope > .ds-chat-title-buttons");
     if (!actions) {
       actions = document.createElement("span");
@@ -135,6 +137,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       else host.appendChild(actions);
     }
 
+    if(topBarPass){topBarPass.actionsHost=host;topBarPass.actions=actions;}
     return actions;
   }
 
@@ -304,7 +307,27 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   function cleanupChatExportButtons() {
-    DS.qsa(".ds-chat-copy-button, .ds-chat-export-button").forEach(button => button.remove());
+    DS.qsa(".ds-chat-copy-button, .ds-chat-export-button, .ds-chat-summary-button").forEach(button => button.remove());
+  }
+
+  let lorebookShortcut=null;
+  function cleanupPublicLorebookButton(){document.querySelectorAll('.ds-chat-public-lorebook').forEach(n=>n.remove());lorebookShortcut=null;}
+  function applyPublicLorebookButton(){
+    const profile=getBotProfileAnchor(),host=profile?.parentElement,id=getCurrentBotId();
+    if(DS.state.settings.chatTopBarPublicLorebook===false||!host||!id){cleanupPublicLorebookButton();return;}
+    const render=()=>{if(!lorebookShortcut||lorebookShortcut.id!==id||!host.isConnected||getCurrentBotId()!==id||!lorebookShortcut.books?.length||!DS.state.settings.chatTopBarPublicLorebook)return;
+      const actions=getTitleActionsContainer(host,profile);if(!actions||actions.querySelector('.ds-chat-public-lorebook'))return;
+      DS.setClassState?.(host,'ds-chat-title-actions-host',true);
+      const menu=document.createElement('details');menu.className='ds-chat-public-lorebook';menu.style.cssText='position:relative;display:inline-block';
+      const summary=document.createElement('summary');summary.className='ds-chat-title-mini-button';summary.textContent='Lorebook';summary.title='Open public attached Lorebook without leaving the chat';
+      const list=document.createElement('div');list.style.cssText='position:absolute;top:100%;left:0;min-width:150px;max-width:75vw;padding:8px;background:Canvas;color:CanvasText;border:1px solid #777;border-radius:8px;z-index:100;display:grid;gap:8px';
+      for(const b of lorebookShortcut.books){const a=document.createElement('a');a.textContent=b.name;a.href=location.origin+'/lorebook/'+b.id;a.target='_blank';a.rel='noopener noreferrer';list.append(a);}
+      menu.append(summary,list);actions.append(menu);
+    };
+    if(lorebookShortcut?.id===id){render();return;}
+    cleanupPublicLorebookButton();const entry={id,books:null};lorebookShortcut=entry;
+    if(typeof DS.fetchPublicCharacterFieldsDetailed!=='function'){lorebookShortcut=null;return;}
+    void DS.fetchPublicCharacterFieldsDetailed(id).then(r=>{if(lorebookShortcut!==entry||getCurrentBotId()!==id)return;entry.books=r?.ok&&r.fields?.characterId?.toLowerCase()===id.toLowerCase()?r.fields.publicLorebooks||[]:[];render();}).catch(()=>{});
   }
 
   function applyHeaderLaterButton() {
@@ -366,11 +389,9 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
     const wantsHistory = !isGroup && !!settings.showPerCharacterChatHistory;
     const wantsNewChat = !isGroup && !!settings.showQuickNewChatButton;
-    // On narrow screens the character name can be heavily truncated by native
-    // and QoL controls. Keep an explicit Profile shortcut in the same stable
-    // action row whenever Chat Top Bar tools are active so the profile remains
-    // reachable even when there is very little title space.
-    const wantsProfile = compactChatHeader() || settings.chatAlwaysShowProfileLink === true;
+    // Explicit preference wins even when the title is truncated on mobile.
+    const wantsProfile = settings.chatAlwaysShowProfileLink === true;
+    if (!wantsProfile) DS.qsa(".ds-chat-profile-button").forEach(button => button.remove());
     const wantsStart = settings.chatJumpToStartShortcut === true;
     const wantsWindow = settings.chatOpenWindowShortcut === true;
     const wantsGeneration = settings.chatGenerationSettingsShortcut === true;
@@ -502,7 +523,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     const settings = DS.state.settings || {};
     const showCopy=settings.showChatCopyButton ?? !!settings.showChatExportButton;
     const showExport=!!settings.showChatExportButton;
-    if (!showCopy && !showExport) {
+    const showSummary=settings.showChatSummaryButton===true;
+    if (!showCopy && !showExport && !showSummary) {
       cleanupChatExportButtons();
       return;
     }
@@ -551,6 +573,9 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       }, true);
       actions.appendChild(exp);
     }
+    let summary=actions.querySelector(".ds-chat-summary-button");
+    if(!showSummary)summary?.remove();
+    else if(!summary){summary=document.createElement("button");summary.type="button";summary.className="ds-chat-title-mini-button ds-chat-summary-button";summary.textContent="Summarize";summary.title="Summarize this chat locally (no AI)";summary.setAttribute("aria-label",summary.title);summary.addEventListener("click",event=>{event.preventDefault();event.stopPropagation();DS.summarizeCurrentChat?.();},true);actions.appendChild(summary);}
   }
 
   // React can reconstruct the creator header frequently. Reapply only when
@@ -759,30 +784,34 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   DS.applyChatTopBarTools = function applyChatTopBarTools() {
     const settings = DS.state.settings || {};
     const onChat = !!settings.enabled && DS.isSingleChatPage?.();
+    if(!onChat||settings.chatTopBarPublicLorebook===false)cleanupPublicLorebookButton();
+    if(!onChat||settings.showChatSummaryButton!==true)DS.closeChatSummary?.();
     applyNativeChatHeaderVisibility(onChat, settings);
     applyNativePersonaPillVisibility(onChat, settings);
     applyReplyRatingVisibility(onChat, settings);
     const hasTools = !!(
-      settings.chatTopBarAddLaterButton ||
+      settings.chatTopBarAddLaterButton || settings.chatTopBarPublicLorebook ||
       settings.showPerCharacterChatHistory ||
       settings.showQuickNewChatButton ||
       settings.chatAlwaysShowProfileLink ||
       settings.chatJumpToStartShortcut ||
       settings.chatOpenWindowShortcut ||
       settings.chatGenerationSettingsShortcut ||
-      settings.showChatExportButton || settings.showChatCopyButton === true ||
+      settings.showChatExportButton || settings.showChatCopyButton === true || settings.showChatSummaryButton === true ||
       settings.showChatTopBarTools
     );
 
     const hadActions = DS.state.chatTopBarActionsWereActive;
     const reasons = new Set();
     pendingRestores = reasons;
+    topBarPass = {};
     try {
       DS.state.chatTopBarWasActive = !!(onChat && (hasTools || settings.keepChatHeaderVisibleWhileTyping === true || settings.hideChatPlayingAsPersona === true || settings.hideChatReplyRatingButton === true));
       DS.state.chatTopBarActionsWereActive = !!(onChat && hasTools);
       if (!onChat || !hasTools) {
         if (hadActions) {
           cleanupLaterButton();
+          cleanupPublicLorebookButton();
           cleanupChatHistoryButtons();
           cleanupChatExportButtons();
           cleanupTopBarTools();
@@ -792,6 +821,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
       // These bot actions are independent from the optional chat-header cleanup group.
       applyHeaderLaterButton();
+      applyPublicLorebookButton();
       applyPerCharacterChatHistoryButtons();
       applyChatExportButtons();
 
@@ -805,6 +835,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       applyMenuCleanup();
     } finally {
       pendingRestores = null;
+      topBarPass = null;
       flushHeaderRestores(reasons);
       if (hadActions || (onChat && hasTools)) cleanupEmptyTitleActions();
     }

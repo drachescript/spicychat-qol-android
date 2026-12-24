@@ -106,6 +106,7 @@ if (!(() => { try {
     add('generationMetadataAccepted',reply.accepted??0);add('generationMetadataEvicted',reply.evicted??0);add('generationMetadataLedgerSaved',reply.ledgerSaved??0);
     if(Number.isSafeInteger(reply.modelBearing)&&reply.modelBearing>=0)m.generationMetadataModelBearing=reply.modelBearing;
     if(reply.ledgerError)add('generationMetadataLedgerFailures');
+    if(reply.cacheError)add('generationMetadataCacheWriteFailures');
   };
   const liveWrites = new Map();
   const modelFields = ["requestedModel", "responseEngine", "actualModel", "serverModel"];
@@ -137,16 +138,24 @@ if (!(() => { try {
   function countRecovery(key,n=1){storageMeasurements[key]=(storageMeasurements[key]||0)+n;}
   function recoveryStatus(text,kind="pending",scope=null){
     if(!enabled||window.__DSQ_TAB_GATE__?.paused)return;
+    // Confirmed local recovery is routine, not a user-actionable failure.
+    // Never let a later pending row overwrite an unresolved loss warning.
+    if(lastNotice?.kind==='unconfirmed'&&kind!=='unconfirmed'){
+      countRecovery('generationMetadataRecoveryNoticesSuppressed');return;
+    }
     storageMeasurements.generationMetadataRecoveryStatus=text;
     const root=document.documentElement;if(!root)return;
     root.dataset.dsqModelRecoveryStatus=text;
     let notice=document.getElementById('dsq-model-recovery-notice');
     const now=Date.now();
-    // A confirmed local outbox must not replace a warning about unconfirmed data.
+    if(kind==='pending'){
+      if(lastNotice?.kind==='pending'&&lastNotice.scope!==scope)scope=null;
+      lastNotice={kind,scope,at:now};
+      notice?.remove();
+      countRecovery('generationMetadataRecoveryNoticesSuppressed');return;
+    }
     // Dismiss applies to the current incident, not just the current DOM node.
-    if(lastNotice && ((lastNotice.kind==='unconfirmed'&&kind!=='unconfirmed') ||
-        (lastNotice.kind===kind&&(notice||now-lastNotice.at<noticeCooldownMs)))){
-      if(lastNotice.kind==='pending'&&kind==='pending'&&lastNotice.scope!==scope)lastNotice.scope=null;
+    if(lastNotice?.kind===kind&&(notice||now-lastNotice.at<noticeCooldownMs)){
       countRecovery('generationMetadataRecoveryNoticesSuppressed');return;
     }
     lastNotice={kind,scope,at:now};
@@ -182,7 +191,7 @@ if (!(() => { try {
         for(const r of rows.values()){
           const old=group.rows[r.conversation];if(old&&old.bot!==r.bot)continue;
           if(!old&&(size>=4000||total>=4000)){if(!group.limited){group.limited=true;changed=true;}countPersona('nativePersonaHistoryLimit');continue;}
-          const next=mergePersonaRow(old,r);if(old&&JSON.stringify({...old,at:0})===JSON.stringify({...next,at:0}))continue;
+          const next=mergePersonaRow(old,r);if(old&&old.persona===next.persona&&old.lastAt===next.lastAt&&old.userAt===next.userAt&&old.name===next.name&&old.title===next.title&&old.conflict===next.conflict&&old.source===next.source&&old.latestConfirmed?.id===next.latestConfirmed?.id&&Math.abs(next.at-old.at)<60000)continue;if(old&&JSON.stringify({...old,at:0})===JSON.stringify({...next,at:0}))continue;
           if(!old){size++;total++;}group.rows[r.conversation]=next;changed=true;
         }
       }
@@ -190,13 +199,16 @@ if (!(() => { try {
     }).catch(()=>countPersona('nativePersonaHistoryStorageUnavailable')).finally(()=>{personaSaving=false;if(personaPending.size&&personaHistory&&!personaFlush)personaFlush=setTimeout(flushPersonaHistory,500);});
   }
   function mergePersonaRow(old,r){
-    if(!old)return {...r,conflict:!!r.conflict};
+    if(!old)return {...r,observedPersonas:r.observedPersonas||(r.persona?[{id:r.persona,at:r.at}]:[]),latestConfirmed:Object.hasOwn(r,"latestConfirmed")?r.latestConfirmed:r.persona?{id:r.persona,at:r.at}:null,conflict:!!r.conflict};
     if(old.bot!==r.bot)return old;
     // Out-of-order responses cannot replace newer observed association. Preserve
     // a changed or unknown association as uncertainty rather than ordering by arrival.
     const newer=r.at>=old.at?r:old,prior=newer===r?old:r;
     const same=newer.persona===prior.persona;
-    return {...newer,name:newer.name||prior.name||'',title:newer.title||prior.title||'',lastAt:Math.max(newer.lastAt||0,prior.lastAt||0)||null,userAt:same?Math.max(newer.userAt||0,prior.userAt||0)||null:newer.userAt,conflict:!!(old.conflict||r.conflict||!same)};
+    const seen=new Map();for(const row of [old,r])for(const v of [...(row.observedPersonas||[]),...(row.persona?[{id:row.persona,at:row.at}]:[]),...(row.latestConfirmed?[row.latestConfirmed]:[])])if(idPattern.test(v?.id||'')&&Number.isSafeInteger(v.at))seen.set(v.id,Math.max(seen.get(v.id)||0,v.at));
+    const observedPersonas=[...seen].map(([id,at])=>({id,at})).sort((a,b)=>b.at-a.at||a.id.localeCompare(b.id)).slice(0,32);
+    const best=observedPersonas[0],latestConfirmed=best&&observedPersonas[1]?.at!==best.at?best:null;
+    return {...newer,observedPersonas,latestConfirmed,name:newer.name||prior.name||'',title:newer.title||prior.title||'',lastAt:Math.max(newer.lastAt||0,prior.lastAt||0)||null,userAt:same?Math.max(newer.userAt||0,prior.userAt||0)||null:newer.userAt,conflict:!!(old.conflict||r.conflict||!same)};
   }
   window.addEventListener('ds-qol-native-persona-history-v1',event=>{
     if(!personaHistory||window.__DSQ_TAB_GATE__?.paused||window.top!==window||lifecycle?.canStart()===false)return;
@@ -229,7 +241,13 @@ if (!(() => { try {
       const data=await recoveryStorage('get',[key]);if(!data||typeof data!=='object'||Array.isArray(data)||data.ok===false)throw Error('Invalid recovery read');
       const saved=data[key];if(saved!==undefined&&(!saved||typeof saved!=='object'||Array.isArray(saved)))throw Error('Invalid recovery queue');
       const entries={...(saved||{})};
-      return fn(entries,async()=>{await recoveryStorage('set',{[key]:entries});});
+      return fn(entries,async()=>{
+        await recoveryStorage('set',{[key]:entries});
+        // Failure-only outbox: verify the exact scoped record before claiming
+        // it is saved, or before declaring a recovery queue drained.
+        const readback=await recoveryStorage('get',[key]);
+        if(!readback||typeof readback!=='object'||JSON.stringify(readback[key])!==JSON.stringify(entries))throw Error('Recovery storage readback mismatch');
+      });
     });
   }
   async function queueRecovery(row){
@@ -278,8 +296,8 @@ if (!(() => { try {
       const dropped=()=>{storageMeasurements.generationMetadataPendingDropped=(storageMeasurements.generationMetadataPendingDropped||0)+1;};
       if(row.accountScope&&modelFields.some(k=>!!row[k])&&overflowRecoveryWrites<8){
         overflowRecoveryWrites++;
-        void queueRecovery(row).then(()=>recoveryStatus('QoL generation evidence is saved locally and awaiting durable recovery.','pending',outboxKey(row))).catch(()=>{dropped();recoveryStatus('QoL generation evidence could not be confirmed in local recovery storage. Keep this tab open.','unconfirmed');}).finally(()=>overflowRecoveryWrites--);
-      }else{dropped();recoveryStatus('QoL generation evidence could not be confirmed in local recovery storage. Keep this tab open.','unconfirmed');}return;
+        void queueRecovery(row).then(()=>recoveryStatus('QoL generation evidence is saved locally and awaiting durable recovery.','pending',outboxKey(row))).catch(()=>{dropped();recoveryStatus('QoL generation statistics could not be confirmed in local recovery storage. This warning does not indicate lost chat messages. Keep this tab open.','unconfirmed');}).finally(()=>overflowRecoveryWrites--);
+      }else{dropped();recoveryStatus('QoL generation statistics could not be confirmed in local recovery storage. This warning does not indicate lost chat messages. Keep this tab open.','unconfirmed');}return;
     }
     const requiresLedger=!!row.accountScope&&modelFields.some(k=>!!row[k]);
     const job={attempts:0,queued:false};liveWrites.set(key,job);
@@ -299,7 +317,7 @@ if (!(() => { try {
         countRecovery('generationMetadataTerminalFailures');liveWrites.delete(key);
         const root=document.documentElement;if(root)root.dataset.dsqNativeModelSaveFailures=String(Number(root.dataset.dsqNativeModelSaveFailures||0)+1);
         if(job.queued)recoveryStatus('QoL generation evidence is saved locally and awaiting durable recovery.','pending',outboxKey(row));
-        else recoveryStatus('QoL generation evidence could not be confirmed in local recovery storage. Keep this tab open.','unconfirmed');}
+        else recoveryStatus('QoL generation statistics could not be confirmed in local recovery storage. This warning does not indicate lost chat messages. Keep this tab open.','unconfirmed');}
       try{chrome.runtime.sendMessage({type:"DSQ_MESSAGE_METADATA_PATCH",rows:[row]},reply=>finish(chrome.runtime.lastError?null:reply));}catch{finish(null);}
     }attempt();
   }
@@ -376,7 +394,7 @@ if (!(() => { try {
   function applySettings(settings) {
     // Capture generation responses whenever QoL requests metadata or context
     // diagnostics, regardless of which extension draws the visual statistics.
-    const nextPersona=!!settings?.enabled&&settings?.rememberLastPersonaPerBot===true;const changedPersona=nextPersona!==personaHistory;if(changedPersona)personaSaveEpoch++;personaHistory=nextPersona;if(!personaHistory){clearTimeout(personaFlush);personaFlush=null;personaPending.clear();}
+    const nextPersona=!!settings?.enabled&&(settings?.rememberLastPersonaPerBot===true||settings?.enablePersonaChatHistory===true);const changedPersona=nextPersona!==personaHistory;if(changedPersona)personaSaveEpoch++;personaHistory=nextPersona;if(!personaHistory){clearTimeout(personaFlush);personaFlush=null;personaPending.clear();}
     const nextOpened=!!settings?.enabled&&settings?.trackOpenedChats===true;
     const changedOpened=nextOpened!==openedTracking;openedTracking=nextOpened;
     const nextDesktop=!!settings?.enabled&&((settings?.adaptiveTabLifecycle===true&&settings?.pauseQolInHiddenTabs===true)||settings?.autoAfkEnabled===true||settings?.lowMemoryProtectionEnabled===true||settings?.duplicateTabGuardEnabled===true)&&!lifecycle?.managed&&!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent||"");
@@ -404,7 +422,7 @@ if (!(() => { try {
   window.__DSQ_SET_GENERATION_METADATA_ENABLED__ = setEnabled;
 
   const GRANULAR_SETTING_PREFIX = "dsSettingV1:";
-  const watchedSettingNames = ["enabled", "saiToolkitCompatibility", "showGenerationMetadata", "showMessageTimestamps", "showGenerationModel", "showGenerationElapsed", "showGenerationSettings", "enableContextWindowWarning", "contextWarningShowMeter", "nativeMemoryQualityProbe", "dailyMessageLimitTrackerEnabled", "trackOpenedChats", "performanceDiagnostics", "rememberLastPersonaPerBot", "adaptiveTabLifecycle", "pauseQolInHiddenTabs", "autoAfkEnabled", "lowMemoryProtectionEnabled", "duplicateTabGuardEnabled"];
+  const watchedSettingNames = ["enabled", "saiToolkitCompatibility", "showGenerationMetadata", "showMessageTimestamps", "showGenerationModel", "showGenerationElapsed", "showGenerationSettings", "enableContextWindowWarning", "contextWarningShowMeter", "nativeMemoryQualityProbe", "dailyMessageLimitTrackerEnabled", "trackOpenedChats", "performanceDiagnostics", "rememberLastPersonaPerBot", "enablePersonaChatHistory", "adaptiveTabLifecycle", "pauseQolInHiddenTabs", "autoAfkEnabled", "lowMemoryProtectionEnabled", "duplicateTabGuardEnabled"];
   const watchedSettings = {};
 
   function settingStorageKey(name) { return `${GRANULAR_SETTING_PREFIX}${name}`; }

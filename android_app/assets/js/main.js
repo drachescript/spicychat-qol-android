@@ -346,7 +346,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
   async function runRoutedFeatureStep(plan, group, name, wanted, fn) {
     const settings = DS.state?.settings || {};
-    if (creatorProfileStartupQuietActive() && ["profiles", "creator", "botEditor", "creatorModeration"].includes(String(group || ""))) {
+    if (creatorProfileStartupQuietActive() && ["profiles", "creatorFollowContext", "creator", "botEditor", "creatorModeration"].includes(String(group || ""))) {
       const counters = runtimeCounters();
       counters.creatorProfileStartupQuietDeferrals = Number(counters.creatorProfileStartupQuietDeferrals || 0) + 1;
       scheduleCreatorProfileQuietResume();
@@ -1114,6 +1114,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         }
         const settingsChanged = !!(DS.hasSettingStorageChanges?.(changes));
         const masterBefore = DS.state?.globalEnabledSetting !== false;
+        const masterReadyBefore = DS.state?.persistedSettingsReady === true;
+        const granularMaster = changes[DS.GRANULAR_SETTING_PREFIX + "enabled"];
+        const explicitMasterChange = masterReadyBefore && (
+          (typeof granularMaster?.newValue === "boolean" && (typeof granularMaster.oldValue === "boolean" ? granularMaster.oldValue !== granularMaster.newValue : masterBefore !== granularMaster.newValue))
+          || (typeof changes.settings?.oldValue?.enabled === "boolean" && typeof changes.settings?.newValue?.enabled === "boolean" && changes.settings.oldValue.enabled !== changes.settings.newValue.enabled)
+        );
         const favoriteChange=changes[DS.FAVORITE_BOTS_KEY];
         const favoriteMetadataOnly=!!favoriteChange&&DS.sameFavoriteIdMembership?.(favoriteChange.oldValue?.ids,favoriteChange.newValue?.ids)===true;
         // Keep the saved metadata projection current in every tab, without
@@ -1174,7 +1180,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
           if (settingsChanged && document.hidden && DS.state?.settings?.autoReadNotifications) {
             setTimeout(() => DS.maybeAutoReadNotifications?.("settings-change"), 0);
           }
-          const masterWasDisabled = settingsChanged && masterBefore && DS.state?.globalEnabledSetting === false;
+          const masterWasDisabled = explicitMasterChange && settingsChanged && masterBefore && DS.state?.globalEnabledSetting === false;
           if (
             settingsChanged ||
             changes[DS.OPENED_KEY] ||
@@ -1218,7 +1224,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
           // set of QoL DOM changes is removed. Run cleanup first, then reload the
           // current SpicyChat route once when the master switch is turned off so
           // the user is never left with a half-cleaned/blank layout.
-          const masterWasEnabled = settingsChanged && !masterBefore && DS.state?.globalEnabledSetting !== false;
+          const masterWasEnabled = explicitMasterChange && settingsChanged && !masterBefore && DS.state?.globalEnabledSetting !== false;
           if (masterWasEnabled && !DS.isNativeAndroidStorage?.()) {
             setTimeout(() => { try { location.reload(); } catch {} }, 180);
           }
@@ -1242,7 +1248,16 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   DS.startMainRuntime = function startMainRuntime() {
     if (mainStartPromise) return mainStartPromise;
     mainStartPromise = (async () => {
-    let failedPhase = "loading-state";
+    let failedPhase = "loading-state", failedStep = "";
+    const startupStep = (name, action, optional = false) => {
+      failedStep = name;
+      try { action(); }
+      catch (error) {
+        if (!optional || DS.androidLifecycle?.isRestriction?.(error)) throw error;
+        DS.noteRuntimeStartupWarning?.(name, error);
+      }
+      failedStep = "";
+    };
     DS.markRuntimeStartup?.("loading-state");
     try {
     if (DS.isQolPausedForTab?.() && !DS.isQolWorkerTab?.()) {
@@ -1299,15 +1314,16 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }
 
     failedPhase = "foreground-checks";
-    DS.setForegroundChecksSuspended?.(false);
-    DS.startForegroundChecks?.();
-    DS.installOpenedClickTracker?.();
-    installChatMenuGuards();
-    installRefreshTrackers();
-    DS.syncAdaptiveTabLifecycle?.("startup");
-    installTypingPerformanceTracker();
-    applyRuntimePerformancePresentation();
-    if (DS.isSingleChatPage?.()) startChatStartupQuietWindow("startup");
+    startupStep("foreground-unsuspend", () => DS.setForegroundChecksSuspended?.(false), true);
+    startupStep("foreground-start", () => DS.startForegroundChecks?.(), true);
+    startupStep("opened-tracker", () => DS.installOpenedClickTracker?.(), true);
+    startupStep("chat-menu-guards", installChatMenuGuards, true);
+    // Core refresh/route tracking must succeed; do not misreport partial startup.
+    startupStep("refresh-trackers", installRefreshTrackers);
+    startupStep("adaptive-lifecycle", () => DS.syncAdaptiveTabLifecycle?.("startup"), true);
+    startupStep("typing-tracker", installTypingPerformanceTracker, true);
+    startupStep("performance-presentation", applyRuntimePerformancePresentation, true);
+    startupStep("chat-startup-quiet", () => { if (DS.isSingleChatPage?.()) startChatStartupQuietWindow("startup"); }, true);
     failedPhase = "page-observer";
     DS.observePage();
     DS.scheduleAutomaticPersonaAssignment?.();
@@ -1338,7 +1354,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       // Report only an error class, never chat or account content.
       const message = String(error?.message || "");
       const failureKind = /projection[- ]busy/i.test(message) ? "storage-busy" : /storage.*timed out/i.test(message) ? "storage-timeout" : /Incomplete settings projection/i.test(message) ? "settings-projection-incomplete" : /storage.*unavailable/i.test(message) ? "storage-unavailable" : /foreground-tab-required/i.test(message) ? "foreground-required" : "other";
-      DS.markRuntimeStartup?.("error", { errorType: String(error?.name || "Error"), failedPhase, failureKind });
+      DS.markRuntimeStartup?.("error", { errorType: String(error?.name || "Error"), failedPhase, failedStep, failureKind });
       DS.runtimeLog?.("error", "startup", "QoL content runtime failed to start", {
         errorType: String(error?.name || "Error")
       });

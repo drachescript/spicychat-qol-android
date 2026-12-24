@@ -1,4 +1,5 @@
 import '../services/android_compatibility_registry.dart';
+import '../services/android_private_sync_vault.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -228,7 +229,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Future<bool> _prepareLiveHandoff(SettingsService settings) async {
     final controller = _webController;
     if (controller == null || !_ownsForeground || _nativeSaveBusy || _optionsPageOpen ||
-        AndroidPrivateStorage.instance.androidStreamBusy) {
+        _exportMakingProgress || AndroidPrivateStorage.instance.androidStreamBusy) {
       return false;
     }
     final nav = _navigationSequence, key = _webViewKey;
@@ -332,6 +333,17 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   String _lastStartupStage = 'unknown';
   int _startupNativeAdmissionRetries = 0;
   bool _exportModalVisible = false;
+  // Only actual export start/page activity extends this short lease. A modal
+  // being open is not evidence that capture is making progress.
+  String? _exportActivityId;
+  DateTime? _exportActivityAt;
+  int _exportActivityNav = -1, _exportActivitySpa = -1;
+  bool get _exportMakingProgress => _exportActivityId != null &&
+      _exportActivityNav == _navigationSequence &&
+      _exportActivitySpa == _spaRouteSequence &&
+      _exportActivityAt != null &&
+      DateTime.now().difference(_exportActivityAt!) < const Duration(seconds: 120);
+
   int _exportModalSequence = 0;
   DateTime? _healthBackoffUntil;
   bool _startupProgressSignalArmed = false;
@@ -366,6 +378,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   String _lastNavigationCause = 'initial';
   // DS_ANDROID_PERF59_DIAGNOSTICS: time renderer stalls without extra probes.
   DateTime? _rendererUnresponsiveSince;
+  DateTime? _lastSuccessfulRendererProbeAt;
   bool _appIsResumed = true;
   bool _messageLongPressMenuOpen = false;
   String? _androidMessageLongPressSource;
@@ -1432,6 +1445,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   // overflow/scroll containers.
                   horizontalScrollBarEnabled: false,
                   // Manual page zoom is Android-only and opt-in.
+                  textZoom: androidUi.textScale,
                   supportZoom: androidUi.zoomEnabled,
                   builtInZoomControls: androidUi.zoomEnabled,
                   displayZoomControls: false,
@@ -1632,6 +1646,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     return;
                   }
                   final stopNav = _navigationSequence;
+                  if (url != null && _isSpicyChat(url)) {
+                    unawaited(_applyAndroidPageScale(controller));
+                  }
                   _cancelStartupInjectionFallback();
                   if (_rendererReplacementPending) {
                     unawaited(_verifyRendererReplacement(controller, callbackWebViewKey));
@@ -1754,6 +1771,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _lastSpaRouteAt = now;
                   if (route != previousRoute) {
                     _spaRouteSequence++;
+                    widget._slot?.work.clearExportProgress();
                     unawaited(_appLog.log('AndroidNavigation',
                         'History route spa=$_spaRouteSequence nativeNav=$_navigationSequence '
                         'instance=$_webViewInstance reload=$androidIsReload '
@@ -1904,7 +1922,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     unawaited(
                       _appLog.log(
                         'Renderer',
-                        'Android WebView renderer became unresponsive; url=${url ?? _lastKnownUrl}',
+                        'Android WebView renderer became unresponsive; recovery=deferred; route=${_safeRouteCategory(_lastKnownUrl)}; lastProbe=${_lastSuccessfulRendererProbeAt?.toIso8601String() ?? 'none'}',
                         level: 'WARN',
                       ),
                     );
@@ -1990,6 +2008,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     'didCrash=${detail.didCrash}; '
                     'priority=${detail.rendererPriorityAtExit}; '
                     'appVisible=$_appIsResumed; '
+                    'route=${_safeRouteCategory(_lastKnownUrl)}; '
+                    'lastProbe=${_lastSuccessfulRendererProbeAt?.toIso8601String() ?? 'none'}; '
                     'manual recovery required (healthy pages never reloaded)',
                     level: detail.didCrash ? 'ERROR' : 'WARN',
                   ));
@@ -2541,7 +2561,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final route = actual.toString();
         final active = tabs.activeTab;
         if (active == null || !AndroidTabsService.matchesTargetRoute(active.url, route)) {
-          final existing = tabs.tabs.where((tab) => AndroidTabsService.matchesTargetRoute(tab.url, route));
+          final existing = tabs.tabs.where((tab) => AndroidTabsService.sameChat(tab.url, route) ||
+              AndroidTabsService.normalizedRoute(tab.url) == AndroidTabsService.normalizedRoute(route));
           if (existing.isNotEmpty) {
             tabs.activateTab(existing.first.id);
           } else {
@@ -2787,6 +2808,30 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     widget._host?.bindForeground(widget._slot, tabsService.activeTabId);
   }
 
+  Future<void> _applyAndroidPageScale(InAppWebViewController controller) async {
+    if (!mounted || !_ownsForeground || !identical(controller, _webController)) return;
+    final scale = context.read<AndroidUiService>().pageScale;
+    try {
+      await controller.evaluateJavascript(source: """
+        (() => {
+          if (location.protocol !== 'https:' ||
+              !['spicychat.ai','www.spicychat.ai'].includes(location.hostname)) return;
+          const id = 'ds-android-native-page-scale';
+          const old = document.getElementById(id);
+          if ($scale === 100) { old?.remove(); return; }
+          const css = 'html { zoom: ' + ($scale / 100) + ' !important; }';
+          if (old) { if (old.textContent !== css) old.textContent = css; return; }
+          const style = document.createElement('style');
+          style.id = id; style.textContent = css;
+          (document.head || document.documentElement).appendChild(style);
+        })();
+      """);
+    } catch (_) {
+      // Navigation or detached controller can race this optional visual step.
+      // Never reload the page to apply a scale preference.
+    }
+  }
+
   Future<void> _applyAndroidZoomPreference() async {
     final controller = _webController;
     if (controller == null || !mounted) return;
@@ -2799,11 +2844,14 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     try {
       await controller.setSettings(
         settings: InAppWebViewSettings(
+          textZoom: androidUi.textScale,
           supportZoom: androidUi.zoomEnabled,
           builtInZoomControls: androidUi.zoomEnabled,
           displayZoomControls: false,
         ),
       );
+
+      await _applyAndroidPageScale(controller);
 
       if (_shouldPersistDiagnostic('android-zoom-setting')) {
         unawaited(
@@ -2864,6 +2912,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           }
 
           await _applyAndroidZoomPreference();
+          final live = _webController;
+          if (mounted && live != null) await _installAndroidEditableClipboardBridge(live);
           await _syncAndroidChatHeaderGear();
     _scheduleAndroidTopBarGearPosition(reason: 'settings');
           if (mounted) setState(() {});
@@ -3535,6 +3585,64 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         return await _sendAndroidDiagnosticMessage(
             controller, expectedToken, encodedMessage, diagnosticType);
       }
+      // callAsyncJavaScript awaits a promise on the real Android WebView.
+      // The ordinary legacy relay remains unchanged for unrelated messages.
+      final accountAction = message is Map && (
+          diagnosticType == 'DSQ_ANDROID_PRIVATE_SCOPE' ||
+          diagnosticType == 'DSQ_ANDROID_VERIFY_ACCOUNT' ||
+          (diagnosticType == 'DSQ_YOUR_STATS_NATIVE' &&
+             const {'ready','account'}.contains(message['action'])));
+      if (accountAction) {
+        final nav = _navigationSequence, spa = _spaRouteSequence;
+        bool current() => mounted && _slotAlive && _foregroundBridge &&
+            controller == _webController && _optionsPageOpen &&
+            const {'0.3.32','0.3.33'}.contains(_documentQolVersion) && _lastInjectionVerified &&
+            (Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl))) &&
+            nav == _navigationSequence && spa == _spaRouteSequence &&
+            expectedToken == _lastInjectedDocumentToken;
+        if (!current()) return null;
+        final result = await controller.callAsyncJavaScript(
+          functionBody: """
+            const valid=()=>window.__spicyChatQolAndroidDocumentToken===expectedToken &&
+              !window.__DSQ_TAB_GATE__?.paused && window.DragonScriptQoL?.state?.settings?.enabled!==false;
+            const cached=request.type==='DSQ_ANDROID_PRIVATE_SCOPE';
+            if(!valid()) return cached?null:{ok:false,error:'document-unavailable'};
+            if(request.action==='ready') return {ok:true,ready:
+              document.documentElement?.getAttribute('data-dsq-your-stats-bridge')==='1'};
+            // Options owns sync, but does not own the native login. Request only
+            // the account identity from the authenticated page's MAIN reader.
+            // Do not start the desktop dashboard, an idle scan, or a reload.
+            if(!cached) window.DSCardTokenBridgeLoader?.ensure?.();
+            if(!cached) for(let i=0;i<20&&document.documentElement?.getAttribute('data-dsq-your-stats-bridge')!=='1'&&valid();i++)
+              await new Promise(r=>setTimeout(r,100));
+            if(!valid()||document.documentElement?.getAttribute('data-dsq-your-stats-bridge')!=='1')
+              return cached?null:{ok:false,error:'native-reader-unavailable'};
+            const read=()=>new Promise(resolve=>{
+              const requestId=crypto.randomUUID(), event='ds-qol-your-stats-response-v1';
+              let timer;
+              const finish=r=>{clearTimeout(timer);window.removeEventListener(event,on);resolve(r);};
+              const on=e=>{try{
+                const d=typeof e.detail==='string'?JSON.parse(e.detail):e.detail;
+                if(d?.requestId!==requestId)return;
+                if(!valid())return finish({ok:false,error:'document-changed'});
+                if(d.ok===true&&typeof d.id==='string'&&d.id.length>0&&d.id.length<=160)
+                  return finish({ok:true,id:d.id,username:String(d.username||'').slice(0,80)});
+                return finish({ok:false,error:String(d.error||'native-account-unavailable').slice(0,160)});
+              }catch{}};
+              timer=setTimeout(()=>finish({ok:false,error:'native-reader-timeout'}),cached?750:28000);
+              window.addEventListener(event,on);
+              window.dispatchEvent(new CustomEvent('ds-qol-your-stats-request-v1',{detail:JSON.stringify({requestId,action:cached?'cachedAccount':'account'})}));
+            });
+            const result=cached?await read():navigator.locks?.request?
+              await navigator.locks.request('dsq-research-export-v1',{mode:'shared',ifAvailable:true},
+                lock=>lock?read():{ok:false,error:'native-research-busy'}):await read();
+            return valid()?(cached?(result?.ok?result.id:null):result):null;
+          """,
+          arguments: {'request':message,'expectedToken':expectedToken},
+        ).timeout(Duration(seconds: diagnosticType == 'DSQ_ANDROID_PRIVATE_SCOPE' ||
+            message['action']=='ready' ? 4 : 33));
+        return current() && await _isCurrentUrlTrusted(controller) ? result?.value : null;
+      }
       final rawResultFuture = controller.evaluateJavascript(
         source: '''(async () => {
           const expectedToken = ${jsonEncode(expectedToken)};
@@ -3971,6 +4079,48 @@ $source
       },
     );
 
+    // A short, document- and conversation-bound lease for real capture progress.
+    controller.addJavaScriptHandler(
+      handlerName: 'androidExportProgress',
+      callback: (args) async {
+        if (args.length != 5 || args[0] is! String || args[1] is! String ||
+            args[2] is! String || args[3] is! String || args[4] is! String) {
+          return false;
+        }
+        final token=args[0] as String, id=args[1] as String, phase=args[2] as String;
+        final nav=_navigationSequence, spa=_spaRouteSequence;
+        bool current()=>mounted&&_slotAlive&&_foregroundBridge&&controller==_webController&&
+            !_rendererExitBlocksCurrentWebView&&_lastInjectionVerified&&token.isNotEmpty&&
+            token==_lastInjectedDocumentToken&&const {'0.3.32','0.3.33'}.contains(_documentQolVersion)&&
+            nav==_navigationSequence&&spa==_spaRouteSequence;
+        if (!current() || !RegExp(r'^[a-fA-F0-9-]{36}$').hasMatch(id) ||
+            !const {'start','touch','end'}.contains(phase) ||
+            !await _isCurrentUrlTrusted(controller)) {
+          return false;
+        }
+        final route=Uri.tryParse(_lastKnownUrl);
+        if (!current() || route==null || !AndroidPrivateStorage.matchesChat(route,
+            {'characterId':args[3],'conversationId':args[4]})) {
+          return false;
+        }
+        if (phase=='end') {
+          if (_exportActivityId!=id) return false;
+          _exportActivityId=null; _exportActivityAt=null;
+        } else {
+          if (phase=='touch' && _exportActivityId!=id) return false;
+          _exportActivityId=id; _exportActivityAt=DateTime.now();
+          _exportActivityNav=nav; _exportActivitySpa=spa;
+        }
+        final host=widget._host;
+        final slot=widget._slot;
+        if (host!=null&&slot!=null) {
+          slot.work.exportProgress(id,phase,host._now);
+          host._armIdle();
+        }
+        return true;
+      },
+    );
+
     // Export modal notification: exact document, trusted top-level page,
     // ordered events. No polling, content inspection or clipboard payloads.
     controller.addJavaScriptHandler(
@@ -3987,7 +4137,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -4021,7 +4171,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4150,7 +4300,15 @@ $source
           final payload = jsonDecode(args[1].toString()) as Map<String, dynamic>;
           final changes = await settingsService.androidCompareCloudStorage(expected, payload, isCurrent: current);
           return {'ok': true, 'changes': changes};
-        } catch (_) { return {'ok': false, 'error': 'cloud-list-write-unconfirmed'}; }
+        } catch (error) {
+          final message = error is StateError ? error.message : '';
+          final code = message == 'Cloud list changed; retry from authoritative storage'
+              ? 'cloud-storage-conflict'
+              : message.startsWith('Large saved-list shrink quarantined')
+                  ? 'cloud-list-quarantined'
+                  : 'cloud-list-write-unconfirmed';
+          return {'ok': false, 'error': code};
+        }
       },
     );
 
@@ -4201,6 +4359,27 @@ $source
       },
     );
 
+    controller.addJavaScriptHandler(
+      handlerName: 'androidPrivateSyncVault',
+      callback: (args) async {
+        final token = args.length > 1 ? args[1].toString() : '';
+        final nav = _navigationSequence, spa = _spaRouteSequence;
+        bool current() => mounted && _foregroundBridge && !_optionsPageOpen &&
+            _webController == controller && !_rendererExitBlocksCurrentWebView &&
+            _lastInjectionVerified && token.isNotEmpty && token == _lastInjectedDocumentToken &&
+            nav == _navigationSequence && spa == _spaRouteSequence && const {'0.3.32','0.3.33'}.contains(_documentQolVersion) &&
+            Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl));
+        if (!current() || !await _isCurrentUrlTrusted(controller)) return {'ok':false};
+        try {
+          final observed = await controller.callAsyncJavaScript(functionBody:
+            'return await window.DragonScriptQoL?.readPersonaHistoryAccount?.({cachedOnly:true});')
+            .timeout(const Duration(seconds:4));
+          final account = observed?.value;
+          return await AndroidPrivateSyncVault.request(args.first, settingsService, account is String ? account : null, current);
+        } catch (_) { return {'ok':false}; }
+      },
+    );
+
     // Handle chrome.runtime.sendMessage()
     controller.addJavaScriptHandler(
       handlerName: 'runtimeMessage',
@@ -4248,7 +4427,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4324,7 +4503,7 @@ $source
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';
@@ -4402,7 +4581,7 @@ $source
             return jsonEncode({'ok':false,'status':'unsupported-on-android'});
           }
           // DS_ANDROID_033_PRIVATE_ENGINE_V1: document-bound quota and chat capture.
-          if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM'}.contains(type)) {
+          if (message is Map && const {'DS_GENERATION_QUOTA_RESEARCH', 'DS_CHAT_EXPORT_CHECKPOINT', 'DS_ANDROID_CHAT_EXPORT_STREAM', 'DS_ANDROID_CHAT_EXPORT_CAPTURE'}.contains(type)) {
             final host = widget._host;
             final slot = widget._slot;
             if (!_foregroundBridge && type == 'DS_CHAT_EXPORT_CHECKPOINT' &&
@@ -4410,7 +4589,9 @@ $source
               return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
             }
             final version = _documentQolVersion ?? '';
-            if (!AndroidPrivateStorage.supportsVersion(version)) {
+            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33'}.contains(version);
+            final reviewedCapture = type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE' && version == '0.3.33';
+            if (!reviewedStream && !reviewedCapture && !AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
             final key = _webViewKey;
@@ -4430,6 +4611,26 @@ $source
             if (!current() || uri == null || !AndroidPrivateStorage.trusted(uri) ||
                 (!quota && !AndroidPrivateStorage.matchesChat(uri, message))) {
               return jsonEncode({'ok': false, 'error': 'Conversation or document changed; data retained'});
+            }
+            if (type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE') {
+              if (!_foregroundBridge || !reviewedCapture) {
+                return jsonEncode({'ok': false, 'error': 'Foreground reviewed export required'});
+              }
+              final scope = message['scope'];
+              final observed = await controller.callAsyncJavaScript(functionBody:
+                  'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;')
+                  .timeout(const Duration(seconds: 3));
+              if (!current() || scope is! String || observed?.value != scope) {
+                return jsonEncode({'ok': false, 'error': 'Verified native account required'});
+              }
+              final response = await AndroidPrivateStorage.instance.capture(message, scope, current);
+              final again = await controller.callAsyncJavaScript(functionBody:
+                  'const v=await window.DragonScriptQoL?.readObservedAccountScope?.();return v?.scope||null;')
+                  .timeout(const Duration(seconds: 3));
+              if (!current() || again?.value != scope) {
+                return jsonEncode({'ok': false, 'error': 'Account or document changed; capture retained'});
+              }
+              return jsonEncode(response);
             }
             if (type == 'DS_ANDROID_CHAT_EXPORT_STREAM') {
               return jsonEncode(await AndroidPrivateStorage.instance.stream(message, '$token:${uri.path}', current));
@@ -5347,15 +5548,18 @@ $source
   Future<void> _installAndroidEditableClipboardBridge(
     InAppWebViewController controller,
   ) async {
+    if (!mounted || !await _isCurrentUrlTrusted(controller) || !mounted) return;
+    final showExtra = context.read<AndroidUiService>().extraSelectionCopy;
     try {
       await controller.evaluateJavascript(
         source: r'''(() => {
+  const showExtra = __ANDROID_EXTRA_COPY__;
   const STATE_KEY = "__dsAndroidEditableClipboard";
   const STYLE_ID = "ds-android-editable-selection-style";
   const BUTTON_ID = "ds-android-editable-copy-button";
 
-  if (window[STATE_KEY]?.refresh) {
-    window[STATE_KEY].refresh();
+  if (window[STATE_KEY]?.setEnabled) {
+    window[STATE_KEY].setEnabled(showExtra);
     return;
   }
 
@@ -5439,8 +5643,8 @@ $source
 
       #${BUTTON_ID} {
         position: fixed !important;
-        right: 12px !important;
-        bottom: max(92px, calc(env(safe-area-inset-bottom) + 72px)) !important;
+        right: auto !important;
+        bottom: auto !important;
         z-index: 2147483647 !important;
         min-height: 38px !important;
         padding: 7px 13px !important;
@@ -5461,13 +5665,31 @@ $source
   };
 
   let hideTimer = 0;
+  let enabled = showExtra;
+  // Native selection handles/action mode are outside DOM geometry. Keep the
+  // supplement far from the whole edited field; hide if no safe area exists.
+  const position = active => {
+    const r = active.getBoundingClientRect(), v = window.visualViewport;
+    const top = v?.offsetTop || 0, left = v?.offsetLeft || 0;
+    const width = v?.width || window.innerWidth, height = v?.height || window.innerHeight;
+    if (width < 180 || height < 200) return null;
+    const x = Math.round(left + width - 94);
+    for (const y of [Math.round(top+70), Math.round(top+height-65)]) {
+      if (y+40 > top+height-12 || !(y+40 < r.top-100 || y > r.bottom+100)) continue;
+      const element = document.elementFromPoint(x+35,y+19);
+      if (element?.closest?.('button,a,input,textarea,[contenteditable=true],[role=button]') && element.id !== BUTTON_ID) continue;
+      return {x,y};
+    }
+    return null;
+  };
 
   const refresh = () => {
     clearTimeout(hideTimer);
     const active = document.activeElement;
     const text = selectedText(active);
 
-    if (!text) {
+    const point = enabled && text ? position(active) : null;
+    if (!point) {
       removeButton();
       return;
     }
@@ -5507,6 +5729,8 @@ $source
       document.documentElement.appendChild(button);
     }
 
+    button.style.setProperty("left", point.x+"px", "important");
+    button.style.setProperty("top", point.y+"px", "important");
     hideTimer = setTimeout(removeButton, 10000);
   };
 
@@ -5536,8 +5760,11 @@ $source
     if (isEditable(event.target)) setTimeout(refresh, 0);
   }, true);
 
+  window.visualViewport?.addEventListener("resize", refresh, {passive:true});
+  window.visualViewport?.addEventListener("scroll", refresh, {passive:true});
   window[STATE_KEY] = {
     refresh,
+    setEnabled(value) { enabled = value === true; refresh(); },
     copySelection() {
       const value = selectedText(document.activeElement);
       return value ? nativeCopy(value) : Promise.resolve(false);
@@ -5545,7 +5772,7 @@ $source
   };
 
   refresh();
-})()''',
+})()'''.replaceFirst('__ANDROID_EXTRA_COPY__', showExtra.toString()),
       );
     } catch (e, stackTrace) {
       if (_shouldPersistDiagnostic('android-editable-clipboard-install')) {
@@ -6883,7 +7110,8 @@ $source
         DateTime.now().difference(_lastSpaRouteAt!) < const Duration(seconds: 15)) {
       return;
     }
-    if (_healthProbeInFlight || _nativeBackBusy || _handoffInProgress ||
+    if (_exportMakingProgress || AndroidPrivateStorage.instance.androidStreamBusy ||
+        _healthProbeInFlight || _nativeBackBusy || _handoffInProgress ||
         _optionsPageOpen || _quickMenuOpen || _storageRefreshRunning ||
         _foregroundRestoreDepth > 0 ||
         (widget._slot?.work.busy(widget._host?._now ?? 0) ?? false)) {
@@ -6969,6 +7197,7 @@ $source
       if (_rendererUnresponsiveSince != null) return;
       final probe = await _probeWebView(lightweight: _listingHealthRoute);
       if (!current()) return;
+      if (probe != null) _lastSuccessfulRendererProbeAt = DateTime.now();
       if (probe?['lightweight'] == true) {
         // Responsive document evidence, not a rendered-surface verification.
         _blankHealthFailures = 0;
@@ -7097,8 +7326,7 @@ $source
       );
     }
 
-    // Non-chat pages still retain automatic blank-screen recovery, but require
-    // three consecutive failures instead of two.
+    // Repeated blank evidence is diagnostic only; it does not authorize a reload.
     if (_blankHealthFailures >= 3) {
       _blankHealthFailures = 0;
       unawaited(
@@ -7136,7 +7364,7 @@ $source
         ? _webController : null;
     if (controller != null) {
       try {
-        final current = await controller.getUrl();
+        final current = await controller.getUrl().timeout(const Duration(seconds: 3));
         if (current != null && current.toString().isNotEmpty) {
           target = current.toString();
         }
@@ -7162,7 +7390,7 @@ $source
 
     try {
       try {
-        await controller?.stopLoading();
+        await controller?.stopLoading().timeout(const Duration(seconds: 3));
       } catch (_) {}
 
       _cancelStartupInjectionFallback();
@@ -7176,6 +7404,18 @@ $source
       _lastProgressPercent = -1;
       _visualGuardGeneration++;
       _initialWebUri = WebUri(target);
+      if (mounted) {
+        final tabs = context.read<AndroidTabsService>();
+        final tab = tabs.activeTab;
+        if (tabs.enabled && tab != null &&
+            AndroidTabsService.matchesTargetRoute(tab.url, target)) {
+          _androidTabSwitchTimer?.cancel();
+          _androidTabSwitchEpoch++;
+          _androidTabRestoreRunning = false;
+          _pendingTabSwitchId = tab.id;
+          _pendingTabRestoreScrollY = _scrollByUrl[target] ?? _lastScrollY;
+        }
+      }
 
       if (mounted) {
         setState(() {
@@ -7254,8 +7494,9 @@ $source
       }
       const version=document.querySelector('meta[name="app-version"]')?.content||'';
       const generation=window.__dsAndroidInspectorLiteGeneration?.()||null;
+      const scanner=numbers(window.__dsAndroidScannerMetrics?.()||{},['requests','success','failed','requestMs','maxRequestMs','checkpointPages','checkpointRecords','checkpointMs','restoredPages','cacheHits','slices','sliceMs']);
       const network={source:'retained-resource-timing-tail',retainedEntries:entries.length,sampledEntries:Math.min(200,entries.length),observed,statusUnknown,rateLimited,byEndpoint,complete:false,apiVersion:'not-observed',frontendVersion:/^\d+\.\d+\.\d+(?:[-+][a-z0-9.]{1,24})?$/i.test(version)?version:null};
-      return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
+      return {schemaVersion:1,scope:'document-counters-and-resource-tail',network,generation,scanner,collectionMs:Math.round((performance.now()-sampleStart)*10)/10,startupStage:['core-loaded','waiting-for-modules','main-registered','loading-state','state-loaded','ready','disabled','worker','missing-modules','error'].includes(DS?.runtimeStartup?.stage)?DS.runtimeStartup.stage:'unknown',
         startup:startupDetails,runtime:startup.stage==='ready'?numbers(p,['mutations','schedules','criticalSchedules','slowSchedules','messageLaneRuns','hiddenSkips','chatExportApiRuns','chatExportApiLastMessages','chatExportApiLastExpected','chatExportApiLastPages','chatExportApiLastMs','chatExportApiLastNetworkMs','chatExportApiLastRequestMs','chatExportApiLastProcessingMs','chatExportApiLastRetries','adaptiveGenerationObservedStarts','adaptiveGenerationObservedEnds']):null,
         modelStorage:startup.stage==='ready'?numbers(models,['generationMetadataWriteAttempts','generationMetadataSubmitted','generationMetadataAccepted','generationMetadataLedgerSaved','generationMetadataSaveFailures','generationMetadataLedgerFailures','generationMetadataRoundTripMs','generationMetadataMaxWriteMs','inspectorLiteRequestedModel','inspectorLiteResponseEngine','inspectorLiteActualModel','inspectorLiteServerModel','inspectorLiteElapsedSamples','inspectorLiteElapsedTotalMs','generationMetadataRetries','generationMetadataTerminalFailures','generationMetadataTransportFailures','generationMetadataRejectedReplies','generationMetadataRetentionUnconfirmed','generationMetadataLedgerAckRejected','generationMetadataCacheOnlyReplies','generationMetadataLedgerAckMissing','generationMetadataRecoveryQueued','generationMetadataRecoveryCommitted','generationMetadataRecoveryQueueFailures','generationMetadataRecoveryReadFailures','generationMetadataRecoveryNoticesSuppressed','generationMetadataLiveCaptured','generationMetadataLiveUnscoped','generationMetadataPendingDropped']):null,
         coverage:'Resource timing is incomplete; generation end is request terminal, not verified reply success; model counters are observed fields; correlation is not attribution'};

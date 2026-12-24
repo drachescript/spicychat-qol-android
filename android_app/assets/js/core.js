@@ -201,6 +201,18 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   let foregroundChecksStarted = false;
   let foregroundChecksPageHidden = false;
   let foregroundChecksNativeSuspended = false;
+  // A broken optional check must not prevent the page runtime from starting.
+  // Quarantine for this document only; never retry repeatedly on visibility changes.
+  function guardForegroundCheck(task, action) {
+    if (task.failed) return;
+    try { return action(); }
+    catch (error) {
+      if (DS.androidLifecycle?.isRestriction?.(error)) throw error;
+      task.failed = true;
+      try { stopForegroundCheck(task); } catch {}
+      DS.noteRuntimeStartupWarning?.(`foreground-${task.name}`, error);
+    }
+  }
   function foregroundCheckEligible(task) {
     return foregroundChecksStarted && !foregroundChecksPageHidden &&
       !foregroundChecksNativeSuspended && !document.hidden && !DS.isQolPausedForTab?.() &&
@@ -218,26 +230,29 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     task.timer = setTimeout(() => {
       task.timer = 0;
       task.dueAt = 0;
-      if (!foregroundCheckEligible(task) || task.route !== location.href) {
-        stopForegroundCheck(task);
-        return;
-      }
-      task.lastRunAt = Date.now();
-      try { task.run(); }
-      catch (error) { DS.runtimeLog?.("warn", "foreground-check", task.name, error); }
-      if (task.active && foregroundCheckEligible(task) && task.route === location.href) queueForegroundCheck(task, typeof task.interval === "function" ? task.interval() : task.interval);
-      else stopForegroundCheck(task);
+      guardForegroundCheck(task, () => {
+        if (!foregroundCheckEligible(task) || task.route !== location.href) {
+          stopForegroundCheck(task);
+          return;
+        }
+        task.lastRunAt = Date.now();
+        task.run();
+        if (task.active && foregroundCheckEligible(task) && task.route === location.href) queueForegroundCheck(task, typeof task.interval === "function" ? task.interval() : task.interval);
+        else stopForegroundCheck(task);
+      });
     }, delay);
   }
   DS.syncForegroundChecks = function () {
     for (const task of foregroundChecks.values()) {
-      if (!foregroundCheckEligible(task)) { stopForegroundCheck(task); task.onInactive?.(); continue; }
-      if (task.active && task.route === location.href) continue;
-      stopForegroundCheck(task);
-      task.active = true;
-      task.route = location.href;
-      task.lastRunAt = 0;
-      queueForegroundCheck(task, task.initialDelay);
+      guardForegroundCheck(task, () => {
+        if (!foregroundCheckEligible(task)) { stopForegroundCheck(task); task.onInactive?.(); return; }
+        if (task.active && task.route === location.href) return;
+        stopForegroundCheck(task);
+        task.active = true;
+        task.route = location.href;
+        task.lastRunAt = 0;
+        queueForegroundCheck(task, task.initialDelay);
+      });
     }
   };
   DS.registerForegroundCheck = function (name, config) {
@@ -249,12 +264,15 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   // exceed its original minimum cadence. Reuse the one outstanding timer.
   DS.requestForegroundCheck = function (name, delay) {
     const task = foregroundChecks.get(name);
-    if (!task?.active || !foregroundCheckEligible(task) || task.route !== location.href) return;
-    const now = Date.now();
-    const due = Math.max(now + delay, task.lastRunAt + (task.minInterval || 0));
-    if (task.timer && task.dueAt <= due) return;
-    if (task.timer) clearTimeout(task.timer);
-    queueForegroundCheck(task, due - now);
+    if (!task) return;
+    guardForegroundCheck(task, () => {
+      if (!task.active || !foregroundCheckEligible(task) || task.route !== location.href) return;
+      const now = Date.now();
+      const due = Math.max(now + delay, task.lastRunAt + (task.minInterval || 0));
+      if (task.timer && task.dueAt <= due) return;
+      if (task.timer) clearTimeout(task.timer);
+      queueForegroundCheck(task, due - now);
+    });
   };
   DS.setForegroundChecksSuspended = function (suspended) {
     foregroundChecksNativeSuspended = !!suspended;
@@ -458,6 +476,22 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     "core-loaded", "waiting-for-modules", "main-registered", "loading-state",
     "state-loaded", "ready", "disabled", "worker", "missing-modules", "error"
   ]);
+  const STARTUP_STEP_NAMES = new Set([
+    "foreground-unsuspend", "foreground-start", "opened-tracker", "chat-menu-guards",
+    "refresh-trackers", "adaptive-lifecycle", "typing-tracker", "performance-presentation",
+    "chat-startup-quiet", "foreground-mobile-listing-layout", "foreground-bot-discovery",
+    "foreground-message-toolbar-repair", "foreground-large-chat-auto-reload"
+  ]);
+  const startupWarnings = new Map();
+  const safeStartupStep = value => STARTUP_STEP_NAMES.has(value) ? value : "";
+  const safeStartupError = value => /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(String(value || "")) ? String(value) : "Error";
+  DS.noteRuntimeStartupWarning = function (step, error) {
+    const name = safeStartupStep(step);
+    if (!name || startupWarnings.has(name)) return;
+    const errorType = safeStartupError(error?.name);
+    startupWarnings.set(name, errorType);
+    try { DS.runtimeLog?.("warn", "startup", `Optional runtime step failed: ${name}`, { errorType }); } catch {}
+  };
   DS.runtimeStartup = {
     stage: "core-loaded", updatedAt: Date.now(), errorType: "", missingModules: []
   };
@@ -468,13 +502,15 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       updatedAt: Date.now(),
       errorType: /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(String(detail.errorType || "")) ? String(detail.errorType) : "",
       failedPhase: ["loading-state","state-loaded","foreground-checks","page-observer","critical-pass","update-toast"].includes(detail.failedPhase) ? detail.failedPhase : "",
+      failedStep: safeStartupStep(detail.failedStep),
       failureKind: ["storage-busy", "storage-unavailable", "storage-timeout", "settings-projection-incomplete", "foreground-required", "other"].includes(detail.failureKind) ? detail.failureKind : "",
       missingModules: Array.isArray(detail.missingModules)
         ? detail.missingModules.slice(0, 6).map(name => String(name || "").slice(0, 100)) : []
     };
   };
   DS.getRuntimeStartup = () => ({ ...(DS.runtimeStartup || {}),
-    missingModules: [...(DS.runtimeStartup?.missingModules || [])] });
+    missingModules: [...(DS.runtimeStartup?.missingModules || [])],
+    warnings: [...startupWarnings].map(([step, errorType]) => ({step, errorType})) });
   // Positive native activity evidence at an existing action boundary. Absence
   // is not proof that another extension has no pending delayed action.
   DS.nativeGenerationActivityObserved = function() {
@@ -707,6 +743,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if (Date.now() - supportLastSnapshot < (androidSupportStore ? 300000 : 45000)) return;
     const runtime = DS.state?.runtimePerformance || {};
     const wanted = ["mutations", "observerBatches", "qolOnlyMutations", "composerOnlyMutationSkips", "runtimeKernelRuns", "messageLaneRuns", "messageLaneScheduleRequests", "messageCacheHits", "messageCacheMisses", "messageCacheInvalidations", "quickPanelUpdateCoalesced", "typingDeferrals", "hiddenSkips", "longTasks", "maxLongTaskMs", "blockedBotMutationSkips", "routeFeatureStepSkips", "disabledFeatureStepSkips"];
+    if(androidSupportStore)wanted.push("longTaskTotalMs","longTasksWithQolOverlap","longTasksWithoutQolOverlap","maxLongTaskWithQolOverlapMs","maxLongTaskWithoutQolOverlapMs","longTasksWithQolMeasuredSyncOverlap","longTasksWithQolWallOnlyOverlap");
     const metrics = {};
     for (const key of wanted) {
       if (Number.isFinite(Number(runtime[key]))) metrics[key] = Number(runtime[key]);
@@ -810,7 +847,12 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }
   };
 
-  DS.bumpCardFilterStateRevision = function bumpCardFilterStateRevision() {
+  DS.bumpCardFilterStateRevision = function bumpCardFilterStateRevision(reason = "other") {
+    const perf = DS.state.runtimePerformance ||= {};
+    const counts = perf.cardFilterRevisionSources ||= {};
+    const source = ["storage", "language-cache-load", "language-profile", "language-card-batch", "language-card", "temporary-opened"].includes(reason) ? reason : "other";
+    counts[source] = Math.min(1000000, Number(counts[source] || 0) + 1);
+    DS.diagPerformance?.("card-filter-revision", { source });
     DS.state.cardFilterStateRevision = Number(DS.state.cardFilterStateRevision || 0) + 1;
     DS.state.cardHidingLastPassKey = "";
   };
@@ -972,6 +1014,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   const EXTENSION_CONTEXT_RECOVERY_KEY = "dsQolInvalidatedContextReloadV1";
   const EXTENSION_CONTEXT_RECOVERY_GUARD_MS = 5 * 60 * 1000;
   let extensionContextRecoveryPending = false;
+  let extensionContextInvalidSince = 0;
 
   function extensionContextRecoveryRoute() {
     return `${String(location.pathname || "")}${String(location.search || "")}`.slice(0, 600);
@@ -982,8 +1025,18 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     // The native wrapper owns reinjection and renderer recovery. A transient
     // bridge/context outage is not permission to reload a healthy native page.
     if (window.__spicyChatQolAndroidApp || window.__spicyChatQolAndroidWebView || DS.isNativeAndroidStorage?.()) return false;
-    if (DS.isExtensionContextValid()) return false;
+    if (DS.isExtensionContextValid()) { extensionContextInvalidSince = 0; return false; }
     if (document.visibilityState !== "visible") return false;
+    const nowProbe = Date.now();
+    if (!extensionContextInvalidSince) {
+      extensionContextInvalidSince = nowProbe;
+      setTimeout(() => recoverInvalidatedExtensionContext("recheck"), 3000);
+      return false;
+    }
+    if (nowProbe - extensionContextInvalidSince < 2500 || performance.now() < 30000 ||
+        DS.state?.chatExportLock?.active || DS.state?.bulkChatHistoryLoadActive ||
+        DS.nativeGenerationActivityObserved?.() || DS.hasActiveMessageEditor?.() ||
+        document.activeElement?.matches?.('textarea,input,[contenteditable="true"]')) return false;
 
     const route = extensionContextRecoveryRoute();
     const now = Date.now();
@@ -1000,6 +1053,10 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       DS.runtimeLog?.("warn", "core", "Extension context invalidated; reloading page once", { trigger: String(trigger || "watchdog") });
     } catch {}
     setTimeout(() => {
+      if (DS.isExtensionContextValid() || document.hidden || DS.state?.chatExportLock?.active ||
+          DS.state?.bulkChatHistoryLoadActive || DS.nativeGenerationActivityObserved?.()) {
+        extensionContextRecoveryPending = false; return;
+      }
       try { location.reload(); } catch {}
     }, 120);
     return true;
@@ -1495,7 +1552,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     // storage request. Re-read the authoritative index, then request only new
     // keys absent from that first reply (e.g. another tab added a feature).
     const prefetchedSettingsKeys = wantsSettings && keys != null
-      ? [...(DS.state.settingsIndex || [])].map(DS.settingStorageKey)
+      ? [...new Set([...(DS.state.settingsIndex || []), ...(!lifecycle?.managed && !DS.state.settingsIndex?.size ? Object.keys(DS.DEFAULT_SETTINGS || {}) : [])])].map(DS.settingStorageKey)
       : [];
     const firstKeys = keys == null
       ? null
@@ -2026,6 +2083,18 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     return text;
   };
 
+  // Profile prose needs a narrower display conversion than discovery matching:
+  // preserve whitespace, emoji sequences, punctuation, Greek/Cyrillic and other
+  // real writing systems. Use the existing Android fallback for styled Latin.
+  DS.normalizeProfileFancyText = function normalizeProfileFancyText(value) {
+    return String(value ?? "").replace(/[\u2102\u210a-\u210e\u2110-\u2113\u2115\u2119-\u211d\u2124\u2128\u212c-\u212d\u212f-\u2131\u2133-\u2134\u2145-\u2149\uff10-\uff19\uff21-\uff3a\uff41-\uff5a\u{1d400}-\u{1d7ff}](?![\ufe0e\ufe0f])/gu, char => {
+      let plain = char;
+      try { plain = char.normalize("NFKC"); } catch {}
+      if (plain === char) plain = normalizeMathematicalLatinFallback(char);
+      return /^[A-Za-z0-9]$/.test(plain) ? plain : char;
+    });
+  };
+
   DS.normalizeTextForDisplay = function normalizeTextForDisplay(value) {
     return DS.normalizeTextForMatching(value)
       .replace(/\s+/g, " ")
@@ -2223,7 +2292,7 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     const migrationPayload = {};
 
     if (result.chatExportPanelMigrationV0217 !== true) {
-      if (settings.showChatExportButton && settings.quickPanelShowExport === false) {
+      if (!Object.hasOwn(rawSettings, "quickPanelShowExport") && settings.showChatExportButton && settings.quickPanelShowExport === false) {
         settings.quickPanelShowExport = true;
         shouldSaveMigratedSettings = true;
       }
@@ -2231,14 +2300,13 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     }
 
     // v0.2.30: the old recommended performance defaults were 500 mounted
-    // messages and 5 awake SpicyChat tabs. Move only those exact old defaults
-    // to the new measured recommendations; non-default custom values are kept.
+    // messages and 5 awake SpicyChat tabs. Only fill absent values: a persisted old default may be an explicit user choice.
     if (result.performanceDefaultsMigrationV0230 !== true) {
-      if (!("largeChatPerformanceThreshold" in rawSettings) || Number(rawSettings.largeChatPerformanceThreshold) === 500) {
+      if (!("largeChatPerformanceThreshold" in rawSettings)) {
         settings.largeChatPerformanceThreshold = 300;
         shouldSaveMigratedSettings = true;
       }
-      if (!("maxAwakeSpicyTabs" in rawSettings) || Number(rawSettings.maxAwakeSpicyTabs) === 5) {
+      if (!("maxAwakeSpicyTabs" in rawSettings)) {
         settings.maxAwakeSpicyTabs = 3;
         shouldSaveMigratedSettings = true;
       }
@@ -2249,11 +2317,11 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     // Reset the prerelease test controls once so development installs also
     // get the intended OFF defaults before the .31 feature ships.
     if (result.lorebookPublicOptInMigrationV031 !== true) {
-      settings.lorebookBlockingEnabled = false;
-      settings.applyBotBlockingToLorebooks = false;
-      settings.showLorebookBlockButtons = false;
-      settings.lorebookTrackHistory = false;
-      settings.lorebookPublicToolsEnabled = false; // legacy prerelease master switch
+      if (!Object.hasOwn(rawSettings, "lorebookBlockingEnabled")) settings.lorebookBlockingEnabled = false;
+      if (!Object.hasOwn(rawSettings, "applyBotBlockingToLorebooks")) settings.applyBotBlockingToLorebooks = false;
+      if (!Object.hasOwn(rawSettings, "showLorebookBlockButtons")) settings.showLorebookBlockButtons = false;
+      if (!Object.hasOwn(rawSettings, "lorebookTrackHistory")) settings.lorebookTrackHistory = false;
+      if (!Object.hasOwn(rawSettings, "lorebookPublicToolsEnabled")) settings.lorebookPublicToolsEnabled = false; // legacy prerelease master switch
       shouldSaveMigratedSettings = true;
       migrationPayload.lorebookPublicOptInMigrationV031 = true;
     }
@@ -2262,7 +2330,7 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     // idle-aware queue. Keeping the legacy key false prevents older blocking
     // code from starting helper tabs immediately after every block.
     if (!("quickDislikeIdleEnabled" in rawSettings)) {
-      settings.quickDislikeIdleEnabled = !!rawSettings.quickDislikeOnBlock;
+      settings.quickDislikeIdleEnabled = false; // legacy immediate flag is not consent for queued native dislikes
       shouldSaveMigratedSettings = true;
     }
     if (settings.quickDislikeOnBlock) {
@@ -2274,20 +2342,20 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     // Turn any previously persisted automatic state off once on upgrade so it
     // cannot keep running just because an older build/preset enabled it.
     if (result.quickDislikeOptInMigrationV019119 !== true) {
-      settings.quickDislikeIdleEnabled = false;
+      if (!Object.hasOwn(rawSettings, "quickDislikeIdleEnabled")) settings.quickDislikeIdleEnabled = false;
       settings.quickDislikeOnBlock = false;
       shouldSaveMigratedSettings = true;
       migrationPayload.quickDislikeOptInMigrationV019119 = true;
     }
 
     if (result.backupOptInMigrationV01990 !== true) {
-      settings.botArchiveRememberSeenPublic = false;
-      settings.botBackupToolsEnabled = false;
-      settings.botArchiveOwnEditorBackups = false;
-      settings.botArchiveOnProfileVisit = false;
-      settings.botArchiveOnChatOpen = false;
-      settings.lorebookBackupToolsEnabled = false;
-      settings.lorebookBackupsEnabled = false;
+      if (!Object.hasOwn(rawSettings, "botArchiveRememberSeenPublic")) settings.botArchiveRememberSeenPublic = false;
+      if (!Object.hasOwn(rawSettings, "botBackupToolsEnabled")) settings.botBackupToolsEnabled = false;
+      if (!Object.hasOwn(rawSettings, "botArchiveOwnEditorBackups")) settings.botArchiveOwnEditorBackups = false;
+      if (!Object.hasOwn(rawSettings, "botArchiveOnProfileVisit")) settings.botArchiveOnProfileVisit = false;
+      if (!Object.hasOwn(rawSettings, "botArchiveOnChatOpen")) settings.botArchiveOnChatOpen = false;
+      if (!Object.hasOwn(rawSettings, "lorebookBackupToolsEnabled")) settings.lorebookBackupToolsEnabled = false;
+      if (!Object.hasOwn(rawSettings, "lorebookBackupsEnabled")) settings.lorebookBackupsEnabled = false;
       shouldSaveMigratedSettings = true;
       migrationPayload.backupOptInMigrationV01990 = true;
     }
@@ -2312,14 +2380,14 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
         settings.showGenerationSettings
       );
       if (!settings.showGenerationMetadata && !hasIndividualMetadataChoice) {
-        settings.showMessageTimestamps = false;
-        settings.messageTimestamp24Hour = false;
-        settings.messageTimestampDateFirst = false;
-        settings.messageTimestampShowSeconds = false;
-        settings.showGenerationModel = false;
-        settings.showGenerationElapsed = false;
-        settings.showGenerationSettings = false;
-        settings.compactGenerationMetadata = false;
+        if (!Object.hasOwn(rawSettings, "showMessageTimestamps")) settings.showMessageTimestamps = false;
+        if (!Object.hasOwn(rawSettings, "messageTimestamp24Hour")) settings.messageTimestamp24Hour = false;
+        if (!Object.hasOwn(rawSettings, "messageTimestampDateFirst")) settings.messageTimestampDateFirst = false;
+        if (!Object.hasOwn(rawSettings, "messageTimestampShowSeconds")) settings.messageTimestampShowSeconds = false;
+        if (!Object.hasOwn(rawSettings, "showGenerationModel")) settings.showGenerationModel = false;
+        if (!Object.hasOwn(rawSettings, "showGenerationElapsed")) settings.showGenerationElapsed = false;
+        if (!Object.hasOwn(rawSettings, "showGenerationSettings")) settings.showGenerationSettings = false;
+        if (!Object.hasOwn(rawSettings, "compactGenerationMetadata")) settings.compactGenerationMetadata = false;
         shouldSaveMigratedSettings = true;
       }
       migrationPayload.generationMetadataDefaultsMigrationV01841 = true;
@@ -2713,6 +2781,7 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     }
 
     if (changes[DS.FAVORITE_CREATORS_KEY]) {
+      const prior = DS.state.favoriteCreators;
       const next = changes[DS.FAVORITE_CREATORS_KEY].newValue || {};
       DS.state.favoriteCreators = typeof DS.normalizeCreatorStore === "function"
         ? DS.normalizeCreatorStore(next)
@@ -2720,7 +2789,15 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
             handles: DS.uniqueClean(Array.isArray(next.handles) ? next.handles : []),
             meta: next.meta && typeof next.meta === "object" ? next.meta : {}
           };
-      cardFilterStateChanged = true;
+      const current = DS.state.favoriteCreators;
+      const preferenceKeys = ["showOpenedBots", "showLaterBots", "ignoreLanguageFilter", "ignoreTagWordFilters", "showAllBots"];
+      const changedFilter = before => !DS.sameFavoriteIdMembership(before?.handles, current.handles) || current.handles.some(handle =>
+          preferenceKeys.some(key => !!before?.meta?.[handle]?.preferences?.[key] !== !!current.meta?.[handle]?.preferences?.[key]));
+      const oldValue = changes[DS.FAVORITE_CREATORS_KEY].oldValue;
+      const old = oldValue && (DS.normalizeCreatorStore?.(oldValue) || oldValue);
+      // Keep real optimistic edits visible even if the local state was updated
+      // before storage notification; only metadata-only updates are skipped.
+      if (changedFilter(prior) || (old && changedFilter(old))) cardFilterStateChanged = true;
     }
 
     if (changes[DS.FOLLOWED_CREATORS_KEY]) {
@@ -2795,7 +2872,7 @@ DS.normalizeOocTemplates = function normalizeOocTemplates(value) {
     }
 
     if (refreshLookups) DS.refreshFastLookupCaches?.();
-    if (cardFilterStateChanged) DS.bumpCardFilterStateRevision?.();
+    if (cardFilterStateChanged) DS.bumpCardFilterStateRevision?.("storage");
 
     // Opened-history writes are already filtered at capture time and during
     // state load. Re-running the full blocked-vs-opened sweep for every opened

@@ -20,7 +20,7 @@ class AndroidPrivateStorage {
   AndroidPrivateStorage._();
 
   static const _uuid = r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}';
-  static final _chatPath = RegExp('^/(?:[a-z]{2}/)?chat/($_uuid)/($_uuid)/?\$', caseSensitive: false);
+  static final _chatPath = RegExp('^/(?:[a-z]{2}(?:-[a-z]{2})?/)?chat/($_uuid)/($_uuid)/?\$', caseSensitive: false);
   static bool trusted(Uri uri) => uri.scheme == 'https' &&
       const {'spicychat.ai', 'www.spicychat.ai'}.contains(uri.host) &&
       uri.userInfo.isEmpty && uri.port == 443;
@@ -61,6 +61,122 @@ class AndroidPrivateStorage {
     } catch (_) {
       return jsonEncode({'ok': false, 'error': 'Private storage reply unconfirmed; reopen to verify'});
     }
+  }
+
+  // Explicit Chat Export only. Never part of settings, cloud sync or scanner.
+  // One bounded, immutable page per commit, scoped to native account and chat.
+  static const _capturePageBytes = 2 * 1024 * 1024;
+  static const _captureTotalBytes = 128 * 1024 * 1024;
+  static const _capturePages = 400;
+  Future<void> _captureLane = Future<void>.value();
+  int _capturePending = 0;
+
+  Future<Map<String, dynamic>> capture(
+      Map<dynamic, dynamic> message, String scope, bool Function() current,
+      {Directory? storageDirectoryForTests}) {
+    if (_capturePending >= 2) {
+      return Future.value({'ok': false, 'error': 'Export checkpoint busy'});
+    }
+    _capturePending++;
+    final result = Completer<Map<String, dynamic>>();
+    _captureLane = _captureLane.then((_) async {
+      try {
+        result.complete(await _capture(message, scope, current, storageDirectoryForTests));
+      } catch (_) {
+        result.complete({'ok': false, 'error': 'Local export checkpoint unavailable; existing pages retained'});
+      } finally {
+        _capturePending--;
+      }
+    });
+    return result.future;
+  }
+
+  Future<Map<String, dynamic>> _capture(
+      Map<dynamic, dynamic> message, String scope, bool Function() current, Directory? storageDirectoryForTests) async {
+    final head = message['head'];
+    final hex = RegExp(r'^[a-f0-9]{64}$');
+    if (!current() || !hex.hasMatch(scope) || head is! String || !hex.hasMatch(head)) {
+      throw StateError('Invalid capture scope');
+    }
+    final conversation = sha256.convert(utf8.encode(jsonEncode([
+      scope, message['characterId'], message['conversationId']
+    ]))).toString();
+    final id = '$conversation:$head';
+    final support = storageDirectoryForTests ?? await getApplicationSupportDirectory();
+    final root = Directory('${support.path}/qol_export_capture_v1');
+    final bucket = Directory('${root.path}/$conversation');
+    final dir = Directory('${bucket.path}/$head');
+    if (!current()) throw StateError('Document changed');
+    File page(int index) => File('${dir.path}/$index.json');
+    Future<Map<String, dynamic>> read(int index) async {
+      final file = page(index);
+      if (await file.length() > 6 * _capturePageBytes + 4096) throw StateError('Oversize page');
+      final value = jsonDecode(await file.readAsString());
+      if (value is! Map<String, dynamic> || value['index'] != index ||
+          value['capture'] != id || value['data'] is! String ||
+          sha256.convert(utf8.encode(value['data'] as String)).toString() != value['hash']) {
+        throw StateError('Corrupt capture page');
+      }
+      return value;
+    }
+    final action = message['action'];
+    if (action == 'clear-conversation') {
+      // Only the explicit fresh-export confirmation may request this. No
+      // automatic expiry, cross-account deletion, or scanner/list changes.
+      if (message['confirmed'] != true || !current()) throw StateError('Confirmation required');
+      if (await bucket.exists()) await bucket.delete(recursive: true);
+      return {'ok': true};
+    }
+    if (action == 'open') {
+      int count = 0;
+      while (count < _capturePages && await page(count).exists()) {
+        count++;
+      }
+      if (!current()) throw StateError('Document changed');
+      return {'ok': true, 'count': count};
+    }
+    final index = message['index'];
+    if (index is! int || index < 0 || index >= _capturePages) throw StateError('Invalid page index');
+    if (action == 'read') {
+      final saved = await read(index);
+      if (!current()) throw StateError('Document changed');
+      return {'ok': true, 'data': saved['data'], 'cursor': saved['cursor']};
+    }
+    final data = message['data'], cursor = message['cursor'];
+    if (action != 'append' || data is! String || cursor is! String || cursor.length > 128 ||
+        (index == 0 ? cursor.isNotEmpty : cursor.isEmpty)) {
+      throw StateError('Invalid capture operation');
+    }
+    final bytes = utf8.encode(data);
+    if (bytes.length > _capturePageBytes) throw StateError('Page too large');
+    final hash = sha256.convert(bytes).toString();
+    if (index > 0 && !await page(index - 1).exists()) throw StateError('Missing predecessor page');
+    if (await page(index).exists()) {
+      final existing = await read(index);
+      if (existing['hash'] != hash || existing['cursor'] != cursor) throw StateError('Capture conflict');
+      if (!current()) throw StateError('Document changed');
+      return {'ok': true, 'index': index};
+    }
+    final encoded = jsonEncode({'capture': id, 'index': index,
+      'cursor': cursor, 'data': data, 'hash': hash});
+    final encodedBytes = utf8.encode(encoded).length;
+    await root.create(recursive: true);
+    int used = 0;
+    await for (final entry in root.list(recursive: true, followLinks: false)) {
+      if (entry is File) used += await entry.length();
+      if (used + encodedBytes > _captureTotalBytes) throw StateError('Capture quota reached');
+    }
+    await dir.create(recursive: true);
+    final tmp = File('${page(index).path}.tmp');
+    await tmp.writeAsString(encoded, flush: true);
+    if (!current()) {
+      await tmp.delete();
+      throw StateError('Document changed');
+    }
+    await tmp.rename(page(index).path);
+    await read(index);
+    if (!current()) throw StateError('Document changed');
+    return {'ok': true, 'index': index};
   }
 
   static const _maxBytes = 256 * 1024 * 1024;
@@ -110,7 +226,6 @@ class AndroidPrivateStorage {
   Future<Map<String, dynamic>> _stream(Map<dynamic, dynamic> message, String scope, bool Function() current) async {
     final action = message['action'];
     if (action == 'open') {
-      if (_stage != null && _stage!.scope != scope) await _discard();
       if (_stage != null) return {'ok': false, 'error': 'Another export stream is active'};
       final random = Random.secure();
       final id = List.generate(16, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();

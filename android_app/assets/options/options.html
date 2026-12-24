@@ -75,6 +75,7 @@
 <button class="tab-button" data-tab="options-layout" type="button">Options Layout &amp; Customization</button>
 </div></div>
 <div class="tab-group" data-tab-group="discovery"><span class="tab-group-label">Browse &amp; organize</span><div class="tab-group-buttons">
+<button class="tab-button" data-tab="for-you" type="button">QoL For You (Experimental)</button>
 <button class="tab-button" data-tab="blocking" type="button">Discovery &amp; Filters</button>
 <button class="tab-button" data-tab="saved" type="button">Favorites &amp; Collections</button>
 <button class="tab-button" data-tab="chat-list" type="button">Chat History</button>
@@ -448,6 +449,11 @@
 Long chats
 Testing"></textarea></label>
 <p class="hint">Organize individual chats manually on Chats → Add to folder, or use Select chats → Folder… for multiple conversations. Create a folder first. Smart Folders are optional and do not replace manual organization. SpicyChat conversations stay unchanged.</p>
+<h3>Conversation &amp; Clone Defaults</h3>
+<label>Default new conversation title<input id="conversationDefaultTitle" maxlength="50" placeholder="Native default"/></label>
+<label>Default clone title<input id="conversationCloneTitle" maxlength="50" placeholder="Native default"/></label><p class="hint">Optional title templates: {date}, {time}, {bot}, {persona}. Bot and Persona are only filled when known from the current native chat. Missing values leave the native default; final titles are limited to 50 characters.</p>
+<label>Default clone mode<select id="conversationCloneMode"><option value="native">Native default</option><option value="full">Clone Fully</option><option value="partial">Clone Partially</option></select></label>
+<p class="hint">Blank titles preserve native behavior. Defaults only prefill recognized creation dialogs; confirmation remains required.</p>
 <label class="row"><input id="showSavedChatQuickActions" type="checkbox"/><span>Show Change Title, Clone, and Remove quick actions on saved conversations</span></label>
 <label>
           Default chat sort
@@ -490,6 +496,9 @@ Testing"></textarea></label>
 </label>
 <section class="sub-card" id="chatIndexSettingsCard">
 <h3>Chat Index</h3>
+<label class="row"><input id="enablePersonaChatHistory" type="checkbox"/><span>Enable Persona-specific Chat History (off by default)</span></label>
+<label class="row"><input id="personaHistoryIncludePrevious" type="checkbox"/><span>Include previously observed Personas by default</span></label>
+<p class="hint">Adds a Persona history view using verified native conversation IDs and shared scanner metadata. Observes native conversation associations locally; no message text is saved by this feature. Unknown stays unknown, and manual corrections affect only this view.</p>
 <label class="row"><input id="enableChatIndex" type="checkbox"/><span>Enable Chat Index on the chat list (off by default)</span></label>
 <label class="row"><input id="chatIndexEnhanceNativeSearch" type="checkbox"/><span>Show additional Chat Index matches under SpicyChat's native History search (off by default)</span></label>
 <p class="hint">Search locally saved chat names and IDs without loading the chats. Message-text search is a separate manual index.</p>
@@ -566,6 +575,7 @@ Testing"></textarea></label>
 <label class="row"><input id="enableSavedListsOverlay" type="checkbox"/><span>Add an on-site Saved lists organizer for Favorite history + Later</span></label>
 <p class="hint">This list is saved by QoL. It doesn't create a separate Later list in your SpicyChat account.</p>
 <label class="row"><input id="trackFavoriteBots" type="checkbox"/><span>Remember favorite bots seen on the Favorites page</span></label>
+<label class="row"><input id="favoriteGroupCollectionPicker" type="checkbox"/><span>Browse verified Favorite collections when choosing group members</span></label>
 <label class="row"><input id="favoritePageFoldersEnabled" type="checkbox"/><span>Show private QoL folder filter directly on Favorites</span></label>
 <label class="row"><input id="favoritePageSortEnabled" type="checkbox"/><span>Show Favorites sorting for loaded cards (observed additions + first-seen)</span></label>
 <p class="hint">Folders use Bot Organizer. Sorting uses loaded cards; old Favorites may not have a reliable added date.</p>
@@ -573,6 +583,7 @@ Testing"></textarea></label>
 <label class="row"><input id="showFavoritesScanButton" type="checkbox"/><span>Show Scan Favorites button</span></label>
 <p class="hint">Scan the selected native list and preserve observed IDs. Collection membership and account completeness are not inferred from a capped list.</p>
 <label class="row"><input id="showFavoriteHistoryButton" type="checkbox"/><span>Show the Favorite history button on the Favorites page</span></label>
+<label class="row"><input id="enableFavoritesCollectionManager" type="checkbox"/><span>Enable Favorites collection manager (sort bots into collections)</span></label>
 <label class="row"><input id="enableFavoritesRecovery" type="checkbox"/><span>Full Favorites (QoL) · recovery and migration</span></label>
 <p class="hint">Official native limits: 2,000 main Favorites, 60 collections and 2,000 bots per collection (120,000 memberships). Open <a href="https://spicychat.ai/favorite-bots#recovered" target="_blank" rel="noopener">Full Favorites (QoL)</a> for saved capacity indicators, collection filters, private backups and reviewed assignment / overflow plans.</p>
 <p class="hint">Copy observed IDs or saved backups into Later and private QoL folders. Native collection assignments require your review; source collection removal and legacy unfavorite queues remain paused on the new layout. Private collection data stays local.</p>
@@ -1144,9 +1155,15 @@ Testing"></textarea></label>
 <div id="ds-feature-panel-translation" data-dsq-feature-panel="translation"></div><div id="ds-feature-panel-generation-profiles" data-dsq-feature-panel="generation-profiles"></div><div id="ds-feature-panel-generation-metadata" data-dsq-feature-panel="generation-metadata"></div><div id="ds-feature-panel-rp-format-repair" data-dsq-feature-panel="rp-format-repair"></div>
 <section class="card">
 <h2>Composer and draft helpers</h2>
-<label class="row"><input id="hideChatPlusButton" type="checkbox"/><span>Hide plus button in chat input</span></label>
+<label class="row"><input id="hideChatPlusButton" type="checkbox"/><span>Hide plus icon in chat input (keep advanced menu)</span></label>
+<p class="hint">Replaces the + icon with a three-dot menu. Image sharing and other advanced tools remain accessible, and Suggest Prompt is unchanged. Turn this off to restore the original + icon.</p>
+<label class="row"><input id="hideChatAdvancedMenu" type="checkbox"/><span>Hide advanced menu completely</span></label>
+<p class="hint">Hides the entire + or three-dot menu, including access to Attach Image, Web Search and Command through that menu. Takes priority over the compact icon setting. The separate OOC and Suggest Prompt buttons are unchanged.</p>
 <label class="row"><input id="hideNativeChatQuickFormatting" type="checkbox"/><span>Hide SpicyChat's formatting shortcut beside Send (* / &quot;)</span></label>
-<label class="row"><input id="hideChatImageButton" type="checkbox"/><span>Hide image generation button</span></label>
+<label class="row"><input id="hideChatImageButton" type="checkbox"/><span>Image generation: menu only (hide composer button)</span></label>
+<p class="hint">Keep Generate image in the + or three-dot advanced menu. Existing image button preferences are retained. Requires the advanced menu to be visible.</p>
+<label class="row"><input id="hideChatImageMenuAction" type="checkbox"/><span>Hide manual image generation in both composer and advanced menu</span></label>
+<p class="hint">Overrides menu-only mode. Attach Image and the separately enabled Auto IMG feature are unaffected.</p>
 <label class="row"><input id="replaceChatImageWithOocButton" type="checkbox"/><span>Show OOC button in the chat input</span></label>
 <p class="hint">The OOC button inserts your selected preset. With one preset it inserts directly; with several you choose one.</p>
 <label class="row"><input id="autoPairAsterisks" type="checkbox"/><span>Automatically add the matching * when typing an asterisk</span></label>
@@ -1392,6 +1409,7 @@ Testing" spellcheck="false"></textarea></label>
 <div id="ds-feature-panel-native-rating-helpers" data-dsq-feature-panel="native-rating-helpers"></div>
 <section class="card" id="characterShortcutsCard">
 <h2>Character shortcuts</h2>
+<label class="row"><input id="chatTopBarPublicLorebook" type="checkbox"/><span>Show public attached Lorebooks in the chat header</span></label>
 <label class="row"><input id="chatTopBarAddLaterButton" type="checkbox"/><span>Show a Later button beside the bot name in chats</span></label>
 <label class="row"><input id="closeChatTabAfterSavingLater" type="checkbox"/><span>Close the current chat tab after saving the bot for Later</span></label>
 <label class="row"><input id="showPerCharacterChatHistory" type="checkbox"/><span>Show a Chats button beside the bot name for this character's saved chat history</span></label>
@@ -1470,6 +1488,7 @@ Testing" spellcheck="false"></textarea></label>
 <label class="row"><input id="lorebookRememberEntrySort" type="checkbox"/><span>Default Lorebook entries to Name sorting and remember the last sort I choose</span></label>
 <label class="row"><input id="lorebookProtectEntryDrafts" type="checkbox"/><span>Protect Lorebook entry drafts from accidental outside clicks and restore newer local drafts</span></label>
 <label class="row"><input id="lorebookEditShortcuts" type="checkbox"/><span>Add Edit Lorebook shortcuts to attached chatbot editors and chats when the attachment is known</span></label>
+<label class="row"><input id="lorebookEntryOrganizer" type="checkbox"/><span>Organize Lorebook entries into colored folders (local QoL only, does not change AI behavior)</span></label>
 <label class="row"><input id="lorebookEntryManager" type="checkbox"/><span>Enable Lorebook entry manager tools</span></label>
 <label class="row"><input id="lorebookMultiEntryWorkspace" type="checkbox"/><span>Allow multiple Lorebook entries to stay open in an editing workspace</span></label>
 <p class="hint">Open several Lorebook entries together for editing. Each saves through SpicyChat’s normal editor.</p>
@@ -1507,6 +1526,11 @@ Testing" spellcheck="false"></textarea></label>
 <label class="row"><input id="lorebookExpandTags" type="checkbox"/><span>Expand collapsed Lorebook tag / keyword lists</span></label>
 <p class="hint">Show all known public Lorebook tags and entry keywords. QoL only expands +N when it has the full list.</p>
 <label class="row"><input id="botTagBulkPaste" type="checkbox"/><span>Add an Insert copied button for chatbot tags</span></label>
+<label class="row"><input id="botEditorQuickNavigation" type="checkbox"/><span>Chatbot editor quick section navigation (create and edit)</span></label>
+<label class="row"><input id="botEditorNavSmooth" type="checkbox"/><span>Use smooth scrolling (respects reduced motion)</span></label>
+<label class="row"><input id="botEditorNavLeft" type="checkbox"/><span>Place editor navigator on the left instead of right</span></label>
+<label class="row"><input id="botEditorNavCounts" type="checkbox"/><span>Show native character limits and missing required fields when available</span></label>
+<p class="hint">Read-only navigation to available native fields. Collapsible on mobile; no editor data is changed or submitted.</p>
 <label class="row"><input id="botEditorSaveActions" type="checkbox"/><span>Add Save &amp; Stay and Save &amp; Chat buttons to the chatbot editor</span></label>
 <label class="row"><input id="botEditorSaveChatNewTab" type="checkbox"/><span>Make Save &amp; Chat open the chat in a new tab and keep the editor available</span></label>
 <label class="row"><input id="enableBotEditorDraftHistory" type="checkbox"/><span>Keep local chatbot-editor draft snapshots with restore controls</span></label>
@@ -1589,6 +1613,22 @@ Testing" spellcheck="false"></textarea></label>
 
 </div>
 
+<div class="tab-page" data-page="for-you"><section class="card" id="personalForYouSettingsCard"><h2>QoL For You (Experimental)</h2><div id="ds-personal-for-you-settings"></div><p class="hint">Profiles, learned preference corrections, reviews and private backups are managed in the live workspace. Open Preferences on QoL For You to review what QoL thinks you like.</p><a class="button-link" href="https://spicychat.ai/" target="_blank" rel="noopener">Open SpicyChat Home / QoL For You</a></section><section class="card" id="sharedScannerCard"><h2>Shared QoL Scanner (Experimental)</h2>
+<p class="hint">Private, account-scoped enrichment for QoL For You, Your Stats, Favorites, Collections and reviews. No native writes or telemetry.</p>
+<p id="dsScanDeviceRole" class="hint"></p><p id="dsScanConnection" role="status">Automatically detecting open SpicyChat tabs…</p><button type="button" id="dsScanConnect">Refresh account detection</button>
+<label>Operating mode <select id="dsScanMode"><option value="disabled">Disabled — use saved/synced results</option><option value="manual">Manual only</option><option value="idle">Idle only (30 min)</option><option value="background">Low-resource background</option><option value="custom">Custom idle / resource budget</option></select></label>
+<div id="dsScanCustom" hidden><label>Idle minutes <input id="dsScanIdleMinutes" type="number" min="1" max="60" value="30"></label><label>Requests per slice <input id="dsScanBudget" type="number" min="4" max="24" value="12"></label></div>
+<h3>Scan tasks</h3>
+<label class="row"><input type="checkbox" id="dsScanInventory">Conversation inventory &amp; usage evidence (no message contents)</label>
+<label class="row"><input type="checkbox" id="dsScanFavorites">Native Favorites backup</label>
+<label class="row"><input type="checkbox" id="dsScanCollections">Native Collection membership</label>
+<label class="row"><input type="checkbox" id="dsScanLocal">Existing reviews &amp; local blocking evidence</label>
+<label class="row"><input type="checkbox" id="dsScanMetadata">Missing / stale public chatbot metadata</label>
+<label class="row"><input type="checkbox" id="dsScanHistory">Deep history recovery for Your Stats (optional; downloads message histories)</label>
+<p class="hint">Complete enrichment scans every lightweight task and includes deep history only when you explicitly check it. Manual scans continue in short batches while you use SpicyChat. To share enrichment automatically, open Account &amp; Sync → Private scanner sync and choose a device preset. A receive-only device uses synced data without scanning. Large scans resume in bounded slices. Public metadata checks use the native public index, never private data sent to Archive.</p>
+<div class="actions"><button type="button" id="dsScanQuick">Quick onboarding</button><button type="button" id="dsScanStaged">Queue quick → light → deep</button><button type="button" id="dsScanSelected">Scan selected now</button><button type="button" id="dsScanComplete">Complete enrichment scan</button><button type="button" id="dsScanPause">Pause</button><button type="button" id="dsScanResume">Resume</button><button type="button" id="dsScanCancel">Cancel</button></div>
+<p id="dsScanStatus" role="status">No scanner run started.</p><div id="dsScanProgress"></div>
+<p class="hint">Settings save automatically. A live native account is verified again before requests. Lightweight manual scans continue while you chat; deep history yields to generation, and all scans yield to Research Export and protected tabs.</p><a class="button-link" href="your-stats.html#idle" target="_blank" rel="noopener">View detailed statistics and recovered histories</a></section></div>
 <div class="tab-page" data-page="blocking"><p class="page-intro">Discovery filters, bot blocking and dislikes, recommendation helpers, listing refill, language cleanup, and Not Interested entries.</p>
 <section class="card">
 <h2>Card filters</h2>
@@ -1912,6 +1952,18 @@ step sister" spellcheck="false"></textarea></label>
 </div>
 
 </div>
+<section class="card" id="accountSyncScannerCard"><h3>Private scanner sync (Experimental)</h3>
+<p class="hint">Choose what this device does. Set your PC to scan and share, and your phone to receive only. This is independent of normal settings and list sync.</p>
+<p id="accountSyncScannerAccount" class="hint" role="status">Checking verified SpicyChat account…</p>
+<label>Shared scanner passphrase (once per device) <input type="password" id="accountSyncScannerPass" autocomplete="new-password" placeholder="At least 12 characters" maxlength="1024"/></label>
+<p class="hint">Use the same passphrase on each linked device. Only a non-exportable encryption key is saved in this browser. Nothing is sent to Archive, and raw conversation/message contents are not shared.</p>
+<label>Check for scanner updates <select id="accountSyncScannerInterval"><option value="5">Every 5 minutes</option><option value="15" selected>Every 15 minutes</option><option value="30">Every 30 minutes</option><option value="60">Every hour</option><option value="180">Every 3 hours</option><option value="720">Every 12 hours</option></select></label>
+<label><input type="checkbox" id="accountSyncPersonaCorrections"/> Sync private Persona history corrections</label><p class="hint">Optional. Uses the scanner encryption passphrase and this device’s sharing direction. Receive-only devices never upload corrections. Reset corrections also sync.</p>
+<div class="button-row" id="accountSyncScannerPresets"><button type="button" data-scanner-role="producer">PC: scan + share</button><button type="button" data-scanner-role="receiver">Phone: receive only</button><button type="button" data-scanner-role="both">Scan + receive + share</button><button type="button" data-scanner-role="local">Scan locally only</button><button type="button" data-scanner-role="off">Disable scanner + sharing</button></div>
+<p class="hint">Presets apply immediately to this device only. Sharing devices upload after lightweight results settle and again when optional deep scans finish; receive-only devices do not run scanner jobs or upload results. Local results are kept when disabled.</p>
+<div class="button-row"><button type="button" id="accountSyncScannerSave">Apply sync preferences / unlock again</button><button type="button" id="accountSyncScannerNow">Sync scanner now</button><button type="button" id="accountSyncScannerRefresh">Refresh status</button></div>
+<p id="accountSyncScannerMode" class="hint" role="status"></p><p id="accountSyncScannerStatus" class="hint" role="status" aria-live="polite"></p>
+</section>
 <div class="sub-card" id="accountSyncDevicesCard">
 <div class="account-sync-section-head"><div><h3>Linked devices</h3><p class="hint">Other linked devices can be revoked here. Last seen is not proof that a device downloaded the latest lists. The current browser can be disconnected locally without deleting its settings.</p></div><button id="accountSyncRefreshDevices" type="button">Refresh</button></div>
 <div id="accountSyncDevices"><p class="hint">Link an account to see devices.</p></div>
@@ -2062,6 +2114,7 @@ step sister" spellcheck="false"></textarea></label>
 <label class="row"><input data-export-scope="botArchive" type="checkbox"/><span>Saved bot copies <span class="hint" data-export-count-for="botArchive"></span></span></label>
 <label class="row"><input data-export-scope="lorebookStatus" type="checkbox"/><span>Lorebook Status / recovery history <span class="hint" data-export-count-for="lorebookStatus"></span></span></label>
 <label class="row"><input data-export-scope="lorebookBackups" type="checkbox"/><span>Lorebook backups <span class="hint" data-export-count-for="lorebookBackups"></span></span></label>
+<label class="row"><input data-export-scope="lorebookEntryOrganization" type="checkbox"/><span>Lorebook entry folders <span class="hint" data-export-count-for="lorebookEntryOrganization"></span></span></label>
 <label class="row"><input data-export-scope="chatbotLorebookLinks" type="checkbox"/><span>Chatbot ↔ Lorebook links <span class="hint" data-export-count-for="chatbotLorebookLinks"></span></span></label>
 <label class="row"><input data-export-scope="savedTextSnippets" type="checkbox"/><span>Saved snippets <span class="hint" data-export-count-for="savedTextSnippets"></span></span></label>
 <label class="row"><input data-export-scope="contextKeeperData" type="checkbox"/><span>Context Keeper <span class="hint" data-export-count-for="contextKeeperData"></span></span></label>

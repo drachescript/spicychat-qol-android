@@ -28,9 +28,9 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
   function chatTopBarWanted(settings) {
     return anySetting(settings, [
-      "showChatTopBarTools", "keepChatHeaderVisibleWhileTyping", "chatTopBarInlineCreator", "chatTopBarAddLaterButton",
+      "showChatTopBarTools", "keepChatHeaderVisibleWhileTyping", "chatTopBarInlineCreator", "chatTopBarAddLaterButton", "chatTopBarPublicLorebook",
       "showPerCharacterChatHistory", "showQuickNewChatButton", "chatAlwaysShowProfileLink",
-      "chatJumpToStartShortcut", "chatOpenWindowShortcut", "chatGenerationSettingsShortcut", "showChatExportButton", "showChatCopyButton", "hideChatTopBarRatingButton", "hideChatReplyRatingButton", "hideChatPlayingAsPersona",
+      "chatJumpToStartShortcut", "chatOpenWindowShortcut", "chatGenerationSettingsShortcut", "showChatExportButton", "showChatCopyButton", "showChatSummaryButton", "hideChatTopBarRatingButton", "hideChatReplyRatingButton", "hideChatPlayingAsPersona",
       "hideChatTopBarModelButton", "hideChatTopBarContextDot", "hideChatDropdownVoiceUpsell",
       "hideChatDropdownMemoryItem"
     ]);
@@ -38,7 +38,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
   function composerWanted(settings) {
     return anySetting(settings, [
-      "hideChatPlusButton", "hideNativeChatQuickFormatting", "hideChatImageButton", "replaceChatImageWithOocButton",
+      "hideChatPlusButton", "hideChatAdvancedMenu", "hideNativeChatQuickFormatting", "hideChatImageButton", "hideChatImageMenuAction", "replaceChatImageWithOocButton",
       "autoPairAsterisks", "hideChatVoiceButton", "hideUnlockCustomVoices"
     ]);
   }
@@ -83,7 +83,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   function personaToolsWanted(settings) {
-    return /^\/personas\/?$/.test(location.pathname) || anySetting(settings, ["autoAcceptPersonaChange", "savePersonasFromPages", "keepLocalPersonaCopies", "expandPersonaDescriptions", "enablePersonaOrganizer", "showPersonaQuickSwitch", "enableAutoPersonaAssignment"]);
+    return /^\/personas(?:\/?$|\/edit\/)/.test(location.pathname) || anySetting(settings, ["autoAcceptPersonaChange", "savePersonasFromPages", "keepLocalPersonaCopies", "expandPersonaDescriptions", "enablePersonaOrganizer", "showPersonaQuickSwitch", "enableAutoPersonaAssignment"]);
   }
 
   function memoryManagerWanted(settings) {

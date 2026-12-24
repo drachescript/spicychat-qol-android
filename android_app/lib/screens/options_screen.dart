@@ -1,4 +1,5 @@
 import '../services/android_compatibility_registry.dart';
+import '../services/android_private_sync_vault.dart';
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
@@ -290,6 +291,17 @@ class _OptionsScreenState extends State<OptionsScreen> {
     }
 
     register(
+      handlerName: 'androidPrivateSyncVault',
+      callback: (args) async {
+        if (!_documentCurrent || !const {'0.3.32','0.3.33'}.contains(widget.extensionVersion) || args.isEmpty) return {'ok':false};
+        try {
+          final account = await widget.onSendMainTabMessage({'type':'DSQ_ANDROID_PRIVATE_SCOPE'});
+          return await AndroidPrivateSyncVault.request(args.first, settingsService, account is String ? account : null, () => _documentCurrent);
+        } catch (_) { return {'ok':false}; }
+      },
+    );
+
+    register(
       handlerName: 'optionsStorageGet',
       callback: (args) async {
         // DS_ANDROID_031_RELIABILITY_V1: measure native execution, not JS wait.
@@ -421,7 +433,15 @@ class _OptionsScreenState extends State<OptionsScreen> {
             expected, payload, isCurrent: () => _documentCurrent,
           ));
           return {'ok': true, 'changes': changes};
-        } catch (_) { return {'ok': false, 'error': 'cloud-list-write-unconfirmed'}; }
+        } catch (error) {
+          final message = error is StateError ? error.message : '';
+          final code = message == 'Cloud list changed; retry from authoritative storage'
+              ? 'cloud-storage-conflict'
+              : message.startsWith('Large saved-list shrink quarantined')
+                  ? 'cloud-list-quarantined'
+                  : 'cloud-list-write-unconfirmed';
+          return {'ok': false, 'error': code};
+        }
       },
     );
     register(

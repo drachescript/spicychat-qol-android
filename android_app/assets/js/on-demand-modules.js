@@ -126,9 +126,9 @@ if (!window.__DSQ_TAB_GATE__?.paused) (() => {
   // The source module installs no work until its ordinary pass invokes it.
   const CHAT_TOP_BAR = Object.freeze([
     "showChatTopBarTools", "keepChatHeaderVisibleWhileTyping", "chatTopBarInlineCreator",
-    "chatTopBarAddLaterButton", "showPerCharacterChatHistory", "showQuickNewChatButton",
+    "chatTopBarAddLaterButton", "chatTopBarPublicLorebook", "showPerCharacterChatHistory", "showQuickNewChatButton",
     "chatAlwaysShowProfileLink", "chatJumpToStartShortcut", "chatOpenWindowShortcut",
-    "chatGenerationSettingsShortcut", "showChatExportButton", "showChatCopyButton", "hideChatTopBarRatingButton", "hideChatReplyRatingButton", "hideChatPlayingAsPersona",
+    "chatGenerationSettingsShortcut", "showChatExportButton", "showChatCopyButton", "showChatSummaryButton", "hideChatTopBarRatingButton", "hideChatReplyRatingButton", "hideChatPlayingAsPersona",
     "hideChatTopBarModelButton", "hideChatTopBarContextDot", "hideChatDropdownVoiceUpsell",
     "hideChatDropdownMemoryItem", "hideUnlockCustomVoices"
   ]);
@@ -323,7 +323,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) (() => {
     add("pagination-tools", listingOrProfile);
     // Local link collection only needs image cards, not chat/Settings startup.
     add("report-link-collector", settings.enableReportLinkCollector === true && REPORT_LISTING.test(path));
-    add("bot-editor-actions", botEditor && s.botEditorSaveActions === true);
+    add("bot-editor-actions", botEditor && (s.botEditorSaveActions === true || s.botEditorQuickNavigation === true));
     add("bot-editor-memory", botEditor || myCreations);
     // Keep these independent feature engines out of every page's eager
     // content-script graph. Their DS methods are installed before the normal
@@ -358,7 +358,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) (() => {
     add("memory-packs",memory);
     add("context-keeper",chat && settings.enableContextKeeper === true);
     add("creation-audit",(myCreations||botEditor) && settings.enableCreationAudit === true);
-    add("favorites-recovery",FAV.test(path) && settings.enableFavoritesRecovery === true);
+    add("favorites-recovery",FAV.test(path) && (settings.enableFavoritesRecovery === true || settings.enableFavoritesCollectionManager === true));
     // Include manual export helper tabs even when the regular editor tools are
     // disabled; they are a separate explicit user-initiated operation.
     const params = startupParams;
@@ -366,7 +366,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) (() => {
     add("lorebook-backup",(lorebookEditor && any(settings,["lorebookBackupToolsEnabled","lorebookBackupsEnabled"])) ||
       params.has("dsQolLorebookExport") || params.has("dsQolLorebookBackupWorker"));
     add("my-creations-backup",myCreations && any(settings,["enableMyCreationsBulkBackup","enableAccountMigrationAssistant"]));
-    add("chat-export",chat && any(settings,["showChatExportButton", "showChatCopyButton","showQuickPanel","enableCommandPalette","showChatTopBarTools"]));
+    add("chat-export",chat && any(settings,["showChatExportButton", "showChatCopyButton", "showChatSummaryButton","showQuickPanel","enableCommandPalette","showChatTopBarTools"]));
     add("persona-full-backup",PERSONAS.test(path) && settings.personaFullBackupEnabled === true);
     add("profile-export",(PROFILES.test(path) || /^\/(?:[a-z]{2}\/)?group\/[0-9a-f-]{36}\/?$/i.test(path)) && settings.enableProfileExport === true);
     add("creator-writing-assistant",(botEditor||lorebookEditor) && settings.enableCreatorWritingAssistant === true);
@@ -405,7 +405,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) (() => {
     add("creator-moderation-warnings", creatorWarnings);
     add("lorebook-moderation-review", lorebookEditor && settings.creatorModerationWarnings === true);
     const lorebookWorkflow = any(settings, ["lorebookDefaultEntriesTab", "lorebookRememberEntrySort",
-      "lorebookProtectEntryDrafts", "lorebookEditShortcuts", "lorebookEntryManager"]);
+      "lorebookProtectEntryDrafts", "lorebookEditShortcuts", "lorebookEntryManager", "lorebookEntryOrganizer"]);
     // Full-entry exports call a workflow helper even when editor UI is off.
     add("lorebook-workflow", (lorebookEditor && (lorebookWorkflow ||
       settings.lorebookBackupToolsEnabled || settings.lorebookBackupsEnabled)) ||

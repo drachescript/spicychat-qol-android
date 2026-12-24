@@ -127,6 +127,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Native model scope fixtures failed" }
           node android_app/tools/android_optional_loader_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/on-demand-modules.js
           if ($LASTEXITCODE -ne 0) { throw "Native optional loader fixtures failed" }
+          node android_app/tools/android_stability_fixtures.js android_app/assets/js/chat-export.js android_app/assets/js/bridge.js
+          if ($LASTEXITCODE -ne 0) { throw "Android stability fixtures failed" }
 
       - name: Verify development release reservations
         run: python -m unittest discover -s tools -p test_development_release.py -v

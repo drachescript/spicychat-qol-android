@@ -452,7 +452,7 @@ if ($ContentScripts -contains 'content/on-demand-modules.js') {
     try {
         $LoaderBlob = [System.BitConverter]::ToString($LoaderSha.ComputeHash([byte[]]($LoaderHeader + $LoaderBytes))).Replace('-', '').ToLowerInvariant()
     } finally { $LoaderSha.Dispose() }
-    $ReviewedLoader = $LoaderBlob -in @('48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3', '7d7e76a8cf321e1217b8ead56eafb5babde33c6e') -and
+    $ReviewedLoader = $LoaderBlob -in @('48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3', '7d7e76a8cf321e1217b8ead56eafb5babde33c6e', '904f0138aad4285b05133553156d5d88edb9ac0f','752aa63f8caa139f10dc58bfda71c0a1fcdd5721','42e7c6349117622b093499eed787f1c49f11d109', 'f9e7f80cd7594023c58de33476f4a7cac82ca1db') -and
         $LoaderSource.Contains('      return import(chrome.runtime.getURL(path)).then(() => true);') -and
         $BundleSource.Contains($LoaderBlob)
     if ((-not $LoaderSource.Contains($ImportAnchor) -and -not $ReviewedLoader) -or

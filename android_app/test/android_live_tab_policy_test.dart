@@ -23,6 +23,23 @@ void main() {
     expect(AndroidLiveTabPolicy.allowsBackgroundRuntime('DS_SCT_MANAGED','record'),isFalse);
     expect(AndroidLiveTabPolicy.allowsBackgroundRuntime('DS_LARGE_STORAGE_SET',null),isFalse);
   });
+  test('real export progress renews a short lease; stalled or ended work expires', () {
+    final work=AndroidLiveTabWork();
+    const id='01234567-89ab-cdef-0123-456789abcdef';
+    const other='01234567-89ab-cdef-0123-456789abcdee';
+    work.exportProgress(id,'start',100);
+    work.exportProgress(other,'touch',110000);
+    expect(work.exportBusy(120100),isFalse);
+    work.exportProgress(id,'touch',130000);
+    expect(work.exportBusy(249999),isTrue);
+    expect(work.exportBusy(250000),isFalse);
+    work.exportProgress(id,'touch',251000);
+    work.exportProgress(id,'end',252000);
+    expect(work.exportBusy(252001),isFalse);
+    work.exportProgress(id,'start',253000);
+    work.clearExportProgress();
+    expect(work.exportBusy(253001),isFalse);
+  });
   test('observations are bounded, deduplicated and never generate a request', () {
     final work=AndroidLiveTabWork();
     const id='01234567-89ab-cdef-0123-456789abcdef';

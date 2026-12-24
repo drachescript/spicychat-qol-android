@@ -160,8 +160,8 @@ class AndroidTabsService extends ChangeNotifier {
     final uri = Uri.tryParse(raw);
     if (uri == null || !isSpicyChatUrl(raw)) return false;
     final parts = uri.pathSegments;
-    final index = parts.isNotEmpty && RegExp(r'^[a-z]{2}$', caseSensitive: false).hasMatch(parts.first) ? 1 : 0;
-    return parts.length > index && parts[index] == 'chat';
+    final index = parts.isNotEmpty && RegExp(r'^[a-z]{2}(?:-[a-z]{2})?$', caseSensitive: false).hasMatch(parts.first) ? 1 : 0;
+    return parts.length >= index + 2 && parts.length <= index + 3 && parts[index] == 'chat';
   }
 
   static String normalizedRoute(String raw) {
@@ -177,8 +177,8 @@ class AndroidTabsService extends ChangeNotifier {
     final parts = uri.pathSegments;
     final index = parts.first == 'chat' ? 0 : 1;
     final identity = <String>[];
-    if (parts.length > index + 1 && parts[index + 1].isNotEmpty) identity.add(parts[index + 1]);
-    if (parts.length > index + 2 && parts[index + 2].isNotEmpty) identity.add(parts[index + 2]);
+    if (parts.length > index + 1 && parts[index + 1].isNotEmpty) identity.add(parts[index + 1].toLowerCase());
+    if (parts.length > index + 2 && parts[index + 2].isNotEmpty) identity.add(parts[index + 2].toLowerCase());
     return identity;
   }
 
@@ -188,11 +188,9 @@ class AndroidTabsService extends ChangeNotifier {
     if (aa.isEmpty || bb.isEmpty) return false;
     if (aa.first != bb.first) return false;
 
-    // A temporary /chat/<bot> route can become the full conversation route
-    // after navigation. It is safe to match a temporary tab to a resolved
-    // conversation, but not to collapse two already-resolved conversations.
-    if (aa.length == 1 || bb.length == 1) return true;
-    return aa[1] == bb[1];
+    // Equality is not a wildcard. Only a directed active navigation may
+    // resolve a temporary bot route into a saved conversation.
+    return aa.length == bb.length && (aa.length == 1 || aa[1] == bb[1]);
   }
 
   // Exact route, same resolved conversation, or a temporary route resolving
@@ -200,8 +198,9 @@ class AndroidTabsService extends ChangeNotifier {
   static bool matchesTargetRoute(String target, String actual) {
     if (!isSpicyChatUrl(target) || !isSpicyChatUrl(actual)) return false;
     if (normalizedRoute(target) == normalizedRoute(actual)) return true;
-    if (!sameChat(target, actual)) return false;
-    return !_hasConversationId(target) || _hasConversationId(actual);
+    if (sameChat(target, actual)) return true;
+    final a = _chatIdentityParts(target), b = _chatIdentityParts(actual);
+    return a.length == 1 && b.length == 2 && a.first == b.first;
   }
 
   static bool isResolvedChat(String raw) => isChatUrl(raw) && _hasConversationId(raw);
@@ -452,7 +451,9 @@ class AndroidTabsService extends ChangeNotifier {
     if (!_enabled || !isSpicyChatUrl(url)) return;
 
     if (isChatUrl(url)) {
-      final existing = _findChat(url);
+      final current = activeTab;
+      final existing = _findChat(url) ??
+          (current != null && !current.isHome && matchesTargetRoute(current.url, url) ? current : null);
       if (existing != null) {
         if (existing.url != normalizedRoute(url)) {
           existing.messageAnchor = null;
@@ -517,7 +518,9 @@ class AndroidTabsService extends ChangeNotifier {
 
     if (previousActive != null &&
         isSpicyChatUrl(previousUrl) &&
-        previousUrl != newUrl) {
+        previousUrl != newUrl &&
+        (previousActive.isHome ? !isChatUrl(previousUrl) :
+          matchesTargetRoute(previousActive.url, previousUrl))) {
       previousActive.url = normalizedRoute(previousUrl);
       previousActive.scrollY = previousScrollY;
       previousActive.lastUsedAtMs = DateTime.now().millisecondsSinceEpoch;
@@ -531,9 +534,19 @@ class AndroidTabsService extends ChangeNotifier {
       final activeHasConversation = previousActive != null &&
           _hasConversationId(previousActive.url);
 
-      if (previousActive != null &&
+      final exact = _findChat(newUrl);
+      if (exact != null && exact != previousActive) {
+        target = exact;
+        // Retire only the active unresolved placeholder when it resolves into
+        // an already-saved conversation. Never replace that saved identity.
+        if (previousActive != null && !previousActive.isHome &&
+            !activeHasConversation && incomingHasConversation &&
+            matchesTargetRoute(previousActive.url, newUrl)) {
+          _tabs.remove(previousActive);
+        }
+      } else if (previousActive != null &&
           !previousActive.isHome &&
-          sameChat(previousActive.url, newUrl) &&
+          matchesTargetRoute(previousActive.url, newUrl) &&
           // Going from a resolved conversation back to /chat/<bot> may be
           // the start of a different conversation. Keep the old tab intact
           // and create a temporary tab instead.
@@ -590,7 +603,8 @@ class AndroidTabsService extends ChangeNotifier {
     }
     final tab = activeTab;
     if (tab == null || (expectedTabId != null && tab.id != expectedTabId) ||
-        !isSpicyChatUrl(url)) {
+        !isSpicyChatUrl(url) ||
+        (tab.isHome ? isChatUrl(url) : !sameChat(tab.url, url))) {
       return;
     }
 

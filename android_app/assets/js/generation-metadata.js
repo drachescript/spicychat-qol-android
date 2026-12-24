@@ -19,6 +19,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   let records = {};
   let loadPromise = null;
   let saveTimer = null;
+  let displaySaveFailures = 0;
   let metadataRetryTimers = [];
   let initializedRoute = "";
   let lastDisplaySignature = "";
@@ -246,11 +247,13 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     });
   }
   function scheduleSave() {
-    if (!pendingRecords.size) return;
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(flushPending,350);
+    if (!pendingRecords.size || saveTimer!==null) return;
+    // Do not debounce indefinitely while history events keep arriving.
+    saveTimer = setTimeout(flushPending,displaySaveFailures?Math.min(5000,350*2**displaySaveFailures):350);
   }
   async function flushPending() {
+    if(saveTimer!==null)clearTimeout(saveTimer);
+    saveTimer=null;
     if(saving||!pendingRecords.size)return;
     saving=true;
     try{
@@ -258,14 +261,16 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       const sentAt=performance.now();
       const result=await sendPatch(batch);
       window.__DSQ_REPORT_MODEL_STORAGE__?.(result,"display",batch.length,performance.now()-sentAt);
-      if(result?.ok){
+      if(result?.ok&&!result.cacheError){
+        displaySaveFailures=0;
         for(const row of batch)if(pendingRecords.get(row.id)===row)pendingRecords.delete(row.id);
         compactRecords();
-        if(pendingRecords.size)scheduleSave();
       }else{
-        // No stale whole-cache fallback. Retry on a future observed event only.
+        // Keep the batch on a cache failure; durable evidence is independent.
+        // Limit automatic retries; subsequent observations can re-arm the lane.
+        displaySaveFailures=Math.min(3,displaySaveFailures+1);
       }
-    }finally{saving=false;}
+    }finally{saving=false;if(pendingRecords.size&&displaySaveFailures<3)scheduleSave();}
   }
 
   function mergeRecord(value) {
@@ -657,6 +662,9 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       removeContextWarning();
     }
     const info=contextUsage(settings);
+    const diagnostic={nativeCapacity:info.nativeLimit,generationCapacity:info.generationLimit,promptTokens:info.promptTokens,responseReserve:info.outputReserve,measuredHistoryTokens:info.historyTokens,measuredMessages:info.historyMessages,capacityChanged:info.capacityChanged};
+    const signature=JSON.stringify(diagnostic);
+    if(contextWarningState.diagnosticSignature!==signature){contextWarningState.diagnosticSignature=signature;DS.trace?.('generation-metadata').event('context-capacity',diagnostic);}
     const red=Math.min(99,Math.max(50,Number(settings.contextWarningThreshold)||85));
     const yellow=Math.min(red-1,Math.max(1,Number(settings.contextMeterYellowThreshold)||70));
     const mobile=window.matchMedia?.('(max-width: 760px), (pointer: coarse)')?.matches ?? window.innerWidth<=760;
@@ -693,7 +701,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     const observed=info.observationTime?new Date(info.observationTime).toLocaleString():'Unavailable';
     const warningText=[thresholdWarning?`Last observed context ${ratio}${info.outputReserve===null?' (prompt only)':''}. Older messages may be omitted.`:'',evidenceWarning?(reason==='capacity changed'?'Current capacity differs from the last generation; ratio unavailable.':'Sampled history alone exceeds the capacity; not all history can fit.'):''].filter(Boolean).join(' ');
     const label=mode==='tokens'?`Last context ${format(info.used)} / ${format(info.limit)}${info.used!==null&&info.outputReserve===null?' (prompt only)':''}`:mode==='icon'?'':`Last context ${ratio}${info.percent!==null&&info.outputReserve===null?' (prompt only)':''}`;
-    const detail=[`Context capacity: ${format(info.limit)} (${source})`,`Captured prompt tokens: ${format(info.promptTokens)}`,`Last requested response reserve: ${format(info.outputReserve)}`,`Available after prompt and reserve: ${format(info.remaining)}`,`Last observed reply: ${observed}`,`Sampled active-chain message tokens: ${info.historyTokens===null?'Unavailable':'~'+format(info.historyTokens)} (${info.historyMessages} measured messages; partial history, not inference usage)`,info.capacityChanged?`Last generation capacity: ${format(info.generationLimit)}; current capacity differs.`:'','Saved Memories are separate. Exact recalled Memories, message cutoff, and assembled definition/Lorebook/Rulebook contributions are not reported.','A captured ratio describes the last observed generation, not current model/Persona settings or the next prompt.'].filter(Boolean).join('\n');
+    const detail=[`Context capacity: ${format(info.limit)} (${source})`,`Captured prompt tokens: ${format(info.promptTokens)}`,`Last requested response reserve: ${format(info.outputReserve)}`,`Available after prompt and reserve: ${format(info.remaining)}`,`Last observed reply: ${observed}`,`Sampled active-chain message tokens: ${info.historyTokens===null?'Unavailable':'~'+format(info.historyTokens)} (${info.historyMessages} measured messages; partial history, not inference usage)`,`Native displayed capacity: ${format(info.nativeLimit)}; last generation capacity: ${format(info.generationLimit)}${info.capacityChanged?" (different capacities)":"."}`,'Saved Memories are separate. Exact recalled Memories, message cutoff, and assembled definition/Lorebook/Rulebook contributions are not reported.','A captured ratio describes the last observed generation, not current model/Persona settings or the next prompt.'].filter(Boolean).join('\n');
     const text=(selector,value)=>{const el=bar.querySelector(selector);if(el.textContent!==value)el.textContent=value;};
     text('.ds-context-meter-label',label);text('.ds-context-meter-breakdown-text',detail);text('.ds-context-window-warning-text',warningText);
     const summary=bar.querySelector('summary');const tooltip=`Context ${ratio} · ${source} · last observed ${observed}`;

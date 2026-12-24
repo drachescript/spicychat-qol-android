@@ -10,11 +10,16 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if (location.href === DS.state.lastUrl) return false;
     const routeCheckStartedAt = performance.now();
 
+    const previousPaginationUrl=DS.state.lastUrl;
     DS.state.lastUrl = location.href;
+    DS.handleListingPaginationRouteChange?.(previousPaginationUrl);
+    DS.closeChatSummary?.();
     DS.cancelLocalConfirmation?.();
     DS.handleChatSearchRouteChange?.();
     DS.syncAdaptiveTabLifecycle?.("route-change");
     DS.state.routeWorkEpoch = Number(DS.state.routeWorkEpoch || 0) + 1;
+    DS.handleChatExportRouteChange?.();
+    DS.releasePersonaEditorTitle?.();
     clearTimeout(DS.state.androidOptionalChatSettleTimer); DS.state.androidOptionalChatSettleTimer=0; DS.state.androidOptionalChatStepTimes={};
     DS.cancelObsoleteArchiveRouteWork?.();
     DS.cancelObsoleteAnimationWork?.();
