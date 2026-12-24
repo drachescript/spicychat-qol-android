@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/services/android_release_channel.dart';
+import 'package:spicychat_qol_app/services/android_release_channel.dart';
 
 Map<String, dynamic> metadata({bool dev = true, int code = 161}) {
   final version = dev ? '0.2.0-dev.1' : '0.1.81';

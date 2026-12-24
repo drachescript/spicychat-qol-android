@@ -24,11 +24,11 @@ void main() {
       final registry = OfficialExtensionRegistry.parse(
           File('test/fixtures/official_extension_registry.json').readAsBytesSync());
       final fresh = ExtensionCatalogueSnapshot(registry, now, fresh: true);
-      Future<StagedExtensionPackage> stage(String version, String letter) async {
+      Future<StagedExtensionPackage> stage(String version, String letter, {List<String> permissions = const ['storage.local']}) async {
         final code = utf8.encode('console.log("$version");');
         final raw = utf8.encode(jsonEncode({
           'schemaVersion':1,'repository':'test/package','repositoryId':42,
-          'version':version,'hostApi':1,'permissions':['storage.local'],
+          'version':version,'hostApi':1,'permissions':permissions,
           'files':[{'path':'main.js','bytes':code.length,'sha256':sha256.convert(code).toString()}],
           'contentScripts':['main.js'],'styles':[],
         }));
@@ -89,6 +89,20 @@ void main() {
       expect(removed.inventory.entries.single.sourceApproved,false);
       expect(removed.inventory.due(now),isEmpty);
       expect((await data.load()).values['preserve'],true);
+      final noGrants = await stage('1.2.0','c',permissions: const []);
+      final installed = await install(removed,noGrants);
+      expect(installed.inventory.entries.single.enabled,false);
+      final runtime = await store.readRuntimeScript(repo,noGrants.manifest.identity,
+          hostApi:1,supportedPermissions:const {});
+      expect(runtime,contains('console.log("1.2.0")'));
+      final active = await store.setEnabled(expected:installed,repository:repo,enabled:true);
+      expect(active.inventory.entries.single.enabled,true);
+      await expectLater(store.setEnabled(expected:installed,repository:repo,enabled:false),
+          throwsStateError);
+      final inactive = await store.setEnabled(expected:active,repository:repo,enabled:false);
+      expect(inactive.inventory.entries.single.enabled,false);
+      await expectLater(store.readRuntimeScript(repo,a.manifest.identity,
+          hostApi:1,supportedPermissions:const {}),throwsFormatException);
     } finally { await root.delete(recursive:true); }
   });
 }

@@ -82,7 +82,7 @@ void main() {
       raw.replaceFirst('"minimumAndroidSdk": null',
           '"minimumAndroidSdk": null, "minimumAndroidSdk": null'),
       '$raw true',
-      '{"x":' + List.filled(18, '[').join() + '0' + List.filled(18, ']').join() + '}',
+      '{"x":${List.filled(18, '[').join()}0${List.filled(18, ']').join()}}',
     ]) {
       expect(() => OfficialExtensionRegistry.parse(utf8.encode(value)), throwsFormatException);
     }

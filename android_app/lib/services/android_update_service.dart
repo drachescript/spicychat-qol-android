@@ -90,7 +90,7 @@ class AndroidUpdateService extends ChangeNotifier {
   bool _installing = false;
   bool get busy => _checking || _downloading || _changingChannel || _installing;
   String get _channelLastCheckedKey => _channel == AndroidReleaseChannel.stable
-      ? _lastCheckedKey : _lastCheckedKey + '_development';
+      ? _lastCheckedKey : '${_lastCheckedKey}_development';
   String? _downloadedHash;
   String? _downloadedTag;
 
@@ -333,7 +333,7 @@ class AndroidUpdateService extends ChangeNotifier {
       _latest = AndroidUpdateInfo(
         versionName: candidate.versionName, versionCode: candidate.versionCode,
         tag: candidate.tag,
-        releaseUrl: AndroidChannelArtifact.repository + '/releases/tag/' + candidate.tag,
+        releaseUrl: '${AndroidChannelArtifact.repository}/releases/tag/${candidate.tag}',
         apkUrl: candidate.apkUrl, sha256: candidate.sha256,
         source: candidate.isReturnBuild ? 'verified stable return feed' : 'development feed',
       );

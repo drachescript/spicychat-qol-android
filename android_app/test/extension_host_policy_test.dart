@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/services/extension_host_policy.dart';
+import 'package:spicychat_qol_app/services/extension_host_policy.dart';
 
 void main() {
   test('repository identity and explicit HTTPS source', () {

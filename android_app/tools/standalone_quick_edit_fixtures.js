@@ -58,3 +58,47 @@ assert.equal(storage.readStore().length,6);
 map.set('test',JSON.stringify([{id:currentId,kind:'draft',value:'old',at:Date.now()-7*3600000}]));
 assert.equal(storage.read('draft'),undefined);
 console.log('Standalone bounded recovery storage fixtures passed');
+
+// Exercise exact card matching without an actual conversation or network.
+const blocker = fs.readFileSync('android_app/assets/native/standalone-blocking.js', 'utf8');
+const start = blocker.indexOf('  const mark =');
+const end = blocker.indexOf('  const apply =');
+assert(start >= 0 && end > start);
+const botId = '12345678-1234-1234-1234-123456789abc';
+const other = '87654321-4321-4321-4321-cba987654321';
+const locationBlock = {origin:'https://spicychat.ai',pathname:'/home'};
+const config = {ids:[botId],names:['blocked name'],tags:['fantasy'],creators:['blockedcreator'],words:['blocked phrase']};
+const check = vm.runInNewContext(blocker.slice(start,end)+'\n({matches,bot})',
+  {config,location:locationBlock,URL,Set});
+function card(id,{text='',creator='',tag='',name='',second=null}={}) {
+  const anchors=[{getAttribute:()=>'/chat/'+id}];
+  if(second) anchors.push({getAttribute:()=>'/chat/'+second});
+  return {
+    matches:()=>false,textContent:text,
+    querySelector:()=>name?{textContent:name,getAttribute:()=>null}:null,
+    querySelectorAll:selector=>selector==='a[href]'?anchors:
+      selector.includes('creator')&&creator?[{getAttribute:()=>'/creator/'+creator}]:
+      selector.includes('Tag')&&tag?[{textContent:tag}]:[]
+  };
+}
+assert(check.matches(card(botId)));
+assert(!check.matches(card(other)));
+assert(check.matches(card(other,{name:'Blocked Name'})));
+assert(check.matches(card(other,{creator:'blockedcreator'})));
+assert(check.matches(card(other,{tag:'Fantasy'})));
+assert(check.matches(card(other,{text:'A blocked phrase'})));
+assert(!check.matches(card(botId,{second:other})));
+locationBlock.pathname='/chat/'+botId;
+assert(!check.matches(card(botId)));
+new vm.Script(blocker+'({ids:[]});');
+const untrusted={};untrusted.top=untrusted;
+vm.runInNewContext(blocker+'({ids:[]});',{window:untrusted,location:{origin:'https://example.invalid'}});
+console.log('Standalone blocker exact identity, listing scope, word/tag/creator and foreign-origin guards passed');
+
+const nativeWorld=fs.readFileSync('android_app/android/app/src/main/kotlin/uk/drache/spicychatqol/NativeExtensionView.kt','utf8');
+assert(nativeWorld.includes('WebViewCompat.getExecutionWorld'));
+assert(nativeWorld.includes('INJECTION_EVENT_DOCUMENT_START'));
+assert(nativeWorld.includes('setOf("https://spicychat.ai")'));
+assert(!nativeWorld.includes('addJavascriptInterface'));
+assert(!nativeWorld.includes('evaluateJavascript'));
+console.log('Native optional runtime source admission guards passed (not physical-device verification)');

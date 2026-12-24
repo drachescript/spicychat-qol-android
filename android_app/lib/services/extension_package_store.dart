@@ -96,6 +96,70 @@ class ExtensionPackageStore {
         supportedPermissions: supportedPermissions);
   }
 
+  /// Read the exact verified files again immediately before admission. CSS is
+  /// injected from the isolated world into the shared DOM, never evaluated as JS.
+  Future<String> readRuntimeScript(ExtensionRepositoryIdentity repository,
+      ExtensionPackageIdentity identity, {required int hostApi,
+      required Set<String> supportedPermissions}) async {
+    final manifest = await verifyInstalled(repository, identity,
+        hostApi: hostApi, supportedPermissions: supportedPermissions);
+    final directory = _packageDirectory(repository, identity);
+    final parts = <String>[];
+    var chars = 0;
+    for (final path in [...manifest.styles, ...manifest.scripts]) {
+      final spec = manifest.files.singleWhere((file) => file.path == path);
+      if (spec.bytes > 1024 * 1024) {
+        throw const FormatException('Runtime entry point too large');
+      }
+      final bytes = await File('${directory.path}/$path').readAsBytes();
+      if (bytes.length != spec.bytes || sha256.convert(bytes).toString() != spec.digest) {
+        throw const FormatException('Runtime entry point changed');
+      }
+      final text = utf8.decode(bytes);
+      final source = manifest.styles.contains(path)
+          ? '(()=>{const apply=()=>{const s=document.createElement("style");s.textContent=${jsonEncode(text)};(document.head||document.documentElement).appendChild(s);};if(document.head||document.documentElement)apply();else document.addEventListener("DOMContentLoaded",apply,{once:true});})();'
+          : text;
+      chars += source.length;
+      if (chars > 1024 * 1024) {
+        throw const FormatException('Package runtime script limit exceeded');
+      }
+      parts.add(source);
+    }
+    return parts.join('\n;\n');
+  }
+
+  Future<StoredExtensionInventory> setEnabled({
+    required StoredExtensionInventory expected,
+    required ExtensionRepositoryIdentity repository,
+    required bool enabled,
+  }) {
+    final entry = _find(expected, repository);
+    if (entry == null || entry.installed == null || !entry.sourceApproved) {
+      throw StateError('No approved installed package');
+    }
+    return _replace(expected, ExtensionInventoryEntry(repository: repository,
+      channel: entry.channel, enabled: enabled, automaticUpdates: entry.automaticUpdates,
+      sourceApproved: entry.sourceApproved, approvedPermissions: entry.approvedPermissions,
+      installed: entry.installed, previous: entry.previous,
+      lastSuccessfulCheck: entry.lastSuccessfulCheck));
+  }
+
+  Future<StoredExtensionInventory> setAutomaticUpdates({
+    required StoredExtensionInventory expected,
+    required ExtensionRepositoryIdentity repository,
+    required bool enabled,
+  }) {
+    final entry = _find(expected, repository);
+    if (entry == null || entry.installed == null || !entry.sourceApproved) {
+      throw StateError('No approved installed package');
+    }
+    return _replace(expected, ExtensionInventoryEntry(repository: repository,
+      channel: entry.channel, enabled: entry.enabled, automaticUpdates: enabled,
+      sourceApproved: entry.sourceApproved, approvedPermissions: entry.approvedPermissions,
+      installed: entry.installed, previous: entry.previous,
+      lastSuccessfulCheck: entry.lastSuccessfulCheck));
+  }
+
   ExtensionInventoryEntry? _find(StoredExtensionInventory snapshot,
       ExtensionRepositoryIdentity repository) {
     for (final entry in snapshot.inventory.entries) {

@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/services/extension_host_policy.dart';
-import '../lib/services/extension_inventory.dart';
+import 'package:spicychat_qol_app/services/extension_host_policy.dart';
+import 'package:spicychat_qol_app/services/extension_inventory.dart';
 
 ExtensionRepositoryIdentity source(String name, int id) =>
     ExtensionRepositoryIdentity(ExtensionSource.fromGitHub('https://github.com/$name'), id);

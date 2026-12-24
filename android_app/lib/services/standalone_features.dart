@@ -54,19 +54,19 @@ class StandaloneFeatures {
       'showMyChatbotEdit':showMyChatbotEdit,
       'showChatEdit':showChatEdit,'manualChatRecovery':manualChatRecovery,
       'hideReplyRating':hideReplyRating,
-    })))throw StateError('Could not persist standalone features');
+    }))) { throw StateError('Could not persist standalone features'); }
   }
 
   String get css {
     if(!enabled)return '';
     final rules=<String>[];
-    if(hidePersonaPill)rules.add(
-        '[data-testid="ChatHeroPersonaPill-Button"] { display: none !important; }');
-    if(hideReplyRating)rules.add('''
+    if(hidePersonaPill) { rules.add(
+        '[data-testid="ChatHeroPersonaPill-Button"] { display: none !important; }'); }
+    if(hideReplyRating) { rules.add('''
 [data-testid="ChatMessageList"] [data-testid="ReplyActionRow"] button[data-testid="ReplyActionRow-RateButton"],
 [data-testid="ChatMessageList"] [data-testid="ReplyActionRow-Actions"] > [data-testid="ActionGlow"]:has(> button[data-testid="ReplyActionRow-RateButton"]):not(:has(> button:not([data-testid="ReplyActionRow-RateButton"]))) {
   display: none !important;
-}''');
+}'''); }
     return rules.join('\n');
   }
 
@@ -79,8 +79,8 @@ class StandaloneFeatures {
   String? get documentScript {
     final style=css;
     final scripts = <String>[
-      if (quickEditScript case final script?) script,
-      if (chatEssentialsScript case final script?) script,
+      ?quickEditScript,
+      ?chatEssentialsScript,
     ];
     if(style.isEmpty)return scripts.isEmpty ? null : scripts.join('\n');
     final cssScript = '''(() => {

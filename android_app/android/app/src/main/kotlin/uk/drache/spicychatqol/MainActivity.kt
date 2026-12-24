@@ -221,6 +221,18 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "uk.drache.spicychatqol/extension_view", NativeExtensionViewFactory(messenger)
+        )
+        MethodChannel(messenger, "uk.drache.spicychatqol/extension_host").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "sdk" -> result.success(Build.VERSION.SDK_INT)
+                "supported" -> result.success(ExtensionExecutionWorld.supported())
+                else -> result.notImplemented()
+            }
+        }
+
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,

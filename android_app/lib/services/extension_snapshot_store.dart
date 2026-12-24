@@ -25,7 +25,7 @@ class ExtensionSnapshotStore {
     final key = _primary.absolute.path;
     final previous = _queues[key] ?? Future<void>.value();
     final task = previous.then((_) => work());
-    final settled = task.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    final settled = task.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     _queues[key] = settled;
     try {
       return await task;

@@ -271,11 +271,15 @@ class AndroidSettingsScreen extends StatelessWidget {
                 if (accepted != true || !context.mounted) return;
                 try {
                   await StandaloneMode.select(true);
-                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Saved. Restart the app when ready.')));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Saved. Restart the app when ready.')));
+                  }
                 } catch (_) {
-                  if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Could not save runtime preference.')));
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Could not save runtime preference.')));
+                  }
                 }
               },
             ),

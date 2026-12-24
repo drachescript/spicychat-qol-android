@@ -68,7 +68,9 @@ class ExtensionScopedStorage {
         for (final entry in value.entries) {
           final key = entry.key;
           if (key is! String || key.isEmpty || key.length > 512 ||
-              key.contains('\u0000')) throw const FormatException('Invalid storage key');
+              key.contains('\u0000')) {
+            throw const FormatException('Invalid storage key');
+          }
           chars += key.length;
           walk(entry.value, depth + 1);
         }

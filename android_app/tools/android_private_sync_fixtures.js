@@ -22,7 +22,7 @@ async function test(file) {
     }
     return {ok:true};
   }}};window.top=window;
-  const ctx=vm.createContext({window,crypto,TextEncoder,TextDecoder,Blob,CompressionStream,DecompressionStream,btoa,atob,Uint8Array,Date,console,
+  const ctx=vm.createContext({window,crypto,TextEncoder,TextDecoder,Blob,CompressionStream,DecompressionStream,btoa,atob,Uint8Array,Date,console,structuredClone,
     storageGet:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(data,k)).map(k=>[k,data[k]])),
     storageSet:async values=>{Object.assign(data,values);return true;},storageRemove:async keys=>{keys.forEach(k=>delete data[k]);return true;},
     getSyncContext:async()=>({state,auth}),getCloudBackoff:async()=>({}),syncForeground:()=>true,IS_ANDROID_OPTIONS:false,
@@ -30,6 +30,20 @@ async function test(file) {
     api:async(_url,options)=>{if(options.method==="POST"){writes++;Object.assign(cloud,options.body.changes);return {revision:2};}return {revision:1,changes:cloud,deletedKeys:[],hasMore:false};},
     document:{activeElement:null},navigator:{locks:{request:async(_name,_opts,cb)=>cb({})}},scope,password,config,data,
     chrome:{storage:{local:{get:async keys=>Object.fromEntries(keys.map(k=>[k,data[k]]))}}}});
+  const rpStart=source.indexOf("  function localRpKey("),rpEnd=source.indexOf("  function canAutoUpload(",rpStart);
+  if(rpStart>=0){
+    const rp=vm.createContext({parseListDataKey:()=>null,allowedKeySet:p=>p?.allowedKeys?new Set(p.allowedKeys):null});
+    vm.runInContext(source.slice(rpStart,rpEnd),rp);
+    for(const prefix of ["dsqRpConfigV1:","dsqRpEvidenceV1:","dsqRpStageV1:"]){
+      for(const key of [prefix+scope,"dsSettingV1:"+prefix+scope]){
+        rp.key=key;
+        assert.equal(vm.runInContext("keyAllowed({allowedKeys:[key]},key)",rp),false);
+        assert.equal(vm.runInContext("Object.keys(filterChangesForDevice({[key]:1,ordinary:true},[key],{}).changes).join(',')",rp),"ordinary");
+        assert.equal(vm.runInContext("filterChangesForDevice({},[key],{}).deletedKeys.length",rp),0);
+      }
+    }
+    console.log("PASS RP private records cannot enter ordinary cloud synchronization");
+  }
   const guardStart=source.indexOf("  function requireSafeRemovalBatch("),guardEnd=source.indexOf("  const cloudLedgerBaselines",guardStart);
   assert(guardStart>=0&&guardEnd>guardStart);
   vm.runInContext(source.slice(guardStart,guardEnd),ctx);
@@ -122,6 +136,33 @@ async function test(file) {
   delete cloud[fyKey+"_0"];
   delete data.dsqPrivateFyCipherCacheV2;
   await assert.rejects(run('privateForYouTransport({scope,action:"read"},null)'),/incomplete private cloud snapshot/);
+  if(source.includes("async function syncLibrary")){
+    window.__spicyChatQolBundledVersion="0.3.34";
+    const local="12345678-1234-1234-1234-123456789abc",id="abcdefab-cdef-abcd-efab-cdefabcdefab";
+    const library={format:"dsq-persona-library",version:1,scope,rows:[{local,ids:[],head:id,versions:[{id,at:1700000000000,hash:"a".repeat(64),data:{name:"fixture private Persona",highlights:"fixture"},keep:false}]}]};
+    ctx.library=library;
+    const pack=await run("scannerEncrypt(scope,library,{password},'personaLibrary')");
+    const prefix="qolPrivatePersonaLibraryV1_"+scope;
+    cloud[prefix]=pack.manifest;pack.chunks.forEach((c,i)=>cloud[prefix+"_"+i]=c);
+    const consent="dsqPersonaConsentV1:"+scope,inbox="dsqPersonaInboxV1:"+scope,key="dsqPersonaLibraryV1:"+scope;
+    data.dsqScannerSyncConfigV1=config;
+    const before=writes;
+    assert.equal(await run("syncLibrary(config,{password},async()=>{})"),"");
+    assert.equal(data[inbox],undefined);
+    data[consent]={deviceId:"phone",cloudAccount:"cloud",avatars:false};
+    await run("syncLibrary(config,{password},async()=>{})");
+    assert.equal(data[inbox].rows[0].versions[0].data.name,"fixture private Persona");
+    assert.equal(writes,before);
+    data.dsqScannerSyncConfigV1={...config,role:"producer"};
+    data[key]={...library,rows:[{...library.rows[0],local:"12345678-1234-1234-1234-123456789abd"}]};
+    await run("syncLibrary({...config,role:'producer'},{password},async()=>{})");
+    assert.equal(writes,before+1);
+    assert(!JSON.stringify(cloud).includes("fixture private Persona"));
+    delete data[consent];
+    assert.equal(await run("syncLibrary({...config,role:'producer'},{password},async()=>{})"),"");
+    assert.equal(writes,before+1);
+    console.log("PASS private Persona library consent, encrypted upload and receive-only import");
+  }
   console.log("PASS "+file+" private encryption, chunk transport, consent, receiver, account mismatch, conflict");
 }
 async function testReadOnlyQuarantineAudit(){
