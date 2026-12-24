@@ -367,7 +367,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/chat-export.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14','53adbe29b734dd41326e3a3818ead8d33f79356f','932e97b6cadbc73349fc9cd9e1f62998dd10617d','97345f0301d3cf3b156bbc2605a86782e6661ce8','bd3f3905b2fb0a30b24b7361f22452cbfb4aafea','e61c9a2ad897383d52d46ecde18480d9b2b98341'}.contains(blob)) {
+      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14','53adbe29b734dd41326e3a3818ead8d33f79356f','932e97b6cadbc73349fc9cd9e1f62998dd10617d','97345f0301d3cf3b156bbc2605a86782e6661ce8','bd3f3905b2fb0a30b24b7361f22452cbfb4aafea','e61c9a2ad897383d52d46ecde18480d9b2b98341', 'dd4724b78542319e7311aaf7af09ca6a3b22d521'}.contains(blob)) {
         const anchor = '    document.documentElement.appendChild(modal);';
         if (source.split(anchor).length != 2) {
           throw StateError('Reviewed Android export modal anchor changed');
@@ -394,7 +394,7 @@ class JsBundleService extends ChangeNotifier {
       notify(true);
     }''');
       }
-      if(blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'){
+      if(blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'){
         final replacements=<(String,String)>[
           (r'''      if(opts.fileHandle){writer=await opts.fileHandle.createWritable();}''',r'''
       if(DS.isNativeAndroidStorage?.()&&!disk){
@@ -448,7 +448,7 @@ class JsBundleService extends ChangeNotifier {
           source=source.replaceFirst(pair.$1,pair.$2);
         }
       }
-      if(blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'){
+      if(blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'){
         final captureReplacements=<(String,String)>[
           (r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null } = {}) {''',r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null, forceNew = false } = {}) {'''),
           (r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress});''',r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress,forceNew});'''),
