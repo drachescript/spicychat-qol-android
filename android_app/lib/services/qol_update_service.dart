@@ -1,4 +1,5 @@
 import 'android_compatibility_registry.dart';
+import 'js_bundle_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -621,6 +622,7 @@ class QolUpdateService extends ChangeNotifier {
         throw const FormatException('Cached QoL manifest is invalid.');
       }
       final currentManifest = Map<String, dynamic>.from(currentManifestRaw);
+      _checkManifestCompatibility(currentManifest);
       final currentLoader = runtimeJs.contains('content/on-demand-modules.js')
           ? (verifiedTexts['content/on-demand-modules.js'] ??
               await File(_pathFor(current, 'content/on-demand-modules.js')).readAsString())
@@ -953,8 +955,8 @@ class QolUpdateService extends ChangeNotifier {
     final ordered = stableReleaseTags(releases);
     for (final tag in ordered) {
       final version = tag.substring(1);
-      if (hasDownloadedBundle &&
-          _compareNumericVersions(version, _activeVersion) < 0) {
+      if (!meetsVersionFloor(version, JsBundleService.bundledExtensionVersion,
+          hasDownloadedBundle ? _activeVersion : null)) {
         break;
       }
       final commit = jsonDecode(await _getText(
@@ -988,6 +990,16 @@ class QolUpdateService extends ChangeNotifier {
       return sha;
     }
     throw StateError('No compatible stable QoL release in the latest 30 releases; keeping the installed bundle.');
+  }
+
+  static bool meetsVersionFloor(String candidate, String bundled, String? active) {
+    final valid = RegExp(r'^\d+\.\d+\.\d+$');
+    if (!valid.hasMatch(candidate) || !valid.hasMatch(bundled) ||
+        (active != null && !valid.hasMatch(active))) {
+      return false;
+    }
+    return _compareNumericVersions(candidate, bundled) >= 0 &&
+        (active == null || _compareNumericVersions(candidate, active) >= 0);
   }
 
   static List<String> stableReleaseTags(List<dynamic> releases) {
