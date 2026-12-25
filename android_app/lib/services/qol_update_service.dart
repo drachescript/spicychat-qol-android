@@ -1023,6 +1023,17 @@ class QolUpdateService extends ChangeNotifier {
   }
 
   static void _checkManifestCompatibility(Map<String, dynamic> manifest) {
+    final optionsPage = (manifest['options_page'] ?? 'options.html')
+        .toString().trim();
+    if (optionsPage != 'options.html') {
+      throw StateError('Android does not support this QoL Options page: $optionsPage');
+    }
+    final scripts = manifest['content_scripts'];
+    if (scripts is! List || !scripts.any((group) =>
+        group is Map && group['js'] is List &&
+        (group['js'] as List).any((path) => path is String && path.trim().isNotEmpty))) {
+      throw StateError('QoL package has no supported content scripts.');
+    }
     final compatibility = manifest['androidCompatibility'];
     final rawVersion = compatibility is Map
         ? compatibility['minBridgeVersion']
