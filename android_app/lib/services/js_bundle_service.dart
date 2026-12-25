@@ -10,7 +10,7 @@ import 'android_private_storage.dart';
 import 'qol_update_service.dart';
 
 class JsBundleService extends ChangeNotifier {
-  static const bundledExtensionVersion = '0.3.34';
+  static const bundledExtensionVersion = '0.3.36';
 
   final QolUpdateService qolUpdates;
 
@@ -217,7 +217,7 @@ class JsBundleService extends ChangeNotifier {
     // The existing optional loader is also used by the Android foreground
     // scanner. These modules are pinned to QoL v0.3.33; details uses a reviewed compact adapter.
     if (relative == 'shared/android-scanner-runtime-v1') {
-      if (!const {'0.3.33','0.3.34'}.contains(_extensionVersion)) return null;
+      if (!const {'0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_extensionVersion)) return null;
       const sources = <String,String>{
         'your-stats-details.js':'72eafe0b248e7fc9adaefc53cde9a4b8e8ba0961',
         'shared-your-stats-storage.js':'2239fe9ecafc223fe34255ec8ceb2e4f60d42663',

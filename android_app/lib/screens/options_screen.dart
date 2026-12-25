@@ -293,7 +293,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
     register(
       handlerName: 'androidPrivateSyncVault',
       callback: (args) async {
-        if (!_documentCurrent || !const {'0.3.32','0.3.33','0.3.34'}.contains(widget.extensionVersion) || args.isEmpty) return {'ok':false};
+        if (!_documentCurrent || !const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(widget.extensionVersion) || args.isEmpty) return {'ok':false};
         try {
           final account = await widget.onSendMainTabMessage({'type':'DSQ_ANDROID_PRIVATE_SCOPE'});
           return await AndroidPrivateSyncVault.request(args.first, settingsService, account is String ? account : null, () => _documentCurrent);
