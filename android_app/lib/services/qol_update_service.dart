@@ -950,19 +950,7 @@ class QolUpdateService extends ChangeNotifier {
     if (releases is! List) {
       throw const FormatException('Invalid stable QoL release listing.');
     }
-    final tags = <String>{};
-    for (final release in releases) {
-      if (release is! Map || release['draft'] != false ||
-          release['prerelease'] != false) {
-        continue;
-      }
-      final tag = release['tag_name'];
-      if (tag is String && RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
-        tags.add(tag);
-      }
-    }
-    final ordered = tags.toList()..sort((a, b) =>
-        _compareNumericVersions(b.substring(1), a.substring(1)));
+    final ordered = stableReleaseTags(releases);
     for (final tag in ordered) {
       final version = tag.substring(1);
       if (hasDownloadedBundle &&
@@ -1000,6 +988,22 @@ class QolUpdateService extends ChangeNotifier {
       return sha;
     }
     throw StateError('No compatible stable QoL release in the latest 30 releases; keeping the installed bundle.');
+  }
+
+  static List<String> stableReleaseTags(List<dynamic> releases) {
+    final tags = <String>{};
+    for (final release in releases) {
+      if (release is! Map || release['draft'] != false ||
+          release['prerelease'] != false) {
+        continue;
+      }
+      final tag = release['tag_name'];
+      if (tag is String && RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
+        tags.add(tag);
+      }
+    }
+    return tags.toList()..sort((a, b) =>
+        _compareNumericVersions(b.substring(1), a.substring(1)));
   }
 
   static int _compareNumericVersions(String incoming, String current) {
