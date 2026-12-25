@@ -953,7 +953,9 @@ class QolUpdateService extends ChangeNotifier {
     final tags = <String>{};
     for (final release in releases) {
       if (release is! Map || release['draft'] != false ||
-          release['prerelease'] != false) continue;
+          release['prerelease'] != false) {
+        continue;
+      }
       final tag = release['tag_name'];
       if (tag is String && RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
         tags.add(tag);
@@ -964,7 +966,9 @@ class QolUpdateService extends ChangeNotifier {
     for (final tag in ordered) {
       final version = tag.substring(1);
       if (hasDownloadedBundle &&
-          _compareNumericVersions(version, _activeVersion) < 0) break;
+          _compareNumericVersions(version, _activeVersion) < 0) {
+        break;
+      }
       final commit = jsonDecode(await _getText(
         client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
       ));
