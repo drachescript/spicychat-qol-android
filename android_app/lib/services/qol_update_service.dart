@@ -934,7 +934,7 @@ class QolUpdateService extends ChangeNotifier {
     }
   }
 
-  /// Stable follows GitHub's latest published non-prerelease. Experimental
+  /// Stable selects the newest compatible published non-prerelease. Experimental
   /// deliberately follows main and can receive unpublished changes.
   Future<String> _fetchRemoteApprovedSha(HttpClient client) async {
     _selectedReleaseVersion = null;
@@ -943,21 +943,59 @@ class QolUpdateService extends ChangeNotifier {
       if (raw is! Map) return '';
       return (raw['sha'] ?? '').toString().trim();
     }
-    final release = jsonDecode(await _getText(client, '$_repoApi/releases/latest'));
-    if (release is! Map || release['draft'] == true ||
-        release['prerelease'] == true) {
-      throw const FormatException('No approved stable QoL release found.');
-    }
-    final tag = (release['tag_name'] ?? '').toString().trim();
-    if (!RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
-      throw FormatException('Invalid stable QoL release tag: $tag');
-    }
-    _selectedReleaseVersion = tag.substring(1);
-    final commit = jsonDecode(await _getText(
-      client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
+    // Inspect a bounded stable release window, newest numeric version first.
+    final releases = jsonDecode(await _getText(
+      client, '$_repoApi/releases?per_page=30',
     ));
-    if (commit is! Map) return '';
-    return (commit['sha'] ?? '').toString().trim();
+    if (releases is! List) {
+      throw const FormatException('Invalid stable QoL release listing.');
+    }
+    final tags = <String>{};
+    for (final release in releases) {
+      if (release is! Map || release['draft'] != false ||
+          release['prerelease'] != false) continue;
+      final tag = release['tag_name'];
+      if (tag is String && RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
+        tags.add(tag);
+      }
+    }
+    final ordered = tags.toList()..sort((a, b) =>
+        _compareNumericVersions(b.substring(1), a.substring(1)));
+    for (final tag in ordered) {
+      final version = tag.substring(1);
+      if (hasDownloadedBundle &&
+          _compareNumericVersions(version, _activeVersion) < 0) break;
+      final commit = jsonDecode(await _getText(
+        client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
+      ));
+      final sha = commit is Map ? commit['sha'] : null;
+      if (sha is! String || !RegExp(r'^[0-9a-f]{40}$').hasMatch(sha)) {
+        throw const FormatException('Invalid stable QoL commit identity.');
+      }
+      final raw = jsonDecode(await _getText(client, '$_rawBase/$sha/manifest.json'));
+      if (raw is! Map) throw const FormatException('Invalid QoL manifest.');
+      final manifest = Map<String, dynamic>.from(raw);
+      if ((manifest['version_name'] ?? manifest['version']).toString().trim() != version) {
+        throw const FormatException('Stable QoL tag and manifest disagree.');
+      }
+      try {
+        _checkManifestCompatibility(manifest);
+        final groups = manifest['content_scripts'];
+        final hasLoader = groups is List && groups.any((group) =>
+            group is Map && group['js'] is List &&
+            (group['js'] as List).contains('content/on-demand-modules.js'));
+        final loader = hasLoader ? await _getText(
+          client, '$_rawBase/$sha/content/on-demand-modules.js',
+        ) : null;
+        checkOptionalLoaderCompatibility(manifest, loader);
+      } on StateError {
+        // Explicit compatibility rejection, not a network or integrity failure.
+        continue;
+      }
+      _selectedReleaseVersion = version;
+      return sha;
+    }
+    throw StateError('No compatible stable QoL release in the latest 30 releases; keeping the installed bundle.');
   }
 
   static int _compareNumericVersions(String incoming, String current) {
