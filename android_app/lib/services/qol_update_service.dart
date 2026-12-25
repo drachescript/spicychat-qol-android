@@ -945,12 +945,21 @@ class QolUpdateService extends ChangeNotifier {
       if (raw is! Map) return '';
       return (raw['sha'] ?? '').toString().trim();
     }
-    // Inspect a bounded stable release window, newest numeric version first.
-    final releases = jsonDecode(await _getText(
-      client, '$_repoApi/releases?per_page=30',
-    ));
-    if (releases is! List) {
-      throw const FormatException('Invalid stable QoL release listing.');
+    // GitHub returns releases by publication order, not numeric version.
+    // Collect every page before sorting, so late-published older releases
+    // cannot hide a newer compatible version on another page.
+    final releases = <dynamic>[];
+    for (var page = 1; ; page++) {
+      final batch = jsonDecode(await _getText(
+        client, '$_repoApi/releases?per_page=100&page=$page',
+      ));
+      if (batch is! List) {
+        throw const FormatException('Invalid stable QoL release listing.');
+      }
+      releases.addAll(batch);
+      if (batch.length < 100) {
+        break;
+      }
     }
     final ordered = stableReleaseTags(releases);
     for (final tag in ordered) {
@@ -989,7 +998,7 @@ class QolUpdateService extends ChangeNotifier {
       _selectedReleaseVersion = version;
       return sha;
     }
-    throw StateError('No compatible stable QoL release in the latest 30 releases; keeping the installed bundle.');
+    throw StateError('No compatible stable QoL release at or above the installed version; keeping the installed bundle.');
   }
 
   static bool meetsVersionFloor(String candidate, String bundled, String? active) {
