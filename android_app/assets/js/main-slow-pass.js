@@ -317,7 +317,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       if (maintenanceListing) {
         await runThrottledFeatureStep("sidebar", sidebarWanted || !!document.querySelector("[data-ds-reason^='sidebar:'],#ds-qol-sidebar-btn,#ds-qol-sidebar-later"), listingMaintenanceInterval, () => { if (chatList && (settings.redesignedSidebarEnabled || document.getElementById("ds-qol-navigation-redesign"))) DS.applyRedesignedSidebar?.(); return DS.applySidebarCleanup?.(); }, !!options.force);
       } else {
-        await runFeatureStep("sidebar", sidebarWanted || !!document.querySelector("[data-ds-reason^='sidebar:'],#ds-qol-sidebar-btn,#ds-qol-sidebar-later"), () => DS.applySidebarCleanup?.());
+        await runThrottledFeatureStep("sidebar", sidebarWanted || !!document.querySelector("[data-ds-reason^='sidebar:'],#ds-qol-sidebar-btn,#ds-qol-sidebar-later"), 1000, () => DS.applySidebarCleanup?.(), !!options.force);
       }
       await runFeatureStep("main footer", !!settings.enableMainFooterManagement || !!document.querySelector("[data-ds-reason^='main-footer:'],[data-ds-main-footer-root]"), () => DS.applyMainFooterManagement?.());
 
@@ -326,7 +326,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       void DS.maybeSyncPrivateForYou?.();
       const favoriteDataWanted = anySetting(settings, ["trackFavoriteBots", "neverHideFavorites", "protectFavoritesFromBlocking", "showFavoriteHistoryButton", "recommendationHideFavoriteBots", "enableFavoritesRecovery", "enableFavoritesCollectionManager"]);
       await runRoutedFeatureStep(plan, "listings", "favorite bots import", favoriteDataWanted, () => DS.importVisibleFavoriteBots?.());
-      await runRoutedFeatureStep(plan, "listings", "public personality control", () => !!document.querySelector('[data-testid="FeaturesCapabilityGate-Header"]'), () => DS.syncPublicPersonalityControl?.());
+      await runRoutedFeatureStep(plan, "listings", "public personality control", () => !!settings.showPublicPersonalityFilterControl || !!document.getElementById("ds-public-personality-filter"), () => DS.syncPublicPersonalityControl?.());
+      await runRoutedFeatureStep(plan, "listings", "discovery tag filter shortcut", () => !!settings.showDiscoveryTagFilterShortcut || !!document.getElementById("ds-discovery-tag-filter"), () => DS.syncDiscoveryFilterControl?.());
       await runRoutedFeatureStep(plan, "listings", "favorite history", () => !!settings.showFavoriteHistoryButton || !!settings.enableFavoritesRecovery || !!settings.enableFavoritesCollectionManager || !!settings.favoritePageFoldersEnabled || !!settings.favoritePageSortEnabled || !!document.querySelector("[data-ds-favorite-history],#ds-favorite-history,#ds-favorite-qol-controls,#ds-favorites-collection-manager-button,#ds-favorites-collection-manager,#ds-favorites-full-open"), () => DS.applyFavoriteHistoryButton?.());
       await runRoutedFeatureStep(plan, "listings", "NSFW toggle", String(settings.globalNsfwMode || "ignore") !== "ignore", () => DS.setGlobalNsfwSwitch?.());
       DS.syncDiscoveryDefaultVisit?.();
@@ -339,14 +340,14 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
           await runThrottledFeatureStep("advert banners", !!settings.hideAdvertBanners || !!document.querySelector("[data-ds-reason^='advert']") || !!DS.isAdvertBannerCleanupDirty?.(), listingMaintenanceInterval, () => DS.applyAdvertBannerCleanup?.(), !!options.force);
         }
       } else {
-        await runFeatureStep("premium cleanup", !!settings.hidePremium || !!settings.hideFloatingPremiumPopups || !!document.querySelector("[data-ds-reason^='premium']"), () => DS.hidePremiumStuff?.());
+        await runThrottledFeatureStep("premium cleanup", !!settings.hidePremium || !!settings.hideFloatingPremiumPopups || !!document.querySelector("[data-ds-reason^='premium']"), 1000, () => DS.hidePremiumStuff?.(), !!options.force);
         if (options.force || DS.isAdvertBannerCleanupDirty?.()) {
           await runFeatureStep("advert banners", true, () => DS.applyAdvertBannerCleanup?.());
         }
       }
       await runFeatureStep("notifications", notificationsWanted(settings) || !!document.querySelector("[data-ds-reason='notifications'], [data-ds-reason='notifications:release-popup']"), () => DS.handleNotifications?.());
       if (page.isMyCreationsRulebooksPage) {
-        await runFeatureStep("Rulebook tab links", true, () => DS.syncMyRulebookCardLinks?.());
+        await runFeatureStep("Rulebook tab links", !!settings.rulebookCardNewTabLinks || !!document.querySelector('[data-ds-rulebook-tab-link="1"]'), () => DS.syncMyRulebookCardLinks?.());
       }
 
       await runRoutedFeatureStep(plan, "chat", "generation profiles", () => !!settings.enableGenerationProfiles || !!document.querySelector("[data-ds-generation-profile]"), () => DS.applyGenerationProfileTools?.());
@@ -364,6 +365,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       if (!creatorProfileStartupQuietActive() && (settings.botArchiveOnProfileVisit || !!settings.botArchiveRememberSeenPublic) && plan.profiles) {
         await runThrottledFeatureStep("bot archive profile capture", true, 2500, () => DS.applyBotArchive?.(), !!options.force);
       }
+      DS.applyActualNsfwBadge?.();
       if (plan.profiles) {
         await runThrottledFeatureStep(
           "bot profile creation date",
@@ -391,9 +393,10 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       }
 
       if (chatList) {
-        await runFeatureStep("chat list", !!settings.showChatListTools || !!settings.enableChatOrganizer || !!settings.enableChatPins || !!settings.chatListTwoColumns || !!settings.chatListPopoutShortcut || !!settings.chatListRenameShortcut || !!document.querySelector("[data-ds-chat-list-tools],#ds-chat-organizer-toolbar,#ds-qol-pinned-chats,.ds-chat-pin-toggle,.ds-qol-chat-grid-two,.ds-qol-chat-card-extras,.ds-chat-folder-card-action,#ds-chat-folder-dialog"), () => DS.applyChatListTools?.());
+        await runFeatureStep("chat list", !!settings.showChatListTools || !!settings.showChatListBlockedBadge || !!settings.enableChatOrganizer || !!settings.enableChatPins || !!settings.chatListTwoColumns || !!settings.chatListPopoutShortcut || !!settings.chatListRenameShortcut || !!document.querySelector("[data-ds-chat-list-tools],#ds-chat-organizer-toolbar,#ds-qol-pinned-chats,.ds-chat-pin-toggle,.ds-qol-chat-grid-two,.ds-qol-chat-card-extras,.ds-qol-chat-row-blocked,.ds-chat-folder-card-action,#ds-chat-folder-dialog"), () => DS.applyChatListTools?.());
         await runFeatureStep("chat pins", !!settings.enableChatPins || !!document.querySelector("#ds-qol-pinned-chats,.ds-chat-pin-toggle"), () => DS.applyChatPins?.());
       } else {
+        if (DS.state.chatListBlockedBadgesWereActive) DS.applyChatListBlockedBadges?.();
         if (document.getElementById("ds-chat-organizer-toolbar") || document.querySelector(".ds-chat-row-hidden-by-folder,.ds-chat-org-select,.ds-chat-folder-card-action,#ds-chat-folder-dialog")) DS.removeChatOrganizer?.();
         if (document.getElementById("ds-qol-pinned-chats") || document.querySelector(".ds-chat-pin-toggle")) DS.removeChatPins?.();
       }
@@ -414,7 +417,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       }
 
       if (/^\/my-creations\/rulebooks\/?$/i.test(String(location.pathname || ''))) {
-        await runFeatureStep('Rulebook new-tab links', true, () => DS.syncMyRulebookCardLinks?.());
+        await runFeatureStep('Rulebook new-tab links', !!settings.rulebookCardNewTabLinks || !!document.querySelector('[data-ds-rulebook-tab-link="1"]'), () => DS.syncMyRulebookCardLinks?.());
       }
 
       // Rulebooks Explore uses its own route, not the normal bot listing route.
@@ -455,8 +458,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         await runThrottledFeatureStep("previously chatted indicator", !!settings.enablePreviouslyChattedIndicator || !!document.querySelector(".ds-chatted-indicator"), listingCardInterval, () => DS.applyPreviouslyChattedIndicator?.(), !!options.force);
         await runThrottledFeatureStep("card descriptions", (!!settings.expandLongCardDescriptions && !(document.documentElement.hasAttribute("data-ds-full-card-descriptions") && typeof CSS !== "undefined" && CSS.supports?.("selector(:has(> div))"))) || !!document.querySelector("[data-ds-description-expanded]"), listingCardInterval, () => DS.applyCardDescriptionExpansion?.(), !!options.force);
         await runThrottledFeatureStep("card greeting token info", !!settings.showCardGreetingTokenInfo || !!document.querySelector(".ds-card-token-info"), listingCardInterval, () => DS.applyCardGreetingTokenInfo?.(), !!options.force);
-        await runThrottledFeatureStep("listing auto-fill", !!settings.autoFillListings || !!settings.showListingRefillButton || !!settings.showListingFilterStats || !!DS.state.listingRefillWorker, listingCardInterval, () => DS.applyListingAutoFill?.(), !!options.force);
-        await runStep("listing name sort", () => DS.applyListingSortTools?.());
+        await runThrottledFeatureStep("listing auto-fill", !!settings.autoFillListings || !!settings.showListingRefillButton || !!settings.showListingFilterStats || !!document.querySelector(".ds-listing-refill-button") || !!DS.state.listingRefillWorker, listingCardInterval, () => DS.applyListingAutoFill?.(), !!options.force);
+        await runFeatureStep("listing name sort", !!settings.enableListingNameSort || !!document.getElementById("ds-listing-name-sort"), () => DS.applyListingSortTools?.());
       }
 
       if (!listing) {

@@ -195,6 +195,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
 
   function safeTraceValue(value, depth = 0, keyHint = "") {
     // Keys and bearer credentials must not retain even a stable fingerprint.
+    if (["nativeTokenSize","missingTokenSize"].includes(keyHint)&&Number.isSafeInteger(value)&&value>=0&&value<=10000000)return value;
     if (diagnosticSecretKey(keyHint)) return { redacted: true };
     if (safeRawDiagnosticNumber(keyHint, value)) return value;
     if (sensitiveKey(keyHint)) return summarizeSensitive(value);
@@ -788,6 +789,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   }
 
   function safeValue(value, depth = 0, keyHint = "") {
+    if (["nativeTokenSize","missingTokenSize"].includes(keyHint)&&Number.isSafeInteger(value)&&value>=0&&value<=10000000)return value;
     if (diagnosticSecretKey(keyHint)) return { redacted: true };
     if (safeRawDiagnosticNumber(keyHint, value)) return value;
     if (sensitiveKey(keyHint)) return summarizeSensitive(value);
@@ -840,6 +842,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   function markOwnedSubtree(root) {
     if (!(root instanceof Element)) return;
     autoMarkOwned(root);
+    // Descendants of an owned root are already covered by ancestor ownership.
+    if(!root.childElementCount||root.closest?.("[data-ds-owned='1'],[data-ds-owner='qol']"))return;
     root.querySelectorAll?.("[id^='ds-'], [data-ds-owned='1']").forEach(autoMarkOwned);
   }
 
@@ -1042,10 +1046,17 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     };
   }
 
+  let lastIntervalAt=0,lastIntervalSignature="";
   function emitMetrics(reason = "interval") {
     state.lastMetricsAt = Date.now();
     flushTraceAggregates();
     const snapshot = metricsSnapshot(reason);
+    // Compare the entire sample, including heap, timings and event counters.
+    if(reason==="interval"){
+      const signature=JSON.stringify(snapshot);
+      if(signature===lastIntervalSignature&&Date.now()-lastIntervalAt<30000)return;
+      lastIntervalSignature=signature;lastIntervalAt=Date.now();
+    }else lastIntervalSignature="";
     if (v2State.peerSupportsV2) emitV2Control("metrics", snapshot, { force: true });
     else emit("metrics", snapshot);
   }

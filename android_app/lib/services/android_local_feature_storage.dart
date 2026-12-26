@@ -10,7 +10,7 @@ class AndroidLocalFeatureStorage {
   static const types = {metadataType, foldersType, keeperType};
   static const metadataPreferences = ['dailyMessageLimitTrackerEnabled', 'showGenerationMetadata',
     'showMessageTimestamps', 'showGenerationModel', 'showGenerationElapsed', 'showGenerationSettings',
-    'enableContextWindowWarning', 'contextWarningShowMeter', 'nativeMemoryQualityProbe'];
+    'enableContextWindowWarning', 'contextWarningShowMeter', 'nativeMemoryQualityProbe', 'chatExportIncludeGenerationDetails'];
   static const models = ['requestedModel','actualModel','responseEngine','serverModel'];
   static const numeric = ['elapsedMs','estimatedTokens','promptTokens','contextLimit'];
   static const settingFields = ['maxTokens','temperature','topP','topK','repetitionPenalty','presencePenalty','frequencyPenalty'];
@@ -251,7 +251,8 @@ Map<String,dynamic> androidLocalFeatureWorker(Map<String,dynamic> input) {
   switch (request['type']) {
     case AndroidLocalFeatureStorage.metadataType:
       if (!AndroidLocalFeatureStorage.metadataPreferences.any((name) =>
-          (preference(name) ?? (name=='dailyMessageLimitTrackerEnabled'))==true)) {
+          (name!='chatExportIncludeGenerationDetails'||request['androidExportModelEvidence']==true) &&
+          (preference(name) ?? (name=='dailyMessageLimitTrackerEnabled'||name=='chatExportIncludeGenerationDetails'))==true)) {
         return AndroidLocalFeatureStorage.fail('disabled','Metadata capture is disabled');
       }
       return AndroidLocalFeatureStorage.mergeMetadata(current,request['rows'] as List,input['now'] as int);

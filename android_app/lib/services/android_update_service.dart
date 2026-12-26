@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_log_service.dart';
+import 'android_release_channel.dart';
 
 class AndroidUpdateInfo {
   final String versionName;
@@ -82,6 +83,18 @@ class AndroidUpdateService extends ChangeNotifier {
 
   final AppLogService _appLog = AppLogService.instance;
 
+  static const _channelKey = 'ds_android_apk_release_channel_v1';
+  AndroidReleaseChannel _channel = AndroidReleaseChannel.stable;
+  AndroidReleaseChannel get channel => _channel;
+  bool _changingChannel = false;
+  bool _installing = false;
+  bool get busy => _checking || _downloading || _changingChannel || _installing;
+  String get _channelLastCheckedKey => _channel == AndroidReleaseChannel.stable
+      ? _lastCheckedKey : '${_lastCheckedKey}_development';
+  AndroidChannelArtifact? _checkedChannelArtifact;
+  String? _downloadedHash;
+  String? _downloadedTag;
+
   SharedPreferences? _prefs;
   bool _initialized = false;
   bool _checking = false;
@@ -116,6 +129,7 @@ class AndroidUpdateService extends ChangeNotifier {
     final path = _downloadedApkPath;
     final info = _latest;
     if (path == null || path.isEmpty || info == null) return false;
+    if (_usesChannelContract && (_downloadedHash != info.sha256 || _downloadedTag != info.tag)) return false;
 
     if (info.versionCode != null && _downloadedVersionCode != null) {
       return info.versionCode == _downloadedVersionCode;
@@ -141,6 +155,11 @@ class AndroidUpdateService extends ChangeNotifier {
   bool get updateAvailable {
     final info = _latest;
     if (info == null) return false;
+    if (_usesChannelContract) {
+      return _checkedChannelArtifact?.canInstallFrom(
+        _currentVersionCode, _currentVersionName,
+      ) == true;
+    }
 
     final remoteCode = info.versionCode;
     if (remoteCode != null && remoteCode > 0 && _currentVersionCode > 0) {
@@ -155,10 +174,6 @@ class AndroidUpdateService extends ChangeNotifier {
 
     _prefs = await SharedPreferences.getInstance();
 
-    final lastMs = _prefs?.getInt(_lastCheckedKey);
-    if (lastMs != null && lastMs > 0) {
-      _lastCheckedAt = DateTime.fromMillisecondsSinceEpoch(lastMs);
-    }
 
     try {
       final raw = await _appInfoChannel.invokeMapMethod<String, dynamic>(
@@ -200,6 +215,11 @@ class AndroidUpdateService extends ChangeNotifier {
       );
     }
 
+    final saved = _prefs?.getString(_channelKey);
+    _channel = saved == 'development' || (saved == null &&
+        AndroidChannelArtifact.installedChannel(_currentVersionName) == AndroidReleaseChannel.development)
+        ? AndroidReleaseChannel.development : AndroidReleaseChannel.stable;
+    _restoreCheckTimestamp();
     await _cleanupConfirmedInstallerApk();
     _initialized = true;
     notifyListeners();
@@ -214,7 +234,8 @@ class AndroidUpdateService extends ChangeNotifier {
     if (path == null || path.isEmpty) return;
     final code = prefs.getInt(_pendingApkInstallerCodeKey) ?? 0;
     final version = prefs.getString(_pendingApkInstallerVersionKey) ?? '';
-    final installed = code > 0 && _currentVersionCode >= code ||
+    final installed = code > 0 && (_currentVersionCode > code ||
+        (_currentVersionCode == code && _currentVersionName == version)) ||
         (code <= 0 && version.isNotEmpty &&
          _currentVersionName != 'unknown' &&
          _compareVersions(_currentVersionName, version) >= 0);
@@ -241,6 +262,127 @@ class AndroidUpdateService extends ChangeNotifier {
     }
   }
 
+  void _restoreCheckTimestamp() {
+    final ms = _prefs?.getInt(_channelLastCheckedKey);
+    _lastCheckedAt = ms != null && ms > 0
+        ? DateTime.fromMillisecondsSinceEpoch(ms) : null;
+  }
+
+  Future<void> setChannel(AndroidReleaseChannel value) async {
+    if (!_initialized) await init();
+    if (busy || value == _channel) return;
+    _changingChannel = true;
+    notifyListeners();
+    try {
+      final prefs = _prefs;
+      if (prefs == null || !await prefs.setString(_channelKey, value.name)) {
+        throw StateError('Could not persist Android release channel.');
+      }
+      _channel = value;
+      _checkedChannelArtifact = null;
+      _latest = null;
+      _downloadedApkPath = null;
+      _downloadedVersionName = null;
+      _downloadedVersionCode = null;
+      _downloadedHash = null;
+      _downloadedTag = null;
+      _downloadProgress = null;
+      _installMessage = null;
+      _errorMessage = null;
+      _status = AndroidUpdateStatus.idle;
+      _restoreCheckTimestamp();
+    } finally {
+      _changingChannel = false;
+      notifyListeners();
+    }
+    await checkForUpdates(manual: true);
+  }
+
+  bool get _usesChannelContract =>
+      _channel == AndroidReleaseChannel.development ||
+      AndroidChannelArtifact.installedChannel(_currentVersionName) ==
+          AndroidReleaseChannel.development;
+
+  Future<AndroidChannelArtifact> _readReturnArtifact(String url) async {
+    return AndroidChannelArtifact.parse(
+      await _fetchJson(url),
+      expected: AndroidReleaseChannel.stable,
+      returnBuild: true,
+    );
+  }
+
+  Future<AndroidChannelArtifact> _resolveVerifiedReturn(int installedCode) async {
+    for (final url in [
+      AndroidChannelArtifact.returnManifest,
+      AndroidChannelArtifact.returnManifestForCode(installedCode),
+    ]) {
+      try {
+        final candidate = await _readReturnArtifact(url);
+        if (candidate.canReturnFrom(installedCode, installedVersion: _currentVersionName)) return candidate;
+      } catch (_) {
+        // Each independent feed must pass the full strict metadata contract.
+      }
+    }
+    throw const FormatException(
+      'No verified stable return build for this installed development version.',
+    );
+  }
+
+  Future<AndroidChannelArtifact> _resolveChannelArtifact() async {
+    final installed = AndroidChannelArtifact.installedChannel(_currentVersionName);
+    if (installed == null || _currentVersionCode <= 0) {
+      throw const FormatException('Installed Android build identity is unknown.');
+    }
+    if (_channel == AndroidReleaseChannel.stable) {
+      return _resolveVerifiedReturn(_currentVersionCode);
+    }
+    final recovery = await _readReturnArtifact(AndroidChannelArtifact.returnManifest);
+    final candidate = AndroidChannelArtifact.parse(
+      await _fetchJson(AndroidChannelArtifact.developmentManifest),
+      expected: AndroidReleaseChannel.development,
+    );
+    AndroidChannelArtifact.requireSafeDevelopmentCandidate(
+      candidate: candidate, recovery: recovery, installedCode: _currentVersionCode,
+    );
+    if (installed == AndroidReleaseChannel.development &&
+        !recovery.canReturnFrom(_currentVersionCode, installedVersion: _currentVersionName)) {
+      // A user who skipped previews can still have a verified return path
+      // through the retained per-code feed, independently of the new pair.
+      await _resolveVerifiedReturn(_currentVersionCode);
+    }
+    if (installed != _channel && !candidate.canInstallFrom(_currentVersionCode, _currentVersionName)) {
+      throw const FormatException('No newer installable development build yet.');
+    }
+    return candidate;
+  }
+
+  Future<bool> _checkChannelContract() async {
+    try {
+      final candidate = await _resolveChannelArtifact();
+      _checkedChannelArtifact = candidate;
+      _latest = AndroidUpdateInfo(
+        versionName: candidate.versionName, versionCode: candidate.versionCode,
+        tag: candidate.tag,
+        releaseUrl: '${AndroidChannelArtifact.repository}/releases/tag/${candidate.tag}',
+        apkUrl: candidate.apkUrl, sha256: candidate.sha256,
+        source: candidate.isReturnBuild ? 'verified stable return feed' : 'development feed',
+      );
+      _status = updateAvailable ? AndroidUpdateStatus.updateAvailable : AndroidUpdateStatus.upToDate;
+      _lastCheckedAt = DateTime.now();
+      await _prefs?.setInt(_channelLastCheckedKey, _lastCheckedAt!.millisecondsSinceEpoch);
+      return true;
+    } catch (e) {
+      _checkedChannelArtifact = null;
+      _latest = null;
+      _status = AndroidUpdateStatus.error;
+      _errorMessage = 'Channel unavailable: $e';
+      return false;
+    } finally {
+      _checking = false;
+      notifyListeners();
+    }
+  }
+
   Future<bool> maybeCheckAutomatically() async {
     if (!_initialized) {
       await init();
@@ -258,7 +400,7 @@ class AndroidUpdateService extends ChangeNotifier {
       await init();
     }
 
-    if (_checking) return false;
+    if (busy) return false;
 
     if (!manual && !automaticCheckDue) {
       return false;
@@ -269,6 +411,8 @@ class AndroidUpdateService extends ChangeNotifier {
     _errorMessage = null;
     _installMessage = null;
     notifyListeners();
+
+    if (_usesChannelContract) return _checkChannelContract();
 
     final candidates = <AndroidUpdateInfo>[];
     final errors = <String>[];
@@ -398,7 +542,7 @@ class AndroidUpdateService extends ChangeNotifier {
 
     _lastCheckedAt = DateTime.now();
     await _prefs?.setInt(
-      _lastCheckedKey,
+      _channelLastCheckedKey,
       _lastCheckedAt!.millisecondsSinceEpoch,
     );
 
@@ -448,7 +592,10 @@ class AndroidUpdateService extends ChangeNotifier {
       await init();
     }
 
-    if (_downloading) return false;
+    if (busy) return false;
+
+    if (_usesChannelContract && !await checkForUpdates(manual: true)) return false;
+    if (busy) return false;
 
     if (_latest == null) {
       await checkForUpdates(manual: true);
@@ -469,7 +616,7 @@ class AndroidUpdateService extends ChangeNotifier {
     }
 
     if (hasDownloadedApk) {
-      return installDownloadedUpdate();
+      return _installDownloadedUpdate();
     }
 
     final apkUrl = _effectiveApkUrl(info);
@@ -562,6 +709,8 @@ class AndroidUpdateService extends ChangeNotifier {
       _downloadedApkPath = file.path;
       _downloadedVersionName = info.versionName;
       _downloadedVersionCode = info.versionCode;
+      _downloadedHash = info.sha256;
+      _downloadedTag = info.tag;
       _downloadProgress = 1;
       _installMessage = 'Download complete. Opening Android installer…';
       notifyListeners();
@@ -575,7 +724,7 @@ class AndroidUpdateService extends ChangeNotifier {
         ),
       );
 
-      return await installDownloadedUpdate();
+      return await _installDownloadedUpdate();
     } catch (e, stackTrace) {
       try {
         await sink?.close();
@@ -604,11 +753,29 @@ class AndroidUpdateService extends ChangeNotifier {
   }
 
   Future<bool> installDownloadedUpdate() async {
+    if (busy) return false;
+    return downloadAndInstallLatestApk();
+  }
+
+  Future<bool> _installDownloadedUpdate() async {
+    if (_installing || _checking || _changingChannel) return false;
+    _installing = true;
+    notifyListeners();
+    try {
+      return await _performInstallerHandoff();
+    } finally {
+      _installing = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> _performInstallerHandoff() async {
     final info = _latest;
     final path = _downloadedApkPath;
 
-    if (info == null || path == null || path.isEmpty) {
-      return downloadAndInstallLatestApk();
+    if (info == null || path == null || path.isEmpty || !hasDownloadedApk) {
+      _installMessage = 'No matching downloaded APK. Check for updates again.';
+      return false;
     }
 
     final file = File(path);
@@ -618,10 +785,22 @@ class AndroidUpdateService extends ChangeNotifier {
       _downloadedVersionCode = null;
       _installMessage = null;
       notifyListeners();
-      return downloadAndInstallLatestApk();
+      return false;
     }
 
     try {
+      String? equalSwitchPeer;
+      if (_usesChannelContract) {
+        final verified = await _resolveChannelArtifact();
+        if (!verified.canInstallFrom(_currentVersionCode, _currentVersionName) ||
+            verified.tag != info.tag || verified.sha256 != info.sha256 ||
+            verified.versionCode != info.versionCode || verified.versionName != info.versionName) {
+          throw const FormatException('Channel artifact changed or is no longer eligible. Check for updates again.');
+        }
+        if (verified.versionCode == _currentVersionCode) {
+          equalSwitchPeer = verified.switchPeerVersionName;
+        }
+      }
       // Persist handoff BEFORE Android's installer can terminate this app.
       // No deletion unless next launch confirms target version installed.
       final prefs = _prefs;
@@ -637,6 +816,8 @@ class AndroidUpdateService extends ChangeNotifier {
           'sha256': info.sha256 ?? '',
           'versionName': info.versionName,
           'versionCode': info.versionCode ?? 0,
+          'strictChannel': _usesChannelContract,
+          'equalSwitchPeer': ?equalSwitchPeer,
         },
       );
 

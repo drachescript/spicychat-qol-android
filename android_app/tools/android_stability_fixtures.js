@@ -24,6 +24,6 @@ if(blob==='dd4724b78542319e7311aaf7af09ca6a3b22d521'){
   assert(exp.includes('verified=false;job=null; // Never turn the obsolete checkpoint into a partial current export.'));
 }
 assert(exp.includes('status.complete===false'));
-assert(bridge.includes('["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33"]'));
+assert(bridge.includes('["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36"]'));
 assert(bridge.includes('payload.accountScope!==before.scope'));
 console.log('v0.1.78 exact source guards passed (not live device verification)');

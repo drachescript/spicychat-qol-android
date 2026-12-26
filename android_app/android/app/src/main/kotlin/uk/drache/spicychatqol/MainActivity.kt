@@ -221,6 +221,18 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "uk.drache.spicychatqol/extension_view", NativeExtensionViewFactory(messenger)
+        )
+        MethodChannel(messenger, "uk.drache.spicychatqol/extension_host").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "sdk" -> result.success(Build.VERSION.SDK_INT)
+                "supported" -> result.success(ExtensionExecutionWorld.supported())
+                else -> result.notImplemented()
+            }
+        }
+
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -520,6 +532,48 @@ class MainActivity : FlutterActivity() {
                                 apk.path,
                             )
                             return@setMethodCallHandler
+                        }
+
+                        if (call.argument<Boolean>("strictChannel") == true) {
+                            val expectedCode = call.argument<Number>("versionCode")?.toLong() ?: 0L
+                            val expectedName = call.argument<String>("versionName").orEmpty()
+                            @Suppress("DEPRECATION")
+                            val flags = PackageManager.GET_SIGNATURES
+                            @Suppress("DEPRECATION")
+                            val candidate = packageManager.getPackageArchiveInfo(apk.path, flags)
+                            @Suppress("DEPRECATION")
+                            val installed = packageManager.getPackageInfo(packageName, flags)
+                            @Suppress("DEPRECATION")
+                            val candidateCode = if (Build.VERSION.SDK_INT >= 28)
+                                candidate?.longVersionCode ?: 0L else candidate?.versionCode?.toLong() ?: 0L
+                            @Suppress("DEPRECATION")
+                            val installedCode = if (Build.VERSION.SDK_INT >= 28)
+                                installed.longVersionCode else installed.versionCode.toLong()
+                            @Suppress("DEPRECATION")
+                            val candidateSigners = candidate?.signatures?.toSet().orEmpty()
+                            @Suppress("DEPRECATION")
+                            val installedSigners = installed.signatures?.toSet().orEmpty()
+                            // Android allows same-code replacement, but only an
+                            // explicitly verified opposite-channel pair is eligible.
+                            val peer = call.argument<String>("equalSwitchPeer")
+                            val stablePattern = Regex("""^\d+\.\d+\.\d+$""")
+                            val devPattern = Regex("""^\d+\.\d+\.\d+-dev\.[1-9]\d*$""")
+                            val installedName = installed.versionName.orEmpty()
+                            val oppositeChannels =
+                                (stablePattern.matches(installedName) && devPattern.matches(expectedName)) ||
+                                (devPattern.matches(installedName) && stablePattern.matches(expectedName))
+                            val equalSwitch = candidateCode == installedCode &&
+                                peer == installedName && oppositeChannels
+                            if (!expectedSha.matches(Regex("^[0-9a-f]{64}$")) ||
+                                candidate == null || candidate.packageName != packageName ||
+                                candidate.versionName != expectedName ||
+                                candidateCode != expectedCode ||
+                                (candidateCode <= installedCode && !equalSwitch) ||
+                                candidateSigners.isEmpty() || candidateSigners != installedSigners) {
+                                result.error("APK_CHANNEL_IDENTITY_INVALID",
+                                    "The APK package, build code, version or signing identity is not eligible for this channel switch.", null)
+                                return@setMethodCallHandler
+                            }
                         }
 
                         if (expectedSha.matches(Regex("^[0-9a-f]{64}$"))) {

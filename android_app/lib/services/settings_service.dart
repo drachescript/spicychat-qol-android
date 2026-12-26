@@ -284,12 +284,20 @@ class SettingsService extends ChangeNotifier {
     'dsqIdleReadStatusV1',
     'dsqAndroidScannerLastScanV1',
     'dsqPersonaCorrectionsCloudCacheV1',
+    'dsqPersonaLibraryCloudCacheV1',
     'dsqPrivateFyCipherCacheV2',
   };
 
+  static bool _localRpKey(String key) {
+    final name = key.replaceFirst(RegExp(r'^(dsSettingV1:)+'), '');
+    return const ['dsqRpConfigV1:', 'dsqRpEvidenceV1:', 'dsqRpStageV1:']
+        .any((prefix) => name.startsWith(prefix));
+  }
+
   static bool _durableScannerKey(String key) =>
+      _localRpKey(key) ||
       const {'dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
-      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:'].any((prefix) => key.startsWith(prefix));
+      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
@@ -299,7 +307,9 @@ class SettingsService extends ChangeNotifier {
   final Set<String> _coldScannerKeys = <String>{};
   static bool _coldScannerKey(String key) => const [
     'dsqScannerInventoryV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:',
-    'dsqScannerImportedV1:', 'dsqScannerCollectionsV2:', 'dsqIdleFavoritesV1:'
+    'dsqScannerImportedV1:', 'dsqScannerCollectionsV2:', 'dsqIdleFavoritesV1:',
+    'dsqForYouUsageV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:',
+    'dsqPersonaImageV1:', 'dsqNativeMemoryEvidenceV1:',
   ].any((prefix) => key.startsWith(prefix));
   bool _hasLargeValue(String key) => _largeStringValues.containsKey(key) || _coldScannerKeys.contains(key);
   void _rememberLargeValue(String key, String value) {
@@ -1556,7 +1566,8 @@ class SettingsService extends ChangeNotifier {
         final prefs=AndroidLocalFeatureStorage.map(AndroidLocalFeatureStorage.decode(raw['settings']));
         Object? preference(String name) => AndroidLocalFeatureStorage.decode(raw['dsSettingV1:$name'])??prefs[name];
         if(preference('enabled')==false || !AndroidLocalFeatureStorage.metadataPreferences.any((name)=>
-            (preference(name)??(name=='dailyMessageLimitTrackerEnabled'))==true)) {
+            (name!='chatExportIncludeGenerationDetails'||request['androidExportModelEvidence']==true) &&
+            (preference(name)??(name=='dailyMessageLimitTrackerEnabled'||name=='chatExportIncludeGenerationDetails'))==true)) {
           return failure('disabled');
         }
         if(_projectionClock.elapsedMilliseconds < _projectionPressureUntil) noteAndroidLedgerReply('pressure-at-admission');
@@ -1835,6 +1846,16 @@ class SettingsService extends ChangeNotifier {
     var total = 0;
     var chars = 0;
     for (final key in keyList) {
+      if (_coldScannerKeys.contains(key)) {
+        // Read and count one cold record at a time, off the UI isolate.
+        // Never retain its decoded value in the byte-count identity cache.
+        final raw = await _readStorageRaw(key);
+        if (raw != null) {
+          final counts = await compute(countNativeStorageBytes, <String, Object?>{key: raw});
+          total += counts[key] ?? 0;
+        }
+        continue;
+      }
       final raw = _rawGet(key);
       if (raw == null) continue;
       final cached = _nativeByteCounts[key];
@@ -1850,7 +1871,8 @@ class SettingsService extends ChangeNotifier {
         : countNativeStorageBytes(pending);
     for (final entry in fresh.entries) {
       final raw = pending[entry.key]!;
-      if (_canReuseProjection && countEpoch == _countCacheEpoch && identical(_rawGet(entry.key), raw)) {
+      if (_canReuseProjection && countEpoch == _countCacheEpoch &&
+          !_coldScannerKeys.contains(entry.key) && identical(_rawGet(entry.key), raw)) {
         _nativeByteCounts[entry.key] = (raw, entry.value);
       }
       total += entry.value;
@@ -1859,9 +1881,11 @@ class SettingsService extends ChangeNotifier {
   });
 
   static bool _devicePrivateBackupKey(String key) =>
+      _localRpKey(key) ||
       _qolSyncPrivateBackupKeys.contains(key) ||
       key.startsWith('dsqPrivateForYouAutoV1:') ||
-      key.startsWith('dsqPrivateForYouSyncConsentV1:');
+      key.startsWith('dsqPrivateForYouSyncConsentV1:') ||
+      const ['dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:', 'dsqPersonaAutoDevicesV1:'].any((prefix) => key.startsWith(prefix));
 
   Map<String, dynamic> getAllStorageAsJson({bool excludeDevicePrivate = false}) {
     final result = <String, dynamic>{};
@@ -1875,47 +1899,37 @@ class SettingsService extends ChangeNotifier {
     return result;
   }
 
-  Map<String, Object?> _getRawSnapshot() {
-    final result = <String, Object?>{};
-    for (final key in _allKeys()) {
-      result[key] = _rawGet(key);
-    }
-    return result;
-  }
-
-  Future<void> _restoreRawSnapshot(Map<String, Object?> snapshot) async {
-    for (final key in _allKeys().toList()) {
-      if (!snapshot.containsKey(key)) {
-        await _removeRaw(key);
-      }
-    }
-
-    for (final entry in snapshot.entries) {
-      await _setRaw(entry.key, entry.value);
-    }
-  }
-
   String exportFullBackup() {
     final backup = getAllStorageAsJson(excludeDevicePrivate: true);
     return jsonEncode(backup);
   }
 
   Future<void> importFullBackup(Map<String, dynamic> backup) => _mutateInOrder(() async {
-    final before = _getRawSnapshot();
-
+    // Import overlays existing settings; unrelated private records and scanner
+    // checkpoints must never be read or rewritten just to roll back an import.
+    final updates = <String, Object?>{};
+    final before = <String, Object?>{};
+    for (final entry in backup.entries) {
+      if (_devicePrivateBackupKey(entry.key)) continue;
+      final value = entry.value is String ? entry.value : jsonEncode(entry.value);
+      if (_integrityListKeys.contains(entry.key)) {
+        _validateIntegrityValue(entry.key, value);
+      }
+      updates[entry.key] = value;
+      before[entry.key] = await _readStorageRaw(entry.key);
+    }
+    final attempted = <String>[];
     try {
-      for (final entry in backup.entries) {
-        if (_devicePrivateBackupKey(entry.key)) continue;
-        final value = entry.value;
-        if (value is String) {
-          await _setRaw(entry.key, value);
-        } else {
-          await _setRaw(entry.key, jsonEncode(value));
-        }
+      for (final entry in updates.entries) {
+        attempted.add(entry.key);
+        await _setRaw(entry.key, entry.value);
       }
       _loadSettings();
     } catch (_) {
-      await _restoreRawSnapshot(before);
+      for (final key in attempted.reversed) {
+        // Do not touch keys outside the import, including private evidence.
+        await _setRaw(key, before[key]);
+      }
       _loadSettings();
       rethrow;
     }

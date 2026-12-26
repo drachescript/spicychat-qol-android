@@ -183,15 +183,16 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       : { ok: false, status: "navigation-timeout", botId };
   }
 
+  const dislikeBootstrap = new URLSearchParams(location.search || "");
   const dislikeDocumentId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   let dislikeJob = null;
 
   function dislikeWorkerIdentity(message) {
     const params = new URLSearchParams(location.search || "");
-    const botId = String(params.get("dsQuickBotId") || "").trim().toLowerCase();
-    const jobId = String(params.get("dsQuickJobId") || "").trim();
+    const botId = String(dislikeBootstrap.get("dsQuickBotId") || "").trim().toLowerCase();
+    const jobId = String(dislikeBootstrap.get("dsQuickJobId") || "").trim();
     const routeId = String(location.pathname.match(/^\/chat\/([^/]+)(?:\/|$)/i)?.[1] || "").toLowerCase();
-    if (!DS.state.quickDislikeWorker || params.get("dsQuickDislike") !== "1" ||
+    if (!DS.state.quickDislikeWorker || dislikeBootstrap.get("dsQuickDislike") !== "1" || (params.has("dsQuickDislike") && (params.get("dsQuickDislike")!=="1" || params.get("dsQuickBotId")!==botId || params.get("dsQuickJobId")!==jobId)) ||
         !botId || !jobId || routeId !== botId || String(message?.botId || "").toLowerCase() !== botId ||
         String(message?.jobId || "") !== jobId ||
         (message?.documentId && message.documentId !== dislikeDocumentId)) return null;
@@ -212,7 +213,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if (!identity) return { ok: false, status: "worker-identity-mismatch" };
     const mounted = dislikeTargetMounted(identity.botId);
     const unavailable = !mounted && unavailableChatStatus();
-    return { ok: true, ...identity, ready: document.readyState === "complete" &&
+    return { ok: true, ...identity, ready: document.readyState !== "loading" &&
       !ratingModal() && (!!unavailable || mounted) };
   }
 
@@ -588,6 +589,9 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }
 
     blockedBots.meta = blockedBots.meta || {};
+    if (name && !beforeBlocked.names?.includes(name)) {
+      blockedBots.meta["name:" + name] = { name, savedAt: Date.now(), manualBlocked: true };
+    }
     if (id) {
       blockedBots.meta[id] = {
         ...(blockedBots.meta[id] || {}),
@@ -612,6 +616,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       }
       if (name && !(beforeBlocked.names || []).includes(name)) {
         DS.state.blockedBots.names = (DS.state.blockedBots.names || []).filter(value => value !== name);
+        if (DS.state.blockedBots.meta) delete DS.state.blockedBots.meta["name:" + name];
       }
       DS.setQuickStatus?.("Could not save that block. Please retry.");
       return { ok: false, error: "storage-failed", id };

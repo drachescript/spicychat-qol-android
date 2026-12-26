@@ -119,6 +119,9 @@ function readSettingsFromPage() {
     chatJumpToStartShortcut: checked("chatJumpToStartShortcut"),
     chatOpenWindowShortcut: checked("chatOpenWindowShortcut"),
     chatGenerationSettingsShortcut: checked("chatGenerationSettingsShortcut"),
+    chatImageSettingsShortcut: checked("chatImageSettingsShortcut"),
+    chatRpReviewShortcut: checked("chatRpReviewShortcut"),
+    chatRpInlineAssistant: checked("chatRpInlineAssistant"),
 
 
     enableBulkMemoryManager: checked("enableBulkMemoryManager"),
@@ -127,6 +130,7 @@ function readSettingsFromPage() {
     memoryAutoLoadAll: checked("memoryAutoLoadAll"),
 
     showChatListTools: checked("showChatListTools"),
+    showChatListBlockedBadge: checked("showChatListBlockedBadge"),
     enableChatOrganizer: checked("enableChatOrganizer"),
     enableChatPins: checked("enableChatPins"),
     chatListTwoColumns: checked("chatListTwoColumns"),
@@ -177,7 +181,7 @@ function readSettingsFromPage() {
     personaHistoryIncludePrevious: checked("personaHistoryIncludePrevious"),
     enablePersonaChatHistory: checked("enablePersonaChatHistory"),
     chatIndexEnhanceNativeSearch: checked("chatIndexEnhanceNativeSearch"),
-    chatIndexStandaloneLauncher: checked("chatIndexStandaloneLauncher"),
+    chatIndexStandaloneLauncher: loadedSettingsSnapshot.chatIndexStandaloneLauncher ?? false,
 
 
 
@@ -241,7 +245,7 @@ function readSettingsFromPage() {
     hideChatImageButton: checked("hideChatImageButton"),
     hideChatImageMenuAction: checked("hideChatImageMenuAction"),
     replaceChatImageWithOocButton: checked("replaceChatImageWithOocButton"),
-    showAsteriskButton: false,
+    showAsteriskButton: loadedSettingsSnapshot.showAsteriskButton ?? false,
     composerShortcutPlacement: ["inside-right", "outside-left", "outside-right"].includes(value("composerShortcutPlacement")) ? value("composerShortcutPlacement") : "inside-right",
     enableChatKeyboardShortcuts: checked("enableChatKeyboardShortcuts"),
     chatKeyboardShortcuts: normalizeChatKeyboardBindings(value("chatKeyboardShortcuts", '{"previous":"ArrowLeft","next":"ArrowRight"}')),
@@ -387,7 +391,7 @@ function readSettingsFromPage() {
 
 
 
-    chatExportLoadPreviousMessages: checked("chatExportLoadPreviousMessages"),
+    chatExportLoadPreviousMessages: loadedSettingsSnapshot.chatExportLoadPreviousMessages ?? false,
     chatExportHistoryMode: value("chatExportHistoryMode", "api"),
 
 
@@ -409,6 +413,7 @@ function readSettingsFromPage() {
     personaOrgSearch: checked("personaOrgSearch", true),
     personaOrgFavorites: checked("personaOrgFavorites", true),
     personaOrgFolders: checked("personaOrgFolders", true),
+    personaOrgFolderNavigator: checked("personaOrgFolderNavigator", false),
     personaOrgLibrary: checked("personaOrgLibrary", true),
     personaOrgDuplicate: checked("personaOrgDuplicate", true),
     personaOrgProfileLinks: checked("personaOrgProfileLinks", true),
@@ -465,14 +470,15 @@ function readSettingsFromPage() {
     showExactMessageCounts: checked("showExactMessageCounts"),
     showBotRatingScores: checked("showBotRatingScores"),
     showBotCreationDates: checked("showBotCreationDates"),
+    showActualNsfwBadge: checked("showActualNsfwBadge"),
     showNewBotBadge: checked("showNewBotBadge"),
     expandBotNamesOnHover: checked("expandBotNamesOnHover"),
     cardTokenShowGreeting: checked("cardTokenShowGreeting", true),
-    cardTokenShowDescription: false,
+    cardTokenShowDescription: loadedSettingsSnapshot.cardTokenShowDescription ?? false,
     cardTokenShowPersonality: checked("cardTokenShowPersonality"),
     cardTokenShowScenario: checked("cardTokenShowScenario"),
     cardTokenShowExamples: checked("cardTokenShowExamples"),
-    cardTokenShowCombined: false,
+    cardTokenShowCombined: loadedSettingsSnapshot.cardTokenShowCombined ?? false,
     hideGroupChats: checked("hideGroupChats"),
     publicPersonalityOnly: checked("publicPersonalityOnly"),
     showLorebookFilters: checked("showLorebookFilters"),
@@ -517,16 +523,24 @@ function readSettingsFromPage() {
     applyBotBlockingToLorebooks: checked("applyBotBlockingToLorebooks", false),
     showLorebookBlockButtons: checked("showLorebookBlockButtons", false),
     lorebookTrackHistory: checked("lorebookTrackHistory", false),
+    enableListingNameSort: checked("enableListingNameSort", false),
+    enableLorebookKeywordLayoutFix: checked("enableLorebookKeywordLayoutFix", false),
     showLorebookConnections: checked("showLorebookConnections", false),
+    rulebookCardNewTabLinks: checked("rulebookCardNewTabLinks", false),
+    showPublicPersonalityFilterControl: checked("showPublicPersonalityFilterControl", false),
+    showDiscoveryTagFilterShortcut: checked("showDiscoveryTagFilterShortcut", false),
+    trackBrowsedBotMetadata: checked("trackBrowsedBotMetadata", false),
+    enableMobileListingLayoutFix: checked("enableMobileListingLayoutFix", false),
+    enableMobileChatLayoutFixes: checked("enableMobileChatLayoutFixes", false),
     lorebookBlockedIds: linesToArray(value("lorebookBlockedIds")),
     blockedBotIds: uniqueClean(blockingDataLoaded ? blockedState.ids : (loadedSettingsSnapshot.blockedBotIds || [])),
     blockedBotNames: uniqueClean(blockingDataLoaded ? blockedState.names : (loadedSettingsSnapshot.blockedBotNames || [])),
     blockedBotSortMode: getBotSortMode("blocked"),
     hiddenCardMode: value("hiddenCardMode", "hide"),
 
-    autoLoadAllOpenedChats: false,
+    autoLoadAllOpenedChats: loadedSettingsSnapshot.autoLoadAllOpenedChats ?? false,
     deepImportMaxPages: 80,
-    showBlockCurrentBotButton: false,
+    showBlockCurrentBotButton: loadedSettingsSnapshot.showBlockCurrentBotButton ?? false,
     enablePersonalUsageSummary: checked("enablePersonalUsageSummary"),
     debug: checked("debug"),
     // Only installed feature modules contribute their controls here.
@@ -690,6 +704,7 @@ function readSingleSettingFromPage(settingKey) {
     case "memoryAutoLoadAll": return (checked("memoryAutoLoadAll"));
 
     case "showChatListTools": return (checked("showChatListTools"));
+    case "showChatListBlockedBadge": return checked("showChatListBlockedBadge");
     case "enableChatOrganizer": return (checked("enableChatOrganizer"));
     case "chatListPopoutShortcut": return checked("chatListPopoutShortcut");
     case "chatListRenameShortcut": return checked("chatListRenameShortcut");
@@ -739,7 +754,7 @@ function readSingleSettingFromPage(settingKey) {
     case "personaHistoryIncludePrevious": return checked("personaHistoryIncludePrevious");
     case "enableChatIndex": return checked("enableChatIndex");
     case "chatIndexEnhanceNativeSearch": return checked("chatIndexEnhanceNativeSearch");
-    case "chatIndexStandaloneLauncher": return checked("chatIndexStandaloneLauncher");
+    case "chatIndexStandaloneLauncher": return SETTINGS_AUTOSAVE_MISSING;
 
 
 
@@ -798,7 +813,7 @@ function readSingleSettingFromPage(settingKey) {
     case "hideChatImageButton": return (checked("hideChatImageButton"));
     case "hideChatImageMenuAction": return (checked("hideChatImageMenuAction"));
     case "replaceChatImageWithOocButton": return (checked("replaceChatImageWithOocButton"));
-    case "showAsteriskButton": return false;
+    case "showAsteriskButton": return SETTINGS_AUTOSAVE_MISSING;
     case "composerShortcutPlacement": return (["inside-right", "outside-left", "outside-right"].includes(value("composerShortcutPlacement")) ? value("composerShortcutPlacement") : "inside-right");
     case "enableChatKeyboardShortcuts": return checked("enableChatKeyboardShortcuts");
     case "chatKeyboardShortcuts": return normalizeChatKeyboardBindings(value("chatKeyboardShortcuts"));
@@ -943,7 +958,7 @@ function readSingleSettingFromPage(settingKey) {
 
 
 
-    case "chatExportLoadPreviousMessages": return (checked("chatExportLoadPreviousMessages"));
+    case "chatExportLoadPreviousMessages": return SETTINGS_AUTOSAVE_MISSING;
     case "chatExportHistoryMode": return (value("chatExportHistoryMode", "api"));
 
 
@@ -964,6 +979,7 @@ function readSingleSettingFromPage(settingKey) {
     case "personaOrgSearch": return checked("personaOrgSearch", true);
     case "personaOrgFavorites": return checked("personaOrgFavorites", true);
     case "personaOrgFolders": return checked("personaOrgFolders", true);
+    case "personaOrgFolderNavigator": return checked("personaOrgFolderNavigator", false);
     case "personaOrgLibrary": return checked("personaOrgLibrary", true);
     case "personaOrgDuplicate": return checked("personaOrgDuplicate", true);
     case "personaOrgProfileLinks": return checked("personaOrgProfileLinks", true);
@@ -1022,11 +1038,11 @@ function readSingleSettingFromPage(settingKey) {
     case "showBotCreationDates": return (checked("showBotCreationDates"));
     case "expandBotNamesOnHover": return (checked("expandBotNamesOnHover"));
     case "cardTokenShowGreeting": return (checked("cardTokenShowGreeting", true));
-    case "cardTokenShowDescription": return (false);
+    case "cardTokenShowDescription": return SETTINGS_AUTOSAVE_MISSING;
     case "cardTokenShowPersonality": return (checked("cardTokenShowPersonality"));
     case "cardTokenShowScenario": return (checked("cardTokenShowScenario"));
     case "cardTokenShowExamples": return (checked("cardTokenShowExamples"));
-    case "cardTokenShowCombined": return (false);
+    case "cardTokenShowCombined": return SETTINGS_AUTOSAVE_MISSING;
     case "hideGroupChats": return (checked("hideGroupChats"));
     case "publicPersonalityOnly": return (checked("publicPersonalityOnly"));
     case "showLorebookFilters": return (checked("showLorebookFilters"));
@@ -1068,20 +1084,31 @@ function readSingleSettingFromPage(settingKey) {
     case "applyBotBlockingToLorebooks": return (checked("applyBotBlockingToLorebooks", false));
     case "showLorebookBlockButtons": return (checked("showLorebookBlockButtons", false));
     case "lorebookTrackHistory": return (checked("lorebookTrackHistory", false));
+    case "enableListingNameSort": return checked("enableListingNameSort", false);
+    case "enableLorebookKeywordLayoutFix": return checked("enableLorebookKeywordLayoutFix", false);
     case "showLorebookConnections": return checked("showLorebookConnections", false);
+    case "rulebookCardNewTabLinks": return checked("rulebookCardNewTabLinks", false);
+    case "showPublicPersonalityFilterControl": return checked("showPublicPersonalityFilterControl", false);
+    case "showDiscoveryTagFilterShortcut": return checked("showDiscoveryTagFilterShortcut", false);
+    case "trackBrowsedBotMetadata": return checked("trackBrowsedBotMetadata", false);
+    case "enableMobileListingLayoutFix": return checked("enableMobileListingLayoutFix", false);
+    case "enableMobileChatLayoutFixes": return checked("enableMobileChatLayoutFixes", false);
     case "lorebookBlockedIds": return (linesToArray(value("lorebookBlockedIds")));
     case "blockedBotIds": return (uniqueClean(blockingDataLoaded ? blockedState.ids : (loadedSettingsSnapshot.blockedBotIds || [])));
     case "blockedBotNames": return (uniqueClean(blockingDataLoaded ? blockedState.names : (loadedSettingsSnapshot.blockedBotNames || [])));
     case "blockedBotSortMode": return (getBotSortMode("blocked"));
     case "hiddenCardMode": return (value("hiddenCardMode", "hide"));
-    case "autoLoadAllOpenedChats": return (false);
+    case "autoLoadAllOpenedChats": return SETTINGS_AUTOSAVE_MISSING;
     case "deepImportMaxPages": return (80);
-    case "showBlockCurrentBotButton": return (false);
+    case "showBlockCurrentBotButton": return SETTINGS_AUTOSAVE_MISSING;
     case "enablePersonalUsageSummary": return (checked("enablePersonalUsageSummary"));
     case "chatAlwaysShowProfileLink": return checked("chatAlwaysShowProfileLink");
     case "chatJumpToStartShortcut": return checked("chatJumpToStartShortcut");
     case "chatOpenWindowShortcut": return checked("chatOpenWindowShortcut");
     case "chatGenerationSettingsShortcut": return checked("chatGenerationSettingsShortcut");
+    case "chatImageSettingsShortcut": return checked("chatImageSettingsShortcut");
+    case "chatRpReviewShortcut": return checked("chatRpReviewShortcut");
+    case "chatRpInlineAssistant": return checked("chatRpInlineAssistant");
 
     case "showNewBotBadge": return checked("showNewBotBadge");
     case "debug": return (checked("debug"));

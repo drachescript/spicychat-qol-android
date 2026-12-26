@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - compatibility-production-preparation
+      - dev
   pull_request:
     branches:
       - main
@@ -94,6 +95,9 @@ jobs:
           node android_app/tools/android_cloud_export_fixtures.js android_app/assets/native/chat-export.js android_app/assets/native/qol-private-engine.js android_app/assets/js/bridge.js android_app/assets/options/options-bridge.js
           if ($LASTEXITCODE -ne 0) { throw "Android native fixtures failed" }
 
+      - name: Verify standalone shortcut syntax and route gates
+        run: node android_app/tools/standalone_quick_edit_fixtures.js
+
       - name: Verify Android shared storage restoration
         shell: pwsh
         run: node android_app/tools/android_restore_fixtures.js android_app/lib/services/js_bundle_service.dart android_app/assets/js/core.js
@@ -126,10 +130,70 @@ jobs:
           node android_app/tools/android_stability_fixtures.js android_app/assets/js/chat-export.js android_app/assets/js/bridge.js
           if ($LASTEXITCODE -ne 0) { throw "Android stability fixtures failed" }
 
+      - name: Verify development release reservations
+        run: python -m unittest discover -s tools -p test_development_release.py -v
+
       - name: Flutter regression tests
         working-directory: android_app
         shell: pwsh
         run: flutter test --no-pub --concurrency=1
+
+      - name: Compile native development APK (debug, no publication)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        working-directory: android_app
+        run: flutter build apk --debug --no-pub
+
+      - name: Compile release-mode development APK for inspection (debug signer only)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        working-directory: android_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -f android/key.properties
+          flutter build apk --release --no-pub
+
+      - name: Inspect GitHub-built development APK (analysis only)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android_app/build/app/outputs/flutter-apk/app-release.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p apk-analysis
+          printf '%s\n' "$GITHUB_SHA" > apk-analysis/source-commit.txt
+          "$tools/aapt" dump badging "$apk" > apk-analysis/badging.txt
+          grep -F "name='uk.drache.spicychatqol'" apk-analysis/badging.txt
+          "$tools/aapt" dump permissions "$apk" > apk-analysis/permissions.txt
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > apk-analysis/signing.txt
+          python -m zipfile -t "$apk" > apk-analysis/zip-integrity.txt
+          sha256sum "$apk" > apk-analysis/SHA256SUMS.txt
+          unzip -l "$apk" > apk-analysis/contents.txt
+          python - "$apk" "$tools" <<'PY'
+          import re, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          from development_release import signer, verify_apk
+          apk, tools = map(Path, sys.argv[1:])
+          name, code = re.search(r'^version:\s*([^+\s]+)\+(\d+)\s*$', Path('android_app/pubspec.yaml').read_text(), re.M).groups()
+          verify_apk(apk, tools, name, int(code), signer(apk, tools), Path('android_app'))
+          Path('apk-analysis/bundle-verification.txt').write_text('PASS: package, version, SDK, ZIP, bundled asset digests and ABIs. Debug signer only.\n')
+          PY
+          printf '%s\n' "$GITHUB_SHA" > apk-analysis/source-commit.txt
+          echo 'Release-mode APK built and inspected by GitHub Actions with debug signing; analysis only, not an installable channel release.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload GitHub development APK analysis
+        if: always() && github.ref == 'refs/heads/dev' && github.event_name == 'push' && hashFiles('apk-analysis/source-commit.txt') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-dev-apk-analysis-${{ github.run_attempt }}
+          path: apk-analysis/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Compile isolated-world device tests (not executed)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        working-directory: android_app/android
+        run: ./gradlew :app:assembleDebugAndroidTest
 
       - name: Verify immutable QoL evidence and seal successful validation
         env:

@@ -1151,6 +1151,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       const error = new Error(`chat history API ${response?.status || "failed"}${suffix}`);
       error.status = response?.status || "failed";
       error.httpStatus = Number(response?.httpStatus || 0);
+      error.retryAfterMs = Number(response?.retryAfterMs || 0);
       error.authRefreshes = authRefreshes;
       throw error;
     }
@@ -1169,6 +1170,17 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   // Very short freshness for page one so regenerated replies aren't hidden.
   const historyPageCache = new Map();
   const historyPagePending = new Map();
+  let historyExpiryTimer;
+  function sweepHistoryPages(){
+    clearTimeout(historyExpiryTimer);
+    const now=Date.now();let next=Infinity;
+    for(const [k,page] of historyPageCache){
+      if(page.expiresAt<=now)historyPageCache.delete(k);
+      else next=Math.min(next,page.expiresAt);
+    }
+    if(Number.isFinite(next))historyExpiryTimer=setTimeout(sweepHistoryPages,Math.max(1,next-now));
+  }
+  window.addEventListener("pagehide",()=>{clearTimeout(historyExpiryTimer);historyPageCache.clear();});
   DS.fetchChatHistoryPageShared = async function fetchChatHistoryPageShared(characterId, conversationId, options = {}) {
     const character = String(characterId || "").trim().toLowerCase();
     const conversation = String(conversationId || "").trim().toLowerCase();
@@ -1185,7 +1197,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         if (response?.ok === false) return response;
         historyPageCache.delete(key);
         historyPageCache.set(key, { response, expiresAt: Date.now() + (cursor ? 90_000 : 10_000) });
-        while (historyPageCache.size > 8) historyPageCache.delete(historyPageCache.keys().next().value);
+        while (historyPageCache.size > 4) historyPageCache.delete(historyPageCache.keys().next().value);
+        sweepHistoryPages();
         return response;
       }).finally(() => { historyPagePending.delete(key); });
     historyPagePending.set(key, promise);
@@ -1396,6 +1409,41 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       return {ok:false,status:[401,403].includes(httpStatus)?'restricted':'fetch_failed',
         reason,httpStatus,retryAfterMs:Number(error?.retryAfterMs || 0)};
     }
+  };
+
+  // Profile-only classification; never infer from tags or avatar flags.
+  let nsfwVisit = null;
+  DS.applyActualNsfwBadge = function () {
+    const id = location.pathname.match(/^\/chatbot\/([0-9a-f-]{36})\/?$/i)?.[1]?.toLowerCase();
+    const enabled = DS.state?.settings?.enabled && DS.state.settings.showActualNsfwBadge;
+    const remove = () => document.querySelectorAll('.ds-actual-nsfw-badge').forEach(n => n.remove());
+    if (!enabled || !id) { nsfwVisit = null; remove(); return; }
+    if (nsfwVisit?.id !== id) { remove(); nsfwVisit = {id, next:0, pending:false, value:null}; }
+    const visit = nsfwVisit;
+    const render = () => {
+      if (nsfwVisit !== visit || !DS.state?.settings?.enabled || !DS.state.settings.showActualNsfwBadge || !location.pathname.match(/^\/chatbot\/([0-9a-f-]{36})\/?$/i) || !location.pathname.toLowerCase().includes(id)) return;
+      if (visit.value !== true) { remove(); return; }
+      const headings = [...document.querySelectorAll('main h1, h1')];
+      const heading = headings.find(h => h.textContent.trim() === visit.name) || (headings.length === 1 ? headings[0] : null);
+      if (!heading) return;
+      if (heading.querySelector('.ds-actual-nsfw-badge')) return;
+      remove();
+      const badge = document.createElement('span');
+      badge.className = 'ds-actual-nsfw-badge'; badge.dataset.dsOwned = '1';
+      badge.textContent = 'NSFW'; badge.title = 'SpicyChat API classification (independent of public tags)';
+      heading.append(badge);
+    };
+    render();
+    if (visit.pending || Date.now() < visit.next) return;
+    visit.pending = true;
+    void DS.fetchResearchCharacterMetadata(id).then(result => {
+      if (nsfwVisit !== visit) return;
+      const row = result?.record;
+      visit.value = result?.ok && typeof row?.is_nsfw === 'boolean' ? row.is_nsfw : null;
+      visit.name = String(row?.name || row?.character_name || '').trim();
+      visit.next = Date.now() + (visit.value === null ? 60000 : 300000);
+      render();
+    }).catch(() => { visit.next = Date.now() + 60000; visit.value = null; if (nsfwVisit === visit) remove(); }).finally(() => { visit.pending = false; });
   };
 
   DS.fetchCharacterArchiveData = async function fetchCharacterArchiveData(botId) {

@@ -1,0 +1,210 @@
+name: Android Development Draft Release
+
+# Tag is an explicit reservation and build request on validated dev.
+# A branch-only workflow can run on a tag push without adding it to main.
+on:
+  push:
+    tags:
+      - 'android-preview-*'
+
+permissions:
+  contents: read
+  actions: read
+
+# Share the future stable-release lock. Do not publish or update website feeds.
+concurrency:
+  group: android-stable-release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: vars.ANDROID_DEV_DRAFTS_ENABLED == 'true' && github.repository == 'drachescript/spicychat-qol-android'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: android-development-signing
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve exact validated source and reserve codes
+        id: plan
+        run: python tools/development_release.py plan
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.plan.outputs.stableCommit }}
+          path: stable-source
+          persist-credentials: false
+
+      - name: Download development validation evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: android-validation-handoff-${{ steps.plan.outputs.devAttempt }}
+          path: handoff
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.plan.outputs.devRun }}
+
+      - name: Download stable validation evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: android-validation-handoff-${{ steps.plan.outputs.stableAttempt }}
+          path: stable-source/handoff
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.plan.outputs.stableRun }}
+
+      - name: Consume matching validation handoffs
+        id: qol
+        env:
+          DEV_SHA: ${{ steps.plan.outputs.devCommit }}
+          DEV_RUN: ${{ steps.plan.outputs.devRun }}
+          DEV_ATTEMPT: ${{ steps.plan.outputs.devAttempt }}
+          STABLE_SHA: ${{ steps.plan.outputs.stableCommit }}
+          STABLE_RUN: ${{ steps.plan.outputs.stableRun }}
+          STABLE_ATTEMPT: ${{ steps.plan.outputs.stableAttempt }}
+        run: |
+          set -euo pipefail
+          RELEASE_SHA="$DEV_SHA" python tools/release_handoff.py consume --run "$DEV_RUN" --attempt "$DEV_ATTEMPT"
+          (cd stable-source; RELEASE_SHA="$STABLE_SHA" GITHUB_OUTPUT="$RUNNER_TEMP/stable-qol-output" python tools/release_handoff.py consume --run "$STABLE_RUN" --attempt "$STABLE_ATTEMPT")
+          python - <<'PY'
+          import json
+          a=json.load(open('handoff/evidence.json'))
+          b=json.load(open('stable-source/handoff/evidence.json'))
+          if a['event'] != b['event'] or a['sourceFingerprint'] != b['sourceFingerprint']:
+              raise ValueError('Stable and development QoL validation inputs differ')
+          PY
+
+      - uses: actions/checkout@v4
+        with:
+          repository: drachescript/spicychat-qol-extension
+          ref: ${{ steps.qol.outputs.sha }}
+          path: spicychat-qol-extension
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.47.9'
+          cache: true
+          pub-cache: true
+
+      - name: Recheck pinned extension and synchronize both APK trees
+        shell: bash
+        env:
+          DEV_SHA: ${{ steps.plan.outputs.devCommit }}
+          DEV_RUN: ${{ steps.plan.outputs.devRun }}
+          DEV_ATTEMPT: ${{ steps.plan.outputs.devAttempt }}
+          STABLE_SHA: ${{ steps.plan.outputs.stableCommit }}
+          STABLE_RUN: ${{ steps.plan.outputs.stableRun }}
+          STABLE_ATTEMPT: ${{ steps.plan.outputs.stableAttempt }}
+        run: |
+          set -euo pipefail
+          for root in . stable-source; do
+            (cd "$root"
+             python tools/check_android_toolchain.py --check-flutter
+             if [[ "$root" == "." ]]; then
+               RELEASE_SHA="$DEV_SHA" python tools/release_handoff.py recheck --run "$DEV_RUN" --attempt "$DEV_ATTEMPT" --qol "$GITHUB_WORKSPACE/spicychat-qol-extension"
+             else
+               RELEASE_SHA="$STABLE_SHA" python tools/release_handoff.py recheck --run "$STABLE_RUN" --attempt "$STABLE_ATTEMPT" --qol "$GITHUB_WORKSPACE/spicychat-qol-extension"
+             fi
+             pwsh -NoProfile -File ./update_android.ps1 -SourceRoot "$GITHUB_WORKSPACE/spicychat-qol-extension"
+             python tools/validate_qol_bundle.py --extension "$GITHUB_WORKSPACE/spicychat-qol-extension" --android android_app
+             chmod +x android_app/android/gradlew
+             cd android_app
+             flutter pub get --enforce-lockfile)
+          done
+
+      - name: Build signed pair with the existing Android release certificate
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          DEV_VERSION: ${{ steps.plan.outputs.devVersion }}
+          DEV_CODE: ${{ steps.plan.outputs.devCode }}
+          RETURN_VERSION: ${{ steps.plan.outputs.stableVersion }}
+          RETURN_CODE: ${{ steps.plan.outputs.returnCode }}
+          DEV_TAG: ${{ steps.plan.outputs.devTag }}
+          RETURN_TAG: ${{ steps.plan.outputs.returnTag }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os, base64
+          from pathlib import Path
+          keys=['ANDROID_KEYSTORE_BASE64','ANDROID_KEYSTORE_PASSWORD','ANDROID_KEY_ALIAS','ANDROID_KEY_PASSWORD']
+          if any(not os.environ.get(k) for k in keys):
+              raise ValueError('Missing release signing secret')
+          raw=base64.b64decode(''.join(os.environ[keys[0]].split()),validate=True)
+          for root in (Path('android_app/android'),Path('stable-source/android_app/android')):
+              for name in ('upload-keystore.jks','key.properties'):
+                  if (root/name).exists():
+                      raise ValueError('Unexpected existing signing file')
+              (root/'upload-keystore.jks').write_bytes(raw)
+              (root/'key.properties').write_text(
+                  'storePassword='+os.environ[keys[1]]+'\nkeyPassword='+os.environ[keys[3]]+
+                  '\nkeyAlias='+os.environ[keys[2]]+'\nstoreFile=../upload-keystore.jks\n',encoding='utf-8')
+          PY
+          # Remove secret environment variables before running project build code.
+          unset ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD GH_TOKEN
+          mkdir -p preview-output/development preview-output/stable
+          (cd android_app; flutter build apk --release --no-pub --build-name "$DEV_VERSION" --build-number "$DEV_CODE")
+          cp android_app/build/app/outputs/flutter-apk/app-release.apk "preview-output/development/SpicyChat-QOL-Android-$DEV_TAG.apk"
+          (cd stable-source/android_app; flutter build apk --release --no-pub --build-name "$RETURN_VERSION" --build-number "$RETURN_CODE")
+          cp stable-source/android_app/build/app/outputs/flutter-apk/app-release.apk "preview-output/stable/SpicyChat-QOL-Android-$RETURN_TAG.apk"
+
+      - name: Remove signing material
+        if: always()
+        run: |
+          rm -f android_app/android/key.properties android_app/android/upload-keystore.jks
+          rm -f stable-source/android_app/android/key.properties stable-source/android_app/android/upload-keystore.jks
+
+      - name: Verify signed APKs against the currently published stable APK
+        env:
+          STABLE_TAG: ${{ steps.plan.outputs.stableTag }}
+          STABLE_APK: ${{ steps.plan.outputs.stableApk }}
+        run: |
+          set -euo pipefail
+          gh release download "$STABLE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$STABLE_APK" --dir "$RUNNER_TEMP/stable-reference"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          python tools/development_release.py verify-pair --reference "$RUNNER_TEMP/stable-reference/$STABLE_APK" --tools "$tools"
+
+      - name: Upload signed draft APKs and verification evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-signed-preview-pair-${{ github.run_attempt }}
+          path: preview-output/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Create unpublished draft pair (never replace latest stable)
+        env:
+          DEV_TAG: ${{ steps.plan.outputs.devTag }}
+          RETURN_TAG: ${{ steps.plan.outputs.returnTag }}
+          DEV_SHA: ${{ steps.plan.outputs.devCommit }}
+          STABLE_SHA: ${{ steps.plan.outputs.stableCommit }}
+        run: |
+          set -euo pipefail
+          python tools/development_release.py recheck
+          # Refuse existing releases, including drafts, rather than clobbering.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python - <<'PY'
+          import json,os
+          releases=json.load(open(os.environ['RUNNER_TEMP']+'/releases.json'))
+          if any(r['tag_name'] in (os.environ['DEV_TAG'],os.environ['RETURN_TAG']) for page in releases for r in page):
+              raise ValueError('Draft or release already exists; inspect it manually')
+          PY
+          gh release create "$RETURN_TAG" preview-output/stable/* --repo "$GITHUB_REPOSITORY" --target "$STABLE_SHA" --draft --prerelease --title "$RETURN_TAG — stable return test" --notes 'UNVERIFIED DEVICE COMPATIBILITY. Keep this draft unpublished. Paired development test requires approved round-trip testing.'
+          gh release create "$DEV_TAG" preview-output/development/* --repo "$GITHUB_REPOSITORY" --target "$DEV_SHA" --draft --prerelease --title "$DEV_TAG — development test" --notes 'UNVERIFIED DEVICE COMPATIBILITY. Keep this draft unpublished. Do not publish or advertise this build until the stable return acceptance gate is satisfied.'
+          echo 'Signed draft pair created. No public APK, website feed, or compatibility flag was published.' >> "$GITHUB_STEP_SUMMARY"

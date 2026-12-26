@@ -1,4 +1,5 @@
 import 'android_compatibility_registry.dart';
+import 'js_bundle_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -343,7 +344,7 @@ class QolUpdateService extends ChangeNotifier {
         '    const promise = import(chrome.runtime.getURL(path)).then(() => {';
     final loaderBytes = utf8.encode((loaderSource ?? '').replaceAll('\r\n','\n'));
     final loaderBlob = sha1.convert([...utf8.encode('blob ${loaderBytes.length}\u0000'), ...loaderBytes]).toString();
-    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3', '7d7e76a8cf321e1217b8ead56eafb5babde33c6e', '904f0138aad4285b05133553156d5d88edb9ac0f','752aa63f8caa139f10dc58bfda71c0a1fcdd5721','42e7c6349117622b093499eed787f1c49f11d109', 'f9e7f80cd7594023c58de33476f4a7cac82ca1db'}.contains(loaderBlob) &&
+    final reviewedLoader = const {'48fce41aaa6ca788b9ae2f0369aeb5205c4a9b97', '9c83bb40a0be908cb2b4ef7094a5ff242b8e2ee8', '718280260ca099b7d08d5511013e02968c565bf3', '7d7e76a8cf321e1217b8ead56eafb5babde33c6e', '904f0138aad4285b05133553156d5d88edb9ac0f','752aa63f8caa139f10dc58bfda71c0a1fcdd5721','42e7c6349117622b093499eed787f1c49f11d109', 'f9e7f80cd7594023c58de33476f4a7cac82ca1db', 'fd08be7078c88ac6d977354b5aba313a25a408d1'}.contains(loaderBlob) &&
         loaderSource != null && loaderSource.contains('      return import(chrome.runtime.getURL(path)).then(() => true);');
     if (loaderSource == null ||
         (!reviewedLoader && !loaderSource.contains(importAnchor)) ||
@@ -448,6 +449,7 @@ class QolUpdateService extends ChangeNotifier {
   String _activeSha = '';
   bool _experimentalChannel = false;
   String? _selectedReleaseVersion;
+  String? _stableCompatibilityNotice;
   // DS_ANDROID_V291_HASH_METRICS: verification still runs; this is timing only.
   String _lastHashVerificationTiming = 'not-measured';
   bool _activeHasHashes = false;
@@ -472,6 +474,7 @@ class QolUpdateService extends ChangeNotifier {
   bool get checking => _checking;
   QolUpdateStatus get status => _status;
   String? get errorMessage => _errorMessage;
+  String? get stableCompatibilityNotice => _stableCompatibilityNotice;
   DateTime? get lastCheckedAt => _lastCheckedAt;
   String get activeVersion => _activeVersion;
   String get lastHashVerificationTiming => _lastHashVerificationTiming;
@@ -501,6 +504,7 @@ class QolUpdateService extends ChangeNotifier {
   Future<void> setExperimentalChannel(bool enabled) async {
     if (_checking || _experimentalChannel == enabled) return;
     _experimentalChannel = enabled;
+    _stableCompatibilityNotice = null;
     _lastCheckedAt = null; // Recheck immediately on the chosen channel.
     await _prefs?.setBool(_experimentalKey, enabled);
     await _prefs?.remove(_lastCheckedKey);
@@ -621,6 +625,7 @@ class QolUpdateService extends ChangeNotifier {
         throw const FormatException('Cached QoL manifest is invalid.');
       }
       final currentManifest = Map<String, dynamic>.from(currentManifestRaw);
+      _checkManifestCompatibility(currentManifest);
       final currentLoader = runtimeJs.contains('content/on-demand-modules.js')
           ? (verifiedTexts['content/on-demand-modules.js'] ??
               await File(_pathFor(current, 'content/on-demand-modules.js')).readAsString())
@@ -707,6 +712,7 @@ class QolUpdateService extends ChangeNotifier {
     _checking = true;
     _status = QolUpdateStatus.checking;
     _errorMessage = null;
+    _stableCompatibilityNotice = null;
     notifyListeners();
 
     HttpClient? client;
@@ -934,7 +940,7 @@ class QolUpdateService extends ChangeNotifier {
     }
   }
 
-  /// Stable follows GitHub's latest published non-prerelease. Experimental
+  /// Stable selects the newest compatible published non-prerelease. Experimental
   /// deliberately follows main and can receive unpublished changes.
   Future<String> _fetchRemoteApprovedSha(HttpClient client) async {
     _selectedReleaseVersion = null;
@@ -943,21 +949,144 @@ class QolUpdateService extends ChangeNotifier {
       if (raw is! Map) return '';
       return (raw['sha'] ?? '').toString().trim();
     }
-    final release = jsonDecode(await _getText(client, '$_repoApi/releases/latest'));
-    if (release is! Map || release['draft'] == true ||
-        release['prerelease'] == true) {
-      throw const FormatException('No approved stable QoL release found.');
+    // GitHub returns releases by publication order, not numeric version.
+    // Collect every page before sorting, so late-published older releases
+    // cannot hide a newer compatible version on another page.
+    final ordered = await collectStableReleaseTags((page) async =>
+        jsonDecode(await _getText(
+          client, '$_repoApi/releases?per_page=100&page=$page',
+        )));
+    final selected = await selectStableRelease(
+      ordered,
+      bundledVersion: JsBundleService.bundledExtensionVersion,
+      activeVersion: hasDownloadedBundle ? _activeVersion : null,
+      resolveCommit: (tag) async => jsonDecode(await _getText(
+        client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
+      )),
+      fetchManifest: (sha) async => jsonDecode(await _getText(
+        client, '$_rawBase/$sha/manifest.json',
+      )),
+      fetchLoader: (sha) => _getText(
+        client, '$_rawBase/$sha/content/on-demand-modules.js',
+      ),
+      onSkipped: (version) {
+        _stableCompatibilityNotice ??=
+            'QoL v$version needs Android compatibility review. '
+            'The app will keep the newest compatible bundle. '
+            'Check for an Android APK update.';
+      },
+    );
+    _selectedReleaseVersion = selected.version;
+    return selected.sha;
+  }
+
+  /// Select using the real manifest and loader checks. Transport and integrity
+  /// errors must abort the check; only compatibility rejections may fall back.
+  @visibleForTesting
+  static Future<({String sha, String version})> selectStableRelease(
+    List<String> ordered, {
+    required String bundledVersion,
+    required String? activeVersion,
+    required Future<dynamic> Function(String tag) resolveCommit,
+    required Future<dynamic> Function(String sha) fetchManifest,
+    required Future<String> Function(String sha) fetchLoader,
+    void Function(String version)? onSkipped,
+  }) async {
+    for (final tag in ordered) {
+      final version = tag.substring(1);
+      if (!meetsVersionFloor(version, bundledVersion, activeVersion)) {
+        break;
+      }
+      // The native storage/lifecycle gates use exact reviewed versions.
+      // A loader that happens to remain compatible is not sufficient proof
+      // that the newer bundle retains those native features.
+      if (!AndroidCompatibilityRegistry.multiWebView.contains(version) ||
+          !AndroidCompatibilityRegistry.retainedStorage.contains(version) ||
+          !AndroidCompatibilityRegistry.openedLifecycle.contains(version) ||
+          !AndroidCompatibilityRegistry.localFeatures.contains(version)) {
+        onSkipped?.call(version);
+        continue;
+      }
+      final commit = await resolveCommit(tag);
+      final sha = commit is Map ? commit['sha'] : null;
+      if (sha is! String || !RegExp(r'^[0-9a-f]{40}$').hasMatch(sha)) {
+        throw const FormatException('Invalid stable QoL commit identity.');
+      }
+      final raw = await fetchManifest(sha);
+      if (raw is! Map) {
+        throw const FormatException('Invalid QoL manifest.');
+      }
+      final manifest = Map<String, dynamic>.from(raw);
+      if ((manifest['version_name'] ?? manifest['version']).toString().trim() !=
+          version) {
+        throw const FormatException('Stable QoL tag and manifest disagree.');
+      }
+      try {
+        _checkManifestCompatibility(manifest);
+      } on StateError {
+        onSkipped?.call(version);
+        continue;
+      }
+      final groups = manifest['content_scripts'];
+      final hasLoader = groups is List && groups.any((group) =>
+          group is Map && group['js'] is List &&
+          (group['js'] as List).contains('content/on-demand-modules.js'));
+      // Fetch outside the compatibility catch: a failed download is not
+      // evidence that the release is incompatible.
+      final loader = hasLoader ? await fetchLoader(sha) : null;
+      try {
+        checkOptionalLoaderCompatibility(manifest, loader);
+      } on StateError {
+        onSkipped?.call(version);
+        continue;
+      }
+      return (sha: sha, version: version);
     }
-    final tag = (release['tag_name'] ?? '').toString().trim();
-    if (!RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
-      throw FormatException('Invalid stable QoL release tag: $tag');
+    throw StateError(
+      'No compatible stable QoL release at or above the installed version; '
+      'keeping the installed bundle.',
+    );
+  }
+
+  static Future<List<String>> collectStableReleaseTags(
+      Future<dynamic> Function(int page) fetchPage) async {
+    final releases = <dynamic>[];
+    for (var page = 1; ; page++) {
+      final batch = await fetchPage(page);
+      if (batch is! List) {
+        throw const FormatException('Invalid stable QoL release listing.');
+      }
+      releases.addAll(batch);
+      if (batch.length < 100) {
+        return stableReleaseTags(releases);
+      }
     }
-    _selectedReleaseVersion = tag.substring(1);
-    final commit = jsonDecode(await _getText(
-      client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
-    ));
-    if (commit is! Map) return '';
-    return (commit['sha'] ?? '').toString().trim();
+  }
+
+  static bool meetsVersionFloor(String candidate, String bundled, String? active) {
+    final valid = RegExp(r'^\d+\.\d+\.\d+$');
+    if (!valid.hasMatch(candidate) || !valid.hasMatch(bundled) ||
+        (active != null && !valid.hasMatch(active))) {
+      return false;
+    }
+    return _compareNumericVersions(candidate, bundled) >= 0 &&
+        (active == null || _compareNumericVersions(candidate, active) >= 0);
+  }
+
+  static List<String> stableReleaseTags(List<dynamic> releases) {
+    final tags = <String>{};
+    for (final release in releases) {
+      if (release is! Map || release['draft'] != false ||
+          release['prerelease'] != false) {
+        continue;
+      }
+      final tag = release['tag_name'];
+      if (tag is String && RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
+        tags.add(tag);
+      }
+    }
+    return tags.toList()..sort((a, b) =>
+        _compareNumericVersions(b.substring(1), a.substring(1)));
   }
 
   static int _compareNumericVersions(String incoming, String current) {
@@ -977,6 +1106,17 @@ class QolUpdateService extends ChangeNotifier {
   }
 
   static void _checkManifestCompatibility(Map<String, dynamic> manifest) {
+    final optionsPage = (manifest['options_page'] ?? 'options.html')
+        .toString().trim();
+    if (optionsPage != 'options.html') {
+      throw StateError('Android does not support this QoL Options page: $optionsPage');
+    }
+    final scripts = manifest['content_scripts'];
+    if (scripts is! List || !scripts.any((group) =>
+        group is Map && group['js'] is List &&
+        (group['js'] as List).any((path) => path is String && path.trim().isNotEmpty))) {
+      throw StateError('QoL package has no supported content scripts.');
+    }
     final compatibility = manifest['androidCompatibility'];
     final rawVersion = compatibility is Map
         ? compatibility['minBridgeVersion']
