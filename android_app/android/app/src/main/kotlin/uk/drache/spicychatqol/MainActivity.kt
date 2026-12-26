@@ -553,10 +553,22 @@ class MainActivity : FlutterActivity() {
                             val candidateSigners = candidate?.signatures?.toSet().orEmpty()
                             @Suppress("DEPRECATION")
                             val installedSigners = installed.signatures?.toSet().orEmpty()
+                            // Android allows same-code replacement, but only an
+                            // explicitly verified opposite-channel pair is eligible.
+                            val peer = call.argument<String>("equalSwitchPeer")
+                            val stablePattern = Regex("""^\d+\.\d+\.\d+$""")
+                            val devPattern = Regex("""^\d+\.\d+\.\d+-dev\.[1-9]\d*$""")
+                            val installedName = installed.versionName.orEmpty()
+                            val oppositeChannels =
+                                (stablePattern.matches(installedName) && devPattern.matches(expectedName)) ||
+                                (devPattern.matches(installedName) && stablePattern.matches(expectedName))
+                            val equalSwitch = candidateCode == installedCode &&
+                                peer == installedName && oppositeChannels
                             if (!expectedSha.matches(Regex("^[0-9a-f]{64}$")) ||
                                 candidate == null || candidate.packageName != packageName ||
                                 candidate.versionName != expectedName ||
-                                candidateCode != expectedCode || candidateCode <= installedCode ||
+                                candidateCode != expectedCode ||
+                                (candidateCode <= installedCode && !equalSwitch) ||
                                 candidateSigners.isEmpty() || candidateSigners != installedSigners) {
                                 result.error("APK_CHANNEL_IDENTITY_INVALID",
                                     "The APK package, build code, version or signing identity is not eligible for this channel switch.", null)

@@ -69,6 +69,36 @@ void main() {
     expect(newReturn.canReturnFrom(161), isFalse);
     expect(newReturn.canReturnFrom(163), isTrue);
   });
+  test('verified reciprocal same-code pair can switch repeatedly', () {
+    final d = dev({
+      ...metadata(), 'schemaVersion': 2, 'sameCodeSwitchVerified': true,
+      'switchPeerVersionName': '0.1.81',
+    });
+    final s = AndroidChannelArtifact.parse({
+      ...metadata(dev: false, code: 161), 'schemaVersion': 2,
+      'sameCodeSwitchVerified': true, 'switchPeerVersionName': '0.2.0-dev.1',
+      'verifiedReturnFromCodes': [161],
+    }, expected: AndroidReleaseChannel.stable, returnBuild: true);
+    expect(d.isReciprocalSwitchPair(s), isTrue);
+    AndroidChannelArtifact.requireSafeDevelopmentCandidate(
+      candidate: d, recovery: s, installedCode: 161);
+    expect(d.canInstallFrom(161, '0.1.81'), isTrue);
+    expect(s.canReturnFrom(161, installedVersion: '0.2.0-dev.1'), isTrue);
+    expect(d.canInstallFrom(161, '0.1.81'), isTrue);
+    expect(d.canInstallFrom(161, '0.2.0-dev.1'), isFalse);
+    expect(d.canInstallFrom(161, '0.1.80'), isFalse);
+    expect(d.canInstallFrom(162, '0.1.81'), isFalse);
+    expect(s.canReturnFrom(161, installedVersion: '0.2.0-dev.2'), isFalse);
+    expect(s.canReturnFrom(161), isFalse);
+    expect(dev(metadata()).canInstallFrom(161, '0.1.81'), isFalse);
+    expect(() => dev({...metadata(), 'schemaVersion': 2,
+      'sameCodeSwitchVerified': false, 'switchPeerVersionName': '0.1.81'}),
+      throwsFormatException);
+    expect(() => AndroidChannelArtifact.requireSafeDevelopmentCandidate(
+      candidate: dev({...metadata(), 'schemaVersion': 2,
+        'sameCodeSwitchVerified': true, 'switchPeerVersionName': '0.1.80'}),
+      recovery: s, installedCode: 161), throwsFormatException);
+  });
   test('ordinary stable release cannot impersonate return build', () {
     expect(() => AndroidChannelArtifact.parse(
       {...metadata(dev: false), 'tag': 'v0.1.81'},

@@ -40,14 +40,15 @@ def reserve(tag):
     require(match is not None and len(tag) <= 128, "Invalid preview reservation tag")
     name, sequence, dev, recovery = match.groups()
     dev, recovery = int(dev), int(recovery)
-    require(0 < dev < recovery <= MAX_CODE and recovery == dev + 1,
-            "Reserve consecutive increasing APK codes")
+    require(0 < dev <= recovery <= MAX_CODE and recovery in (dev, dev + 1),
+            "Reserve one same-code pair or consecutive legacy APK codes")
     return name, int(sequence), dev, recovery
 
 
 def floor(tags, exclude=None):
     rows = [reserve(tag) for tag in tags if tag != exclude]
-    codes = [code for row in rows for code in row[2:]]
+    # An equal code may be shared only by the two APKs in one reservation.
+    codes = [code for row in rows for code in set(row[2:])]
     require(len(set(codes)) == len(codes), "Overlapping preview reservations")
     return max(codes, default=0)
 
@@ -138,6 +139,11 @@ def plan():
     require("DS_ANDROID_GLOBAL_BUILD_CODE_FLOOR" in stable_workflow
             and "development_release.py guard-stable" in stable_workflow,
             "Stable reservation guard has not been deployed")
+    if dev_code == return_code:
+        for sha in (stable_sha, dev_sha):
+            policy = git("show", sha + ":android_app/lib/services/android_release_channel.dart")
+            require("isReciprocalSwitchPair" in policy and "sameCodeSwitchVerified" in policy,
+                    "Same-code switching support must be deployed on both APK sources")
     require(git("merge-base", "--is-ancestor", stable_sha, dev_sha) == "",
             "Development must include current stable")
     return {"request": request, "stable": stable, "stableCommit": stable_sha,
@@ -216,6 +222,9 @@ def verify_pair(p, out, reference, tools):
                 "packageId": PACKAGE, "versionName": version, "versionCode": code,
                 "tag": tag, "apkUrl": f"{URL}/releases/download/{tag}/{apk.name}",
                 "sha256": digest, "deviceCompatibilityVerified": False}
+        if p["devCode"] == p["returnCode"]:
+            data.update(schemaVersion=2, sameCodeSwitchVerified=False,
+                        switchPeerVersionName=stable["versionName"] if channel == "development" else p["devVersion"])
         if channel == "stable":
             data.update(returnCompatible=False, verifiedReturnFromCodes=[])
         write(folder / "manifest.candidate.json", data)

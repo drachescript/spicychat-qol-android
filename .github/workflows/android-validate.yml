@@ -143,12 +143,21 @@ jobs:
         working-directory: android_app
         run: flutter build apk --debug --no-pub
 
+      - name: Compile release-mode development APK for inspection (debug signer only)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        working-directory: android_app
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -f android/key.properties
+          flutter build apk --release --no-pub
+
       - name: Inspect GitHub-built development APK (analysis only)
         if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
         shell: bash
         run: |
           set -euo pipefail
-          apk=android_app/build/app/outputs/flutter-apk/app-debug.apk
+          apk=android_app/build/app/outputs/flutter-apk/app-release.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           mkdir -p apk-analysis
           "$tools/aapt" dump badging "$apk" > apk-analysis/badging.txt
@@ -158,8 +167,18 @@ jobs:
           python -m zipfile -t "$apk" > apk-analysis/zip-integrity.txt
           sha256sum "$apk" > apk-analysis/SHA256SUMS.txt
           unzip -l "$apk" > apk-analysis/contents.txt
+          python - "$apk" "$tools" <<'PY'
+          import re, sys
+          from pathlib import Path
+          sys.path.insert(0, 'tools')
+          from development_release import signer, verify_apk
+          apk, tools = map(Path, sys.argv[1:])
+          name, code = re.search(r'^version:\s*([^+\s]+)\+(\d+)\s*$', Path('android_app/pubspec.yaml').read_text(), re.M).groups()
+          verify_apk(apk, tools, name, int(code), signer(apk, tools), Path('android_app'))
+          Path('apk-analysis/bundle-verification.txt').write_text('PASS: package, version, SDK, ZIP, bundled asset digests and ABIs. Debug signer only.\n')
+          PY
           printf '%s\n' "$GITHUB_SHA" > apk-analysis/source-commit.txt
-          echo 'Debug APK built and inspected by GitHub Actions; analysis only, not a signed release.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Release-mode APK built and inspected by GitHub Actions with debug signing; analysis only, not an installable channel release.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload GitHub development APK analysis
         if: github.ref == 'refs/heads/dev' && github.event_name == 'push'

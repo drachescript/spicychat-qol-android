@@ -30,9 +30,10 @@ class AndroidChannelArtifact {
   final String sha256;
   final bool isReturnBuild;
   final Set<int> verifiedReturnFromCodes;
+  final String? switchPeerVersionName;
 
   const AndroidChannelArtifact._(this.channel, this.versionName,
-      this.versionCode, this.tag, this.apkUrl, this.sha256, this.isReturnBuild, this.verifiedReturnFromCodes);
+      this.versionCode, this.tag, this.apkUrl, this.sha256, this.isReturnBuild, this.verifiedReturnFromCodes, this.switchPeerVersionName);
 
   static AndroidReleaseChannel? installedChannel(String version) {
     if (_dev.hasMatch(version)) return AndroidReleaseChannel.development;
@@ -47,7 +48,8 @@ class AndroidChannelArtifact {
     final tag = json['tag'];
     final url = json['apkUrl'];
     final hash = json['sha256'];
-    if (json['schemaVersion'] != 1 ||
+    final schema = json['schemaVersion'];
+    if ((schema != 1 && schema != 2) ||
         json['available'] != true ||
         json['channel'] != expected.name ||
         json['packageId'] != packageId ||
@@ -58,11 +60,22 @@ class AndroidChannelArtifact {
         hash is! String || !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash)) {
       throw const FormatException('Unverified or invalid channel metadata.');
     }
+    // Schema 2 permits equal codes ONLY for an exact reciprocal, device-tested
+    // stable/development pair. Legacy manifests remain strictly increasing.
+    final peer = json['switchPeerVersionName'];
+    if (schema == 2 &&
+        (peer is! String ||
+         installedChannel(peer) == null ||
+         installedChannel(peer) == expected ||
+         json['sameCodeSwitchVerified'] != true ||
+         (expected == AndroidReleaseChannel.stable && !returnBuild))) {
+      throw const FormatException('Invalid or unverified same-code switch pair.');
+    }
     final verifiedCodes = <int>{};
     if (returnBuild) {
       final rawCodes = json['verifiedReturnFromCodes'];
       if (rawCodes is! List || rawCodes.isEmpty || rawCodes.length > 128 ||
-          rawCodes.any((v) => v is! int || v <= 0 || v >= code)) {
+          rawCodes.any((v) => v is! int || v <= 0 || v > code || (v == code && schema != 2))) {
         throw const FormatException('Return compatibility must identify tested development build codes.');
       }
       verifiedCodes.addAll(rawCodes.cast<int>());
@@ -79,7 +92,8 @@ class AndroidChannelArtifact {
       throw const FormatException('Unexpected channel APK source.');
     }
     return AndroidChannelArtifact._(expected, name, code, tag, url,
-        hash.toLowerCase(), returnBuild, Set.unmodifiable(verifiedCodes));
+        hash.toLowerCase(), returnBuild, Set.unmodifiable(verifiedCodes),
+        schema == 2 ? peer as String : null);
   }
 
   static void requireSafeDevelopmentCandidate({
@@ -92,15 +106,36 @@ class AndroidChannelArtifact {
         recovery.channel != AndroidReleaseChannel.stable ||
         !recovery.isReturnBuild ||
         !recovery.verifiedReturnFromCodes.contains(candidate.versionCode) ||
-        recovery.versionCode <= candidate.versionCode ||
-        recovery.versionCode <= installedCode) {
+        (candidate.switchPeerVersionName != null &&
+         !candidate.isReciprocalSwitchPair(recovery)) ||
+        (recovery.versionCode <= candidate.versionCode &&
+         !candidate.isReciprocalSwitchPair(recovery)) ||
+        recovery.versionCode < installedCode ||
+        (recovery.versionCode == installedCode &&
+         !candidate.isReciprocalSwitchPair(recovery))) {
       throw const FormatException(
           'No newer verified stable return build is available.');
     }
   }
 
-  bool canReturnFrom(int installedCode) => isReturnBuild &&
-      verifiedReturnFromCodes.contains(installedCode) && canInstallOver(installedCode);
+  bool isReciprocalSwitchPair(AndroidChannelArtifact other) =>
+      versionCode == other.versionCode &&
+      channel != other.channel &&
+      switchPeerVersionName == other.versionName &&
+      other.switchPeerVersionName == versionName &&
+      (isReturnBuild || other.isReturnBuild);
+
+  bool canReturnFrom(int installedCode, {String? installedVersion}) => isReturnBuild &&
+      verifiedReturnFromCodes.contains(installedCode) &&
+      (canInstallOver(installedCode) ||
+       (installedVersion != null && canInstallFrom(installedCode, installedVersion)));
+
+  bool canInstallFrom(int installedCode, String installedVersion) =>
+      canInstallOver(installedCode) ||
+      (installedCode > 0 && versionCode == installedCode &&
+       switchPeerVersionName == installedVersion &&
+       installedChannel(installedVersion) != null &&
+       installedChannel(installedVersion) != channel);
 
   bool canInstallOver(int installedCode) =>
       installedCode > 0 && versionCode > installedCode;

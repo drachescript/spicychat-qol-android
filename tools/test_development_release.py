@@ -9,9 +9,16 @@ class PreviewReservationTests(unittest.TestCase):
         self.assertEqual(reserve("android-preview-v0.2.0-dev.1-162-163"),
                          ("0.2.0-dev.1", 1, 162, 163))
 
+    def test_same_code_pair(self):
+        tag = "android-preview-v0.2.0-dev.1-162-162"
+        self.assertEqual(reserve(tag), ("0.2.0-dev.1", 1, 162, 162))
+        self.assertEqual(floor([tag]), 162)
+        with self.assertRaises(ValueError):
+            floor([tag, "android-preview-v0.2.0-dev.2-162-163"])
+
     def test_invalid(self):
         for tag in ("android-preview-v0.2.0-dev.0-162-163",
-                    "android-preview-v0.2.0-dev.1-162-162",
+                    "android-preview-v0.2.0-dev.1-163-162",
                     "android-preview-v0.2.0-dev.1-162-164",
                     "android-preview-v0.2.0-dev.1-2100000000-2100000001",
                     "android-preview-v0.2.0-dev.1-0162-163",
