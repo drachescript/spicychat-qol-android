@@ -400,15 +400,15 @@ class AndroidSettingsScreen extends StatelessWidget {
                       qolUpdates.checking
                           ? 'Checking for QoL updates…'
                           : qolUpdates.status == QolUpdateStatus.updated
-                              ? 'Newest QoL files downloaded. They are now '
+                              ? 'Newest compatible QoL files downloaded. They are now '
                                   'the active bundle for new page loads.'
                               : qolUpdates.status == QolUpdateStatus.upToDate
-                                  ? 'QoL files are up to date.'
+                                  ? 'QoL files are up to date for this APK.'
                                   : qolUpdates.status == QolUpdateStatus.error
                                       ? (qolUpdates.errorMessage ??
                                           'QoL update check failed.')
                                       : 'The app automatically downloads '
-                                          'new shared QoL files without an '
+                                          'compatible shared QoL files without an '
                                           'APK update.',
                       style: TextStyle(
                         color: qolUpdates.status == QolUpdateStatus.error
@@ -421,6 +421,14 @@ class AndroidSettingsScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (!qolUpdates.checking &&
+                      qolUpdates.stableCompatibilityNotice != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      qolUpdates.stableCompatibilityNotice!,
+                      style: const TextStyle(color: Colors.amber, fontSize: 13),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   FilledButton.icon(
                     onPressed: qolUpdates.checking
@@ -444,11 +452,12 @@ class AndroidSettingsScreen extends StatelessWidget {
                             } else if (qolUpdates.status ==
                                 QolUpdateStatus.upToDate) {
                               messenger.showSnackBar(
-                                const SnackBar(
+                                SnackBar(
                                   content: Text(
-                                    'QoL files are already up to date.',
+                                    qolUpdates.stableCompatibilityNotice ??
+                                        'QoL files are already up to date for this APK.',
                                   ),
-                                  duration: Duration(seconds: 2),
+                                  duration: const Duration(seconds: 4),
                                 ),
                               );
                             } else if (qolUpdates.status ==

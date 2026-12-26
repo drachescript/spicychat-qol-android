@@ -449,6 +449,7 @@ class QolUpdateService extends ChangeNotifier {
   String _activeSha = '';
   bool _experimentalChannel = false;
   String? _selectedReleaseVersion;
+  String? _stableCompatibilityNotice;
   // DS_ANDROID_V291_HASH_METRICS: verification still runs; this is timing only.
   String _lastHashVerificationTiming = 'not-measured';
   bool _activeHasHashes = false;
@@ -473,6 +474,7 @@ class QolUpdateService extends ChangeNotifier {
   bool get checking => _checking;
   QolUpdateStatus get status => _status;
   String? get errorMessage => _errorMessage;
+  String? get stableCompatibilityNotice => _stableCompatibilityNotice;
   DateTime? get lastCheckedAt => _lastCheckedAt;
   String get activeVersion => _activeVersion;
   String get lastHashVerificationTiming => _lastHashVerificationTiming;
@@ -502,6 +504,7 @@ class QolUpdateService extends ChangeNotifier {
   Future<void> setExperimentalChannel(bool enabled) async {
     if (_checking || _experimentalChannel == enabled) return;
     _experimentalChannel = enabled;
+    _stableCompatibilityNotice = null;
     _lastCheckedAt = null; // Recheck immediately on the chosen channel.
     await _prefs?.setBool(_experimentalKey, enabled);
     await _prefs?.remove(_lastCheckedKey);
@@ -709,6 +712,7 @@ class QolUpdateService extends ChangeNotifier {
     _checking = true;
     _status = QolUpdateStatus.checking;
     _errorMessage = null;
+    _stableCompatibilityNotice = null;
     notifyListeners();
 
     HttpClient? client;
@@ -952,43 +956,442 @@ class QolUpdateService extends ChangeNotifier {
         jsonDecode(await _getText(
           client, '$_repoApi/releases?per_page=100&page=$page',
         )));
+    final selected = await selectStableRelease(
+      ordered,
+      bundledVersion: JsBundleService.bundledExtensionVersion,
+      activeVersion: hasDownloadedBundle ? _activeVersion : null,
+      resolveCommit: (tag) async => jsonDecode(await _getText(
+        client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
+      )),
+      fetchManifest: (sha) async => jsonDecode(await _getText(
+        client, '$_rawBase/$sha/manifest.json',
+      )),
+      fetchLoader: (sha) => _getText(
+        client, '$_rawBase/$sha/content/on-demand-modules.js',
+      ),
+      onSkipped: (version) {
+        _stableCompatibilityNotice ??=
+            'QoL v$version needs Android compatibility review. '
+            'The app will keep the newest compatible bundle. '
+            'Check for an Android APK update.';
+      },
+    );
+    _selectedReleaseVersion = selected.version;
+    return selected.sha;
+  }
+
+  /// Select using the real manifest and loader checks. Transport and integrity
+  /// errors must abort the check; only compatibility rejections may fall back.
+  @visibleForTesting
+  static Future<({String sha, String version})> selectStableRelease(
+    List<String> ordered, {
+    required String bundledVersion,
+    required String? activeVersion,
+    required Future<dynamic> Function(String tag) resolveCommit,
+    required Future<dynamic> Function(String sha) fetchManifest,
+    required Future<String> Function(String sha) fetchLoader,
+    void Function(String version)? onSkipped,
+  }) async {
     for (final tag in ordered) {
       final version = tag.substring(1);
-      if (!meetsVersionFloor(version, JsBundleService.bundledExtensionVersion,
-          hasDownloadedBundle ? _activeVersion : null)) {
+      if (!meetsVersionFloor(version, bundledVersion, activeVersion)) {
         break;
       }
-      final commit = jsonDecode(await _getText(
-        client, '$_repoApi/commits/${Uri.encodeComponent(tag)}',
-      ));
+      // The native storage/lifecycle gates use exact reviewed versions.
+      // A loader that happens to remain compatible is not sufficient proof
+      // that the newer bundle retains those native features.
+      if (!AndroidCompatibilityRegistry.multiWebView.contains(version) ||
+          !AndroidCompatibilityRegistry.retainedStorage.contains(version) ||
+          !AndroidCompatibilityRegistry.openedLifecycle.contains(version) ||
+          !AndroidCompatibilityRegistry.localFeatures.contains(version)) {
+        onSkipped?.call(version);
+        continue;
+      }
+      final commit = await resolveCommit(tag);
       final sha = commit is Map ? commit['sha'] : null;
-      if (sha is! String || !RegExp(r'^[0-9a-f]{40}$').hasMatch(sha)) {
+      if (sha is! String || !RegExp(r'^[0-9a-f]{40}  static Future<List<String>> collectStableReleaseTags(
+      Future<dynamic> Function(int page) fetchPage) async {
+    final releases = <dynamic>[];
+    for (var page = 1; ; page++) {
+      final batch = await fetchPage(page);
+      if (batch is! List) {
+        throw const FormatException('Invalid stable QoL release listing.');
+      }
+      releases.addAll(batch);
+      if (batch.length < 100) {
+        return stableReleaseTags(releases);
+      }
+    }
+  }
+
+  static bool meetsVersionFloor(String candidate, String bundled, String? active) {
+    final valid = RegExp(r'^\d+\.\d+\.\d+$');
+    if (!valid.hasMatch(candidate) || !valid.hasMatch(bundled) ||
+        (active != null && !valid.hasMatch(active))) {
+      return false;
+    }
+    return _compareNumericVersions(candidate, bundled) >= 0 &&
+        (active == null || _compareNumericVersions(candidate, active) >= 0);
+  }
+
+  static List<String> stableReleaseTags(List<dynamic> releases) {
+    final tags = <String>{};
+    for (final release in releases) {
+      if (release is! Map || release['draft'] != false ||
+          release['prerelease'] != false) {
+        continue;
+      }
+      final tag = release['tag_name'];
+      if (tag is String && RegExp(r'^v[0-9]+\.[0-9]+\.[0-9]+$').hasMatch(tag)) {
+        tags.add(tag);
+      }
+    }
+    return tags.toList()..sort((a, b) =>
+        _compareNumericVersions(b.substring(1), a.substring(1)));
+  }
+
+  static int _compareNumericVersions(String incoming, String current) {
+    List<int>? parse(String value) {
+      final match = RegExp(r'^([0-9]+)\.([0-9]+)\.([0-9]+)$').firstMatch(value);
+      if (match == null) return null;
+      return [for (var i = 1; i <= 3; i++) int.parse(match.group(i)!)];
+    }
+    final a = parse(incoming);
+    final b = parse(current);
+    if (a == null || b == null) return 0;
+    for (var i = 0; i < 3; i++) {
+      final diff = a[i].compareTo(b[i]);
+      if (diff != 0) return diff;
+    }
+    return 0;
+  }
+
+  static void _checkManifestCompatibility(Map<String, dynamic> manifest) {
+    final optionsPage = (manifest['options_page'] ?? 'options.html')
+        .toString().trim();
+    if (optionsPage != 'options.html') {
+      throw StateError('Android does not support this QoL Options page: $optionsPage');
+    }
+    final scripts = manifest['content_scripts'];
+    if (scripts is! List || !scripts.any((group) =>
+        group is Map && group['js'] is List &&
+        (group['js'] as List).any((path) => path is String && path.trim().isNotEmpty))) {
+      throw StateError('QoL package has no supported content scripts.');
+    }
+    final compatibility = manifest['androidCompatibility'];
+    final rawVersion = compatibility is Map
+        ? compatibility['minBridgeVersion']
+        : manifest['minAndroidBridgeVersion'];
+    final minimum = rawVersion == null ? 1 : int.tryParse(rawVersion.toString());
+    if (minimum == null || minimum < 1) {
+      throw const FormatException('Invalid minimum Android bridge version.');
+    }
+    final groups = manifest['content_scripts'];
+    if (groups is List) {
+      for (final group in groups) {
+        if (group is! Map || group['world'] != 'MAIN') continue;
+        final paths = group['js'];
+        if (paths is! List) continue;
+        for (final path in paths) {
+          if (path != 'content/card-token-main.js') {
+            throw StateError('New MAIN-world script requires Android review: $path');
+          }
+        }
+      }
+    }
+    if (minimum > androidBridgeVersion) {
+      throw StateError('QoL requires Android bridge $minimum; this APK has '
+          '$androidBridgeVersion. Update the Android APK first.');
+    }
+    final required = compatibility is Map
+        ? compatibility['requiredNativeFeatures']
+        : null;
+    if (required != null && (required is! List || required.isNotEmpty)) {
+      throw StateError('QoL requires additional native Android features. '
+          'Update the Android APK first.');
+    }
+  }
+
+  Future<void> _recordSuccessfulCheck() async {
+    final now = DateTime.now();
+    _lastCheckedAt = now;
+    await _prefs?.setInt(
+      _lastCheckedKey,
+      now.millisecondsSinceEpoch,
+    );
+  }
+
+  // DS_ANDROID_V057_BINARY_RESOURCE_FIX: stream original bytes instead of
+  // passing binary manifest resources through a UTF-8 text decoder.
+  Future<Uint8List> _getBytes(HttpClient client, String rawUrl) async {
+    final uri = Uri.parse(rawUrl);
+    final request = await client.getUrl(uri);
+    request.headers.set(
+      HttpHeaders.userAgentHeader,
+      'SpicyChat-QOL-Android/QoL-Updater',
+    );
+    request.headers.set(HttpHeaders.acceptHeader, '*/*');
+    final response = await request.close();
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      await response.drain<void>();
+      throw HttpException(
+        'HTTP ${response.statusCode} for $rawUrl',
+        uri: uri,
+      );
+    }
+    final chunks = await response.fold<BytesBuilder>(
+      BytesBuilder(copy: false),
+      (builder, chunk) {
+        if (builder.length + chunk.length > 8 * 1024 * 1024) {
+          throw const FormatException('Downloaded QoL asset exceeds 8 MiB.');
+        }
+        builder.add(chunk);
+        return builder;
+      },
+    ).timeout(const Duration(seconds: 45));
+    return chunks.takeBytes();
+  }
+
+  Future<String> _getText(HttpClient client, String rawUrl) async {
+    final bytes = await _getBytes(client, rawUrl);
+    try {
+      return utf8.decode(bytes);
+    } on FormatException {
+      throw FormatException('Expected a UTF-8 QoL text asset: $rawUrl');
+    }
+  }
+
+  List<String> _orderedUnique(List<String> input) {
+    final seen = <String>{};
+    final result = <String>[];
+    for (final item in input) {
+      final normalized = item.trim();
+      if (normalized.isEmpty || !seen.add(normalized)) continue;
+      result.add(normalized);
+    }
+    return result;
+  }
+
+  String _safeRelative(String relative) {
+    final normalized = relative.replaceAll('\\', '/').trim();
+    if (normalized.isEmpty ||
+        normalized.startsWith('/') ||
+        normalized.contains('../') ||
+        normalized == '..') {
+      throw ArgumentError.value(relative, 'relative', 'Unsafe bundle path');
+    }
+    return normalized;
+  }
+
+  String _pathFor(Directory base, String relative) {
+    final safe = _safeRelative(relative);
+    return '${base.path}${Platform.pathSeparator}'
+        '${safe.replaceAll('/', Platform.pathSeparator)}';
+  }
+
+  Future<void> _writeBytes(
+    Directory base,
+    String relative,
+    List<int> bytes,
+  ) async {
+    final file = File(_pathFor(base, relative));
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes(bytes, flush: true);
+  }
+
+  Future<void> _writeText(
+    Directory base,
+    String relative,
+    String text,
+  ) async {
+    await _writeBytes(base, relative, utf8.encode(text));
+  }
+
+  Future<void> _activateStaging(Directory staging) async {
+    final current = _currentDir!;
+    final backup = Directory(
+      '${_root!.path}${Platform.pathSeparator}previous',
+    );
+
+    if (await backup.exists()) {
+      await backup.delete(recursive: true);
+    }
+
+    _invalidateVerifiedAssets(blockReads: true);
+    var movedCurrent = false;
+    var activated = false;
+    try {
+      if (await current.exists()) {
+        await current.rename(backup.path);
+        movedCurrent = true;
+      }
+      await staging.rename(current.path);
+      activated = true;
+      // Retain previous until another successfully staged update.
+      // Metadata validation unblocks reads once the new assets are verified.
+    } catch (_) {
+      if (movedCurrent) {
+        try {
+          if (await current.exists()) await current.delete(recursive: true);
+          await backup.rename(current.path);
+        } catch (_) {
+          _clearActiveMetadata();
+          rethrow;
+        }
+      }
+      rethrow;
+    } finally {
+      if (!activated) _assetReadsBlocked = false;
+    }
+  }
+
+  /// User-invoked recovery. Switching bundle data does not touch account
+  /// preferences or data and takes effect on the next page load.
+  Future<bool> restoreWorkingBundle() async {
+    if (_checking) return false;
+    final restoredPrevious = await rollbackToPrevious();
+    if (!restoredPrevious) await disableDownloadedBundle();
+    await onBundleActivated?.call();
+    _status = QolUpdateStatus.idle;
+    _errorMessage = null;
+    notifyListeners();
+    return restoredPrevious;
+  }
+
+  /// Restore the last downloaded working version without affecting user
+  /// settings, login state, backups, or synced lists.
+  Future<bool> rollbackToPrevious() async {
+    final root = _root;
+    final current = _currentDir;
+    if (root == null || current == null) return false;
+    final previous = Directory('${root.path}${Platform.pathSeparator}previous');
+    if (!await previous.exists()) return false;
+    final rejected = Directory(
+      '${root.path}${Platform.pathSeparator}rejected-${DateTime.now().millisecondsSinceEpoch}',
+    );
+    final existed = await current.exists();
+    _invalidateVerifiedAssets(blockReads: true);
+    try {
+      if (existed) await current.rename(rejected.path);
+    } catch (_) {
+      _assetReadsBlocked = false;
+      rethrow;
+    }
+    try {
+      await previous.rename(current.path);
+      await _loadActiveMetadata();
+      if (!hasDownloadedBundle) {
+        // Corrupt previous release is not a working fallback.
+        if (await current.exists()) await current.delete(recursive: true);
+        if (existed) await rejected.rename(current.path);
+        _clearActiveMetadata();
+        return false;
+      }
+      if (await rejected.exists()) await rejected.delete(recursive: true);
+      notifyListeners();
+      return true;
+    } catch (_) {
+      if (await current.exists()) await current.delete(recursive: true);
+      if (existed && await rejected.exists()) {
+        await rejected.rename(current.path);
+      }
+      _clearActiveMetadata();
+      return false;
+    }
+  }
+
+  /// Emergency fallback to the immutable JS/CSS bundled in the APK.
+  Future<void> disableDownloadedBundle() async {
+    final current = _currentDir;
+    _invalidateVerifiedAssets(blockReads: true);
+    try {
+      if (current != null && await current.exists()) {
+        await current.delete(recursive: true);
+      }
+    } finally {
+      _clearActiveMetadata();
+      notifyListeners();
+    }
+  }
+
+  // Only web-accessible image resources may be requested as APK data URLs.
+  // The v2 metadata and SHA-256 checks have already verified these bytes.
+  Future<List<int>?> readDownloadedImage(String relative) async {
+    final current = _currentDir;
+    if (_assetReadsBlocked || !hasDownloadedBundle || current == null ||
+        !_webResources.contains(relative) ||
+        !RegExp(r'\.(?:png|jpe?g|webp|gif|ico)$', caseSensitive: false)
+            .hasMatch(relative)) {
+      return null;
+    }
+    final epoch = _assetReadEpoch;
+    try {
+      final file = File(_pathFor(current, relative));
+      if (!await file.exists() || await file.length() > 2 * 1024 * 1024) {
+        return null;
+      }
+      final bytes = await file.readAsBytes();
+      return !_assetReadsBlocked && epoch == _assetReadEpoch ? bytes : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String?> readDownloadedText(String relative) async {
+    final current = _currentDir;
+    if (_assetReadsBlocked || current == null || !hasDownloadedBundle) return null;
+    final epoch = _assetReadEpoch;
+    if (_verifiedAssetSha == _activeSha) {
+      final cached = _verifiedAssetText[relative];
+      if (cached != null) return cached;
+    }
+    try {
+      final file = File(_pathFor(current, relative));
+      if (!await file.exists()) return null;
+      final text = await file.readAsString();
+      return !_assetReadsBlocked && epoch == _assetReadEpoch ? text : null;
+    } catch (_) {
+      return null;
+    }
+  }
+}
+).hasMatch(sha)) {
         throw const FormatException('Invalid stable QoL commit identity.');
       }
-      final raw = jsonDecode(await _getText(client, '$_rawBase/$sha/manifest.json'));
-      if (raw is! Map) throw const FormatException('Invalid QoL manifest.');
+      final raw = await fetchManifest(sha);
+      if (raw is! Map) {
+        throw const FormatException('Invalid QoL manifest.');
+      }
       final manifest = Map<String, dynamic>.from(raw);
-      if ((manifest['version_name'] ?? manifest['version']).toString().trim() != version) {
+      if ((manifest['version_name'] ?? manifest['version']).toString().trim() !=
+          version) {
         throw const FormatException('Stable QoL tag and manifest disagree.');
       }
       try {
         _checkManifestCompatibility(manifest);
-        final groups = manifest['content_scripts'];
-        final hasLoader = groups is List && groups.any((group) =>
-            group is Map && group['js'] is List &&
-            (group['js'] as List).contains('content/on-demand-modules.js'));
-        final loader = hasLoader ? await _getText(
-          client, '$_rawBase/$sha/content/on-demand-modules.js',
-        ) : null;
-        checkOptionalLoaderCompatibility(manifest, loader);
       } on StateError {
-        // Explicit compatibility rejection, not a network or integrity failure.
+        onSkipped?.call(version);
         continue;
       }
-      _selectedReleaseVersion = version;
-      return sha;
+      final groups = manifest['content_scripts'];
+      final hasLoader = groups is List && groups.any((group) =>
+          group is Map && group['js'] is List &&
+          (group['js'] as List).contains('content/on-demand-modules.js'));
+      // Fetch outside the compatibility catch: a failed download is not
+      // evidence that the release is incompatible.
+      final loader = hasLoader ? await fetchLoader(sha) : null;
+      try {
+        checkOptionalLoaderCompatibility(manifest, loader);
+      } on StateError {
+        onSkipped?.call(version);
+        continue;
+      }
+      return (sha: sha, version: version);
     }
-    throw StateError('No compatible stable QoL release at or above the installed version; keeping the installed bundle.');
+    throw StateError(
+      'No compatible stable QoL release at or above the installed version; '
+      'keeping the installed bundle.',
+    );
   }
 
   static Future<List<String>> collectStableReleaseTags(

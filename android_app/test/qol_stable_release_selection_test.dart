@@ -66,4 +66,118 @@ void main() {
       throwsFormatException,
     );
   });
+
+  const sha36 = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const sha35 = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+  Map<String, dynamic> manifest(String version, {int bridge = 1,
+      bool loader = false}) => {
+    'version': version,
+    'androidCompatibility': {'minBridgeVersion': bridge},
+    'content_scripts': [
+      {'js': ['content/core.js',
+        if (loader) 'content/on-demand-modules.js']},
+    ],
+  };
+
+  test('stable selection avoids unreviewed native versions and catches up',
+      () async {
+    final resolved = <String>[];
+    final skipped = <String>[];
+    final selected = await QolUpdateService.selectStableRelease(
+      ['v0.4.1', 'v0.3.37', 'v0.3.36', 'v0.3.35'],
+      bundledVersion: '0.3.34',
+      activeVersion: '0.3.34',
+      resolveCommit: (tag) async {
+        resolved.add(tag);
+        return {'sha': sha36};
+      },
+      fetchManifest: (_) async => manifest('0.3.36'),
+      fetchLoader: (_) async => throw StateError('unexpected loader fetch'),
+      onSkipped: skipped.add,
+    );
+    expect(selected, (sha: sha36, version: '0.3.36'));
+    expect(resolved, ['v0.3.36']);
+    expect(skipped, ['0.4.1', '0.3.37']);
+  });
+
+  test('explicit bridge and loader incompatibility permits fallback', () async {
+    for (final rejectLoader in [false, true]) {
+      final skipped = <String>[];
+      final selected = await QolUpdateService.selectStableRelease(
+        ['v0.3.36', 'v0.3.35'],
+        bundledVersion: '0.3.34',
+        activeVersion: '0.3.34',
+        resolveCommit: (tag) async =>
+            {'sha': tag == 'v0.3.36' ? sha36 : sha35},
+        fetchManifest: (sha) async => sha == sha36
+            ? manifest('0.3.36', bridge: rejectLoader ? 1 : 999,
+                loader: rejectLoader)
+            : manifest('0.3.35'),
+        fetchLoader: (_) async => 'incompatible loader',
+        onSkipped: skipped.add,
+      );
+      expect(selected, (sha: sha35, version: '0.3.35'));
+      expect(skipped, ['0.3.36']);
+    }
+  });
+
+  test('transport failure during loader fetch never selects an older release',
+      () async {
+    final resolved = <String>[];
+    await expectLater(
+      QolUpdateService.selectStableRelease(
+        ['v0.3.36', 'v0.3.35'],
+        bundledVersion: '0.3.34',
+        activeVersion: null,
+        resolveCommit: (tag) async {
+          resolved.add(tag);
+          return {'sha': sha36};
+        },
+        fetchManifest: (_) async => manifest('0.3.36', loader: true),
+        fetchLoader: (_) async => throw StateError('transport disconnected'),
+      ),
+      throwsA(isA<StateError>().having((e) => e.message, 'message',
+          'transport disconnected')),
+    );
+    expect(resolved, ['v0.3.36']);
+  });
+
+  test('manifest identity mismatch aborts rather than falling back', () async {
+    final resolved = <String>[];
+    await expectLater(
+      QolUpdateService.selectStableRelease(
+        ['v0.3.36', 'v0.3.35'],
+        bundledVersion: '0.3.34',
+        activeVersion: null,
+        resolveCommit: (tag) async {
+          resolved.add(tag);
+          return {'sha': sha36};
+        },
+        fetchManifest: (_) async => manifest('0.3.35'),
+        fetchLoader: (_) async => '',
+      ),
+      throwsFormatException,
+    );
+    expect(resolved, ['v0.3.36']);
+  });
+
+  test('incompatible active version cannot trigger a downgrade', () async {
+    final resolved = <String>[];
+    await expectLater(
+      QolUpdateService.selectStableRelease(
+        ['v0.3.36', 'v0.3.35', 'v0.3.34'],
+        bundledVersion: '0.3.34',
+        activeVersion: '0.3.36',
+        resolveCommit: (tag) async {
+          resolved.add(tag);
+          return {'sha': sha36};
+        },
+        fetchManifest: (_) async => manifest('0.3.36', bridge: 999),
+        fetchLoader: (_) async => '',
+      ),
+      throwsStateError,
+    );
+    expect(resolved, ['v0.3.36']);
+  });
 }
