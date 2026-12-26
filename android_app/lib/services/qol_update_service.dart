@@ -948,20 +948,10 @@ class QolUpdateService extends ChangeNotifier {
     // GitHub returns releases by publication order, not numeric version.
     // Collect every page before sorting, so late-published older releases
     // cannot hide a newer compatible version on another page.
-    final releases = <dynamic>[];
-    for (var page = 1; ; page++) {
-      final batch = jsonDecode(await _getText(
-        client, '$_repoApi/releases?per_page=100&page=$page',
-      ));
-      if (batch is! List) {
-        throw const FormatException('Invalid stable QoL release listing.');
-      }
-      releases.addAll(batch);
-      if (batch.length < 100) {
-        break;
-      }
-    }
-    final ordered = stableReleaseTags(releases);
+    final ordered = await collectStableReleaseTags((page) async =>
+        jsonDecode(await _getText(
+          client, '$_repoApi/releases?per_page=100&page=$page',
+        )));
     for (final tag in ordered) {
       final version = tag.substring(1);
       if (!meetsVersionFloor(version, JsBundleService.bundledExtensionVersion,
@@ -999,6 +989,21 @@ class QolUpdateService extends ChangeNotifier {
       return sha;
     }
     throw StateError('No compatible stable QoL release at or above the installed version; keeping the installed bundle.');
+  }
+
+  static Future<List<String>> collectStableReleaseTags(
+      Future<dynamic> Function(int page) fetchPage) async {
+    final releases = <dynamic>[];
+    for (var page = 1; ; page++) {
+      final batch = await fetchPage(page);
+      if (batch is! List) {
+        throw const FormatException('Invalid stable QoL release listing.');
+      }
+      releases.addAll(batch);
+      if (batch.length < 100) {
+        return stableReleaseTags(releases);
+      }
+    }
   }
 
   static bool meetsVersionFloor(String candidate, String bundled, String? active) {
