@@ -57,3 +57,19 @@ class SignerTests(unittest.TestCase):
                        "Number of signers: 1\n"+line.replace("#1", "#2")):
             with self.subTest(report=report), self.assertRaises(ValueError):
                 parse_signer(report)
+
+
+    def test_actual_v2_report(self):
+        report = """Verifies
+Verified using v2 scheme (APK Signature Scheme v2): true
+Number of signers: 1
+V2 Signer: certificate DN: C=US, O=Android, CN=Android Debug
+V2 Signer: certificate SHA-256 digest: 9c7f13963a0adb30acbe6916221c925bcdc686dd2d11e1dd317c8e57e7628795
+V2 Signer: public key SHA-256 digest: f936648311bb694632a7ce01b16a3e1309fefee91be63c19f16573e0f27fe337
+"""
+        self.assertEqual(parse_signer(report),
+                         "9c7f13963a0adb30acbe6916221c925bcdc686dd2d11e1dd317c8e57e7628795")
+        with self.assertRaises(ValueError):
+            parse_signer(report.replace("Number of signers: 1", "Number of signers: 2"))
+        with self.assertRaises(ValueError):
+            parse_signer(report + report.splitlines()[4] + "\n")

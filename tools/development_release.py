@@ -177,15 +177,16 @@ def apk_digest(path):
 
 
 def parse_signer(report):
-    # Newer apksigner versions include "certificate" or "certificate #1".
-    # Count signer identities, not unique digests (two signers may share a digest).
     counts = re.findall(r"(?im)^Number of signers:[ \t]*(\d+)[ \t]*\r?$", report)
     actual = re.findall(
-        r"(?im)^Signer #(\d+) certificate(?: #1)? SHA-256 digest:[ \t]*([0-9a-f]{64})[ \t]*\r?$",
+        r"(?im)^(Signer #\d+ |V[123](?:\.[12])? Signer: )certificate(?: #1)? SHA-256 digest:[ \t]*([0-9a-f]{64})[ \t]*\r?$",
         report)
-    require(counts == ["1"] and len(actual) == 1 and actual[0][0] == "1",
+    require(counts == ["1"] and len(actual) == 1,
             "APK must have exactly one verified signer")
-    return actual[0][1].lower()
+    label, digest = actual[0]
+    require(label.lower() == "signer #1 " or label.lower().startswith("v"),
+            "Unexpected APK signer identity")
+    return digest.lower()
 
 
 def signer(apk, tools):
