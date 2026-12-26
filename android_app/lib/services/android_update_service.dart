@@ -295,21 +295,40 @@ class AndroidUpdateService extends ChangeNotifier {
       AndroidChannelArtifact.installedChannel(_currentVersionName) ==
           AndroidReleaseChannel.development;
 
+  Future<AndroidChannelArtifact> _readReturnArtifact(String url) async {
+    return AndroidChannelArtifact.parse(
+      await _fetchJson(url),
+      expected: AndroidReleaseChannel.stable,
+      returnBuild: true,
+    );
+  }
+
+  Future<AndroidChannelArtifact> _resolveVerifiedReturn(int installedCode) async {
+    for (final url in [
+      AndroidChannelArtifact.returnManifest,
+      AndroidChannelArtifact.returnManifestForCode(installedCode),
+    ]) {
+      try {
+        final candidate = await _readReturnArtifact(url);
+        if (candidate.canReturnFrom(installedCode)) return candidate;
+      } catch (_) {
+        // Each independent feed must pass the full strict metadata contract.
+      }
+    }
+    throw const FormatException(
+      'No verified stable return build for this installed development version.',
+    );
+  }
+
   Future<AndroidChannelArtifact> _resolveChannelArtifact() async {
     final installed = AndroidChannelArtifact.installedChannel(_currentVersionName);
     if (installed == null || _currentVersionCode <= 0) {
       throw const FormatException('Installed Android build identity is unknown.');
     }
-    final recovery = AndroidChannelArtifact.parse(
-      await _fetchJson(AndroidChannelArtifact.returnManifest),
-      expected: AndroidReleaseChannel.stable, returnBuild: true,
-    );
     if (_channel == AndroidReleaseChannel.stable) {
-      if (!recovery.canReturnFrom(_currentVersionCode)) {
-        throw const FormatException('No verified return build for this installed development version.');
-      }
-      return recovery;
+      return _resolveVerifiedReturn(_currentVersionCode);
     }
+    final recovery = await _readReturnArtifact(AndroidChannelArtifact.returnManifest);
     final candidate = AndroidChannelArtifact.parse(
       await _fetchJson(AndroidChannelArtifact.developmentManifest),
       expected: AndroidReleaseChannel.development,
@@ -319,7 +338,9 @@ class AndroidUpdateService extends ChangeNotifier {
     );
     if (installed == AndroidReleaseChannel.development &&
         !recovery.canReturnFrom(_currentVersionCode)) {
-      throw const FormatException('Current development version has no verified return build.');
+      // A user who skipped previews can still have a verified return path
+      // through the retained per-code feed, independently of the new pair.
+      await _resolveVerifiedReturn(_currentVersionCode);
     }
     if (installed != _channel && !candidate.canInstallOver(_currentVersionCode)) {
       throw const FormatException('No newer installable development build yet.');

@@ -143,6 +143,33 @@ jobs:
         working-directory: android_app
         run: flutter build apk --debug --no-pub
 
+      - name: Inspect GitHub-built development APK (analysis only)
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android_app/build/app/outputs/flutter-apk/app-debug.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          mkdir -p apk-analysis
+          "$tools/aapt" dump badging "$apk" > apk-analysis/badging.txt
+          grep -F "name='uk.drache.spicychatqol'" apk-analysis/badging.txt
+          "$tools/aapt" dump permissions "$apk" > apk-analysis/permissions.txt
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > apk-analysis/signing.txt
+          python -m zipfile -t "$apk" > apk-analysis/zip-integrity.txt
+          sha256sum "$apk" > apk-analysis/SHA256SUMS.txt
+          unzip -l "$apk" > apk-analysis/contents.txt
+          printf '%s\n' "$GITHUB_SHA" > apk-analysis/source-commit.txt
+          echo 'Debug APK built and inspected by GitHub Actions; analysis only, not a signed release.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload GitHub development APK analysis
+        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-dev-apk-analysis-${{ github.run_attempt }}
+          path: apk-analysis/
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Compile isolated-world device tests (not executed)
         if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
         working-directory: android_app/android

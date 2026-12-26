@@ -7,6 +7,15 @@ class AndroidChannelArtifact {
       'https://spicychatqol.drache.uk/android/development/manifest.json';
   static const returnManifest =
       'https://spicychatqol.drache.uk/android/development-return/manifest.json';
+  /// The latest feed may advance past a previously installed development code.
+  /// A per-code feed can preserve that build's verified recovery path.
+  static String returnManifestForCode(int code) {
+    if (code <= 0 || code > 2100000000) {
+      throw ArgumentError.value(code, 'code');
+    }
+    return 'https://spicychatqol.drache.uk/android/development-return/$code/manifest.json';
+  }
+
   static const packageId = 'uk.drache.spicychatqol';
   static const repository =
       'https://github.com/drachescript/spicychat-qol-android';

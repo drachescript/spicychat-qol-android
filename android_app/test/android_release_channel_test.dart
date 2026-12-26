@@ -55,6 +55,20 @@ void main() {
       {...metadata(dev: false, code: 162), 'verifiedReturnFromCodes': []},
       expected: AndroidReleaseChannel.stable, returnBuild: true), throwsFormatException);
   });
+  test('older development codes have independent verified return feed URLs', () {
+    expect(AndroidChannelArtifact.returnManifestForCode(161),
+      'https://spicychatqol.drache.uk/android/development-return/161/manifest.json');
+    expect(() => AndroidChannelArtifact.returnManifestForCode(0), throwsArgumentError);
+    expect(() => AndroidChannelArtifact.returnManifestForCode(2100000001), throwsArgumentError);
+    final oldReturn = recovery(162);
+    final newReturn = AndroidChannelArtifact.parse({
+      ...metadata(dev: false, code: 164),
+      'verifiedReturnFromCodes': [163],
+    }, expected: AndroidReleaseChannel.stable, returnBuild: true);
+    expect(oldReturn.canReturnFrom(161), isTrue);
+    expect(newReturn.canReturnFrom(161), isFalse);
+    expect(newReturn.canReturnFrom(163), isTrue);
+  });
   test('ordinary stable release cannot impersonate return build', () {
     expect(() => AndroidChannelArtifact.parse(
       {...metadata(dev: false), 'tag': 'v0.1.81'},
