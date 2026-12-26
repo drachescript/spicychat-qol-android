@@ -160,6 +160,7 @@ jobs:
           apk=android_app/build/app/outputs/flutter-apk/app-release.apk
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           mkdir -p apk-analysis
+          printf '%s\n' "$GITHUB_SHA" > apk-analysis/source-commit.txt
           "$tools/aapt" dump badging "$apk" > apk-analysis/badging.txt
           grep -F "name='uk.drache.spicychatqol'" apk-analysis/badging.txt
           "$tools/aapt" dump permissions "$apk" > apk-analysis/permissions.txt
@@ -181,7 +182,7 @@ jobs:
           echo 'Release-mode APK built and inspected by GitHub Actions with debug signing; analysis only, not an installable channel release.' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload GitHub development APK analysis
-        if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+        if: always() && github.ref == 'refs/heads/dev' && github.event_name == 'push' && hashFiles('apk-analysis/source-commit.txt') != ''
         uses: actions/upload-artifact@v4
         with:
           name: android-dev-apk-analysis-${{ github.run_attempt }}

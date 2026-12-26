@@ -176,12 +176,22 @@ def apk_digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def parse_signer(report):
+    # Newer apksigner versions include "certificate" or "certificate #1".
+    # Count signer identities, not unique digests (two signers may share a digest).
+    counts = re.findall(r"(?im)^Number of signers:[ \t]*(\d+)[ \t]*\r?$", report)
+    actual = re.findall(
+        r"(?im)^Signer #(\d+) certificate(?: #1)? SHA-256 digest:[ \t]*([0-9a-f]{64})[ \t]*\r?$",
+        report)
+    require(counts == ["1"] and len(actual) == 1 and actual[0][0] == "1",
+            "APK must have exactly one verified signer")
+    return actual[0][1].lower()
+
+
 def signer(apk, tools):
     report = subprocess.check_output([str(tools / "apksigner"), "verify", "--verbose",
                                       "--print-certs", str(apk)], text=True)
-    actual = set(re.findall(r"(?im)^Signer #\d+ certificate SHA-256 digest:[ \t]*([0-9a-f]{64})[ \t]*$", report))
-    require(len(actual) == 1, "APK must have exactly one verified signer")
-    return next(iter(actual)).lower()
+    return parse_signer(report)
 
 
 def verify_apk(apk, tools, name, code, expected_signer, source=None):

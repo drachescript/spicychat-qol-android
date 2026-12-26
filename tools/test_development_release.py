@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from development_release import floor, reserve, stable_guard
+from development_release import floor, reserve, stable_guard, parse_signer
 
 
 class PreviewReservationTests(unittest.TestCase):
@@ -41,3 +41,19 @@ class PreviewReservationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     stable_guard(code)
             stable_guard(164)
+
+
+class SignerTests(unittest.TestCase):
+    def test_supported_formats(self):
+        for label in ("certificate", "certificate #1"):
+            self.assertEqual(parse_signer(
+                f"Number of signers: 1\nSigner #1 {label} SHA-256 digest: {'A'*64}\n"),
+                "a"*64)
+
+    def test_reject_ambiguous_signers(self):
+        line = f"Signer #1 certificate SHA-256 digest: {'a'*64}\n"
+        for report in ("", line, "Number of signers: 2\n"+line,
+                       "Number of signers: 1\n"+line+line,
+                       "Number of signers: 1\n"+line.replace("#1", "#2")):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                parse_signer(report)
