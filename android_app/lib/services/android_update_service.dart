@@ -817,7 +817,7 @@ class AndroidUpdateService extends ChangeNotifier {
           'versionName': info.versionName,
           'versionCode': info.versionCode ?? 0,
           'strictChannel': _usesChannelContract,
-          if (equalSwitchPeer != null) 'equalSwitchPeer': equalSwitchPeer,
+          'equalSwitchPeer': ?equalSwitchPeer,
         },
       );
 
