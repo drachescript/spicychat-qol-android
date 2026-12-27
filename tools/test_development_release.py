@@ -38,11 +38,22 @@ class PreviewReservationTests(unittest.TestCase):
             floor([a, "android-preview-v0.2.0-dev.3-163-164"])
         with self.assertRaises(ValueError):
             floor(["android-preview-invalid"])
-        with patch("development_release.remote_refs", return_value={"refs/tags/"+a:"a"*40}):
+        with patch("development_release.remote_refs", return_value={"refs/tags/"+a:"a"*40}), \
+             patch("development_release.api", return_value={}), \
+             patch("development_release.stable_metadata", return_value={"versionCode": 161}):
             for code in (162, 163):
                 with self.assertRaises(ValueError):
                     stable_guard(code)
             stable_guard(164)
+
+
+    def test_published_code_floor(self):
+        with patch("development_release.remote_refs", return_value={}), \
+             patch("development_release.api", return_value={}), \
+             patch("development_release.stable_metadata", return_value={"versionCode": 169}):
+            with self.assertRaises(ValueError):
+                stable_guard(169)
+            stable_guard(170)
 
 
 class SignerTests(unittest.TestCase):

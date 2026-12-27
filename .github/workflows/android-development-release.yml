@@ -180,14 +180,8 @@ jobs:
           tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
           python tools/development_release.py verify-pair --reference "$RUNNER_TEMP/stable-reference/$STABLE_APK" --tools "$tools"
 
-      - name: Upload signed draft APKs and verification evidence
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-signed-preview-pair-${{ github.run_attempt }}
-          path: preview-output/
-          if-no-files-found: error
-          retention-days: 7
-
+      # Signed APKs must never be downloadable as public Actions artifacts.
+      # Verification evidence and APKs are retained only in unpublished release drafts.
       - name: Create unpublished draft pair (never replace latest stable)
         env:
           DEV_TAG: ${{ steps.plan.outputs.devTag }}

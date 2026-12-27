@@ -72,7 +72,9 @@ def stable_guard(code):
     require(0 < code <= MAX_CODE, "Invalid stable build code")
     reserved = floor(tags(remote_refs()))
     require(code > reserved, f"Stable build code must exceed reserved preview/return code {reserved}")
-    print(f"PASS: stable code {code} exceeds reservation floor {reserved}")
+    published = stable_metadata(api("/releases/latest"))["versionCode"]
+    require(code > published, f"Stable build code must exceed published stable code {published}")
+    print(f"PASS: stable code {code} exceeds reservation floor {reserved} and published stable code {published}")
 
 
 def stable_metadata(release):

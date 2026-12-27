@@ -205,9 +205,10 @@ jobs:
           Write-Host ""
 
       # DS_ANDROID_GLOBAL_BUILD_CODE_FLOOR: reserve codes across both APK channels.
-      - name: Reject stable build codes reserved for preview and return APKs
+      - name: Reject build codes already published or reserved for preview and return APKs
         if: steps.version.outputs.should_build == 'true'
         env:
+          GH_TOKEN: ${{ github.token }}
           EFFECTIVE_CODE: ${{ steps.version.outputs.effective_code }}
         run: python tools/development_release.py guard-stable --code "$EFFECTIVE_CODE"
 
@@ -534,6 +535,13 @@ jobs:
           VALIDATION_RUN: ${{ steps.validated.outputs.run_id }}
           VALIDATION_ATTEMPT: ${{ steps.validated.outputs.attempt }}
         run: python tools/release_handoff.py recheck --run "$VALIDATION_RUN" --attempt "$VALIDATION_ATTEMPT"
+
+      - name: Recheck the global build-code floor immediately before publication
+        if: steps.version.outputs.should_build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EFFECTIVE_CODE: ${{ steps.version.outputs.effective_code }}
+        run: python tools/development_release.py guard-stable --code "$EFFECTIVE_CODE"
 
       - name: Create release tag on this commit
         if: steps.version.outputs.mode == 'new' && steps.version.outputs.needs_tag == 'true'
