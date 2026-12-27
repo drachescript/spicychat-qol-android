@@ -103,6 +103,10 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       }
 
       if (!settings.enabled) {
+        document.documentElement.removeAttribute("data-ds-lorebook-keyword-layout");
+        if (document.getElementById("ds-listing-name-sort")) DS.removeListingSortTools?.();
+        DS.removeMobileChatLayoutFixes?.();
+        DS.removeMyRulebookCardLinks?.();
         await runDisabledCleanup();
         return;
       }
@@ -140,6 +144,15 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       if (/^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?favorite-bots\/?$/i.test(DS.normalizedRoutePath?.() || location.pathname) || document.documentElement.hasAttribute("data-ds-later-active")) DS.refreshFavoritesLaterTab?.();
       const page = DS.getPageState?.() || {};
       const singleChat = !!page.isSingleChatPage;
+      if (settings.enableLorebookKeywordLayoutFix === true) {
+        if (document.documentElement.getAttribute("data-ds-lorebook-keyword-layout") !== "1") document.documentElement.setAttribute("data-ds-lorebook-keyword-layout", "1");
+      } else document.documentElement.removeAttribute("data-ds-lorebook-keyword-layout");
+      if (!singleChat || !settings.enableMobileChatLayoutFixes) DS.removeMobileChatLayoutFixes?.();
+      if (!settings.rulebookCardNewTabLinks || !page.isMyCreationsRulebooksPage) {
+        if (document.querySelector('[data-ds-rulebook-tab-link="1"]')) DS.removeMyRulebookCardLinks?.();
+      }
+      if (!settings.showPublicPersonalityFilterControl) document.getElementById("ds-public-personality-filter")?.remove();
+      if (!settings.showDiscoveryTagFilterShortcut) document.getElementById("ds-discovery-tag-filter")?.remove();
       const chatList = !!page.isChatListPage;
       const listing = isCardListingContext() && !DS.isLaterFavoritesTabActive?.();
       const plan = DS.getRuntimePlan?.(page, { listing }) || runtimePlan(listing);
@@ -284,7 +297,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
           await runFeatureStep("Android app controls", !!env.android || !!settings.androidTopBarMenu || String(settings.androidAppControlsMode || "auto") === "always" || !!DS.state.androidAppControlsWasActive, () => DS.applyAndroidAppControls?.());
         }
         if (settings.enableContinueQueue || document.getElementById("ds-qol-continue-queue")) DS.applyContinueQueue?.();
-        await runStep("auto images", () => DS.applyAutoImage?.());
+        await runFeatureStep("auto images", DS.autoImageNeedsPass?.()!==false, () => DS.applyAutoImage?.());
         await runFeatureStep("composer", composerWanted(settings) || !!DS.state.composerControlWasActive, () => DS.applyComposerControl?.());
         if (optionalMobileStep("mobile chat layout", 2400)) await runFeatureStep("mobile chat layout", true, () => DS.applyMobileChatLayoutFixes?.());
         optionalChatSliceAt = performance.now();
@@ -362,7 +375,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
           await runStep("selection remember cleanup", () => DS.removeSelectionRemember?.());
         }
         await runFeatureStep("auto voice cleanup", !!(DS.isAutoVoiceEnabled?.() || DS.isVoiceControlsActive?.()), () => DS.applyAutoVoice?.());
-        await runStep("auto images cleanup", () => DS.applyAutoImage?.());
+        await runFeatureStep("auto images cleanup", DS.autoImageNeedsPass?.()!==false, () => DS.applyAutoImage?.());
         if (DS.state.chatTextReplacementsWasActive) {
           await runStep("chat text replacements cleanup", () => DS.removeChatTextReplacements?.());
         }

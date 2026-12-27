@@ -22,11 +22,11 @@ async function coreTest(){
   const core=fs.readFileSync(corePath,'utf8');
   const body=section(core,'  DS.refreshAndroidSharedState = async function (dirtyKeys = []) {','\n  function rebuildBlockedStateFromCache()');
   let epoch=1,mode='ok',applied=[],keys=[];
-  const DS={PERSONAS_KEY:'currentPersona',LEGACY_PERSONAS_KEY:'legacyPersona',settingNameFromStorageKey:()=>false,foregroundWorkToken:()=>epoch,
+  const DS={state:{persistedSettings:{}},DEFAULT_SETTINGS:{},normalizeOocTemplates:v=>v||[],PERSONAS_KEY:'currentPersona',LEGACY_PERSONAS_KEY:'legacyPersona',settingNameFromStorageKey:()=>false,foregroundWorkToken:()=>epoch,
     async storageGet(request){keys=request;if(mode==='reject')throw Error('foreground-tab-required');if(mode==='stale')epoch++;if(mode==='malformed')return [];if(mode==='failure')return {ok:false};return {settings:{enabled:true},legacyPersona:[1]};},applyStorageChanges(changes){applied.push(changes);}};
   new Function('DS','requireCurrent','lifecycle','recordBackoff',body)(DS,token=>{if(token!==epoch)throw Error('foreground-tab-required');},{isRestriction:v=>v?.error==='foreground-tab-required'},new Map());
   await DS.refreshAndroidSharedState(['currentPersona']);assert(keys.includes('currentPersona')&&keys.includes('legacyPersona'));
-  assert(Object.hasOwn(applied[0],'currentPersona'));assert.equal(applied[0].currentPersona.newValue,undefined);assert.deepEqual(applied[0].legacyPersona.newValue,[1]);
+  assert(!Object.hasOwn(applied[0],'currentPersona'),'missing optional Persona projection must not delete cached state');assert.deepEqual(applied[0].legacyPersona.newValue,[1]);
   for(const value of ['reject','stale','malformed','failure']){mode=value;await assert.rejects(DS.refreshAndroidSharedState(['currentPersona']));assert.equal(applied.length,1);}
   mode='ok';await DS.refreshAndroidSharedState(['currentPersona']);assert.equal(applied.length,2);
 }

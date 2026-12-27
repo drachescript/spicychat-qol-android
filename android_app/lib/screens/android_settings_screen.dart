@@ -8,6 +8,7 @@ import '../services/android_tabs_service.dart';
 import '../services/android_live_tab_policy.dart';
 import '../services/android_ui_service.dart';
 import '../services/android_update_service.dart';
+import '../services/android_release_channel.dart';
 import '../services/qol_update_service.dart';
 import '../services/js_bundle_service.dart';
 import 'android_changelog_screen.dart';
@@ -354,15 +355,15 @@ class AndroidSettingsScreen extends StatelessWidget {
                       qolUpdates.checking
                           ? 'Checking for QoL updates…'
                           : qolUpdates.status == QolUpdateStatus.updated
-                              ? 'Newest QoL files downloaded. They are now '
+                              ? 'Newest compatible QoL files downloaded. They are now '
                                   'the active bundle for new page loads.'
                               : qolUpdates.status == QolUpdateStatus.upToDate
-                                  ? 'QoL files are up to date.'
+                                  ? 'QoL files are up to date for this APK.'
                                   : qolUpdates.status == QolUpdateStatus.error
                                       ? (qolUpdates.errorMessage ??
                                           'QoL update check failed.')
                                       : 'The app automatically downloads '
-                                          'new shared QoL files without an '
+                                          'compatible shared QoL files without an '
                                           'APK update.',
                       style: TextStyle(
                         color: qolUpdates.status == QolUpdateStatus.error
@@ -375,6 +376,14 @@ class AndroidSettingsScreen extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (!qolUpdates.checking &&
+                      qolUpdates.stableCompatibilityNotice != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      qolUpdates.stableCompatibilityNotice!,
+                      style: const TextStyle(color: Colors.amber, fontSize: 13),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   FilledButton.icon(
                     onPressed: qolUpdates.checking
@@ -398,11 +407,12 @@ class AndroidSettingsScreen extends StatelessWidget {
                             } else if (qolUpdates.status ==
                                 QolUpdateStatus.upToDate) {
                               messenger.showSnackBar(
-                                const SnackBar(
+                                SnackBar(
                                   content: Text(
-                                    'QoL files are already up to date.',
+                                    qolUpdates.stableCompatibilityNotice ??
+                                        'QoL files are already up to date for this APK.',
                                   ),
-                                  duration: Duration(seconds: 2),
+                                  duration: const Duration(seconds: 4),
                                 ),
                               );
                             } else if (qolUpdates.status ==
@@ -441,7 +451,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                         if (!context.mounted) return;
                         messenger.showSnackBar(SnackBar(content: Text(
                           oldDownloaded
-                              ? 'Previous QoL bundle restored. Reload SpicyChat to use it.'
+                              ? 'Working downloaded QoL bundle retained. Reload SpicyChat to use it.'
                               : 'APK-bundled QoL fallback restored. Reload SpicyChat to use it.',
                         )));
                       } catch (error) {
@@ -542,6 +552,47 @@ class AndroidSettingsScreen extends StatelessWidget {
                       );
                     })),
                   ),
+                  const SizedBox(height: 8),
+                  const Text('Android release channel'),
+                  DropdownButton<AndroidReleaseChannel>(
+                    isExpanded: true,
+                    value: updates.channel,
+                    items: const [
+                      DropdownMenuItem(value: AndroidReleaseChannel.stable,
+                          child: Text('Stable / main (Recommended)')),
+                      DropdownMenuItem(value: AndroidReleaseChannel.development,
+                          child: Text('Development / dev (Testing)')),
+                    ],
+                    onChanged: updates.busy ? null : (value) async {
+                      if (value == null || value == updates.channel) return;
+                      final accepted = await showDialog<bool>(
+                        context: context,
+                        builder: (dialogContext) => AlertDialog(
+                          title: Text(value == AndroidReleaseChannel.development
+                              ? 'Switch to development updates?' : 'Return to stable updates?'),
+                          content: const Text('Development builds may be unstable. '
+                              'Back up your settings and data first. Switching the update '
+                              'channel does not install or uninstall anything. Android '
+                              'requires a newer verified build to switch safely.'),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(dialogContext, false),
+                                child: const Text('Cancel')),
+                            FilledButton(onPressed: () => Navigator.pop(dialogContext, true),
+                                child: const Text('Choose channel')),
+                          ],
+                        ),
+                      );
+                      if (accepted != true || !context.mounted) return;
+                      try {
+                        await updates.setChannel(value);
+                      } catch (e) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(content: Text('Could not change channel: $e')));
+                        }
+                      }
+                    },
+                  ),
                   const SizedBox(height: 4),
                   const Text(
                     'Automatic checks: every 12 hours',
@@ -586,7 +637,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                     runSpacing: 8,
                     children: [
                       FilledButton.icon(
-                        onPressed: updates.checking || updates.downloading
+                        onPressed: updates.busy
                             ? null
                             : () => _runManualUpdateCheck(
                                   context,
@@ -609,7 +660,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                       ),
                       if (updates.updateAvailable || updates.hasDownloadedApk)
                         OutlinedButton.icon(
-                          onPressed: updates.downloading
+                          onPressed: updates.busy
                               ? null
                               : () => _downloadAndInstallUpdate(
                                     context,

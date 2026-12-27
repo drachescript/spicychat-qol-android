@@ -1151,6 +1151,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       const error = new Error(`chat history API ${response?.status || "failed"}${suffix}`);
       error.status = response?.status || "failed";
       error.httpStatus = Number(response?.httpStatus || 0);
+      error.retryAfterMs = Number(response?.retryAfterMs || 0);
       error.authRefreshes = authRefreshes;
       throw error;
     }
@@ -1169,6 +1170,17 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
   // Very short freshness for page one so regenerated replies aren't hidden.
   const historyPageCache = new Map();
   const historyPagePending = new Map();
+  let historyExpiryTimer;
+  function sweepHistoryPages(){
+    clearTimeout(historyExpiryTimer);
+    const now=Date.now();let next=Infinity;
+    for(const [k,page] of historyPageCache){
+      if(page.expiresAt<=now)historyPageCache.delete(k);
+      else next=Math.min(next,page.expiresAt);
+    }
+    if(Number.isFinite(next))historyExpiryTimer=setTimeout(sweepHistoryPages,Math.max(1,next-now));
+  }
+  window.addEventListener("pagehide",()=>{clearTimeout(historyExpiryTimer);historyPageCache.clear();});
   DS.fetchChatHistoryPageShared = async function fetchChatHistoryPageShared(characterId, conversationId, options = {}) {
     const character = String(characterId || "").trim().toLowerCase();
     const conversation = String(conversationId || "").trim().toLowerCase();
@@ -1185,7 +1197,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
         if (response?.ok === false) return response;
         historyPageCache.delete(key);
         historyPageCache.set(key, { response, expiresAt: Date.now() + (cursor ? 90_000 : 10_000) });
-        while (historyPageCache.size > 8) historyPageCache.delete(historyPageCache.keys().next().value);
+        while (historyPageCache.size > 4) historyPageCache.delete(historyPageCache.keys().next().value);
+        sweepHistoryPages();
         return response;
       }).finally(() => { historyPagePending.delete(key); });
     historyPagePending.set(key, promise);
@@ -1398,6 +1411,41 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     }
   };
 
+  // Profile-only classification; never infer from tags or avatar flags.
+  let nsfwVisit = null;
+  DS.applyActualNsfwBadge = function () {
+    const id = location.pathname.match(/^\/chatbot\/([0-9a-f-]{36})\/?$/i)?.[1]?.toLowerCase();
+    const enabled = DS.state?.settings?.enabled && DS.state.settings.showActualNsfwBadge;
+    const remove = () => document.querySelectorAll('.ds-actual-nsfw-badge').forEach(n => n.remove());
+    if (!enabled || !id) { nsfwVisit = null; remove(); return; }
+    if (nsfwVisit?.id !== id) { remove(); nsfwVisit = {id, next:0, pending:false, value:null}; }
+    const visit = nsfwVisit;
+    const render = () => {
+      if (nsfwVisit !== visit || !DS.state?.settings?.enabled || !DS.state.settings.showActualNsfwBadge || !location.pathname.match(/^\/chatbot\/([0-9a-f-]{36})\/?$/i) || !location.pathname.toLowerCase().includes(id)) return;
+      if (visit.value !== true) { remove(); return; }
+      const headings = [...document.querySelectorAll('main h1, h1')];
+      const heading = headings.find(h => h.textContent.trim() === visit.name) || (headings.length === 1 ? headings[0] : null);
+      if (!heading) return;
+      if (heading.querySelector('.ds-actual-nsfw-badge')) return;
+      remove();
+      const badge = document.createElement('span');
+      badge.className = 'ds-actual-nsfw-badge'; badge.dataset.dsOwned = '1';
+      badge.textContent = 'NSFW'; badge.title = 'SpicyChat API classification (independent of public tags)';
+      heading.append(badge);
+    };
+    render();
+    if (visit.pending || Date.now() < visit.next) return;
+    visit.pending = true;
+    void DS.fetchResearchCharacterMetadata(id).then(result => {
+      if (nsfwVisit !== visit) return;
+      const row = result?.record;
+      visit.value = result?.ok && typeof row?.is_nsfw === 'boolean' ? row.is_nsfw : null;
+      visit.name = String(row?.name || row?.character_name || '').trim();
+      visit.next = Date.now() + (visit.value === null ? 60000 : 300000);
+      render();
+    }).catch(() => { visit.next = Date.now() + 60000; visit.value = null; if (nsfwVisit === visit) remove(); }).finally(() => { visit.pending = false; });
+  };
+
   DS.fetchCharacterArchiveData = async function fetchCharacterArchiveData(botId) {
     const id = String(botId || "").trim().toLowerCase();
     if (!id) return null;
@@ -1413,6 +1461,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       const direct = fieldsFromApiCharacter(sc, true);
       const nested = deepFindCharacterFields(sc, id) || null;
       fields = mergeAuditFields(direct, nested);
+      apiFields = fields;
       sources.push("character-api");
     } catch {}
 
@@ -1562,6 +1611,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     let ownerFields = null;
     let ownerError = null;
     let localOwnerFields = null;
+    let apiFields = null;
 
     try {
       sc = await fetchAuditCharacter(id, !!options.force);
@@ -1571,6 +1621,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       // network request. Non-empty direct fields always win.
       const nested = deepFindCharacterFields(sc, id) || null;
       fields = mergeAuditFields(direct, nested);
+      apiFields = fields;
     } catch (error) {
       apiError = error;
     }
@@ -1578,15 +1629,16 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     // My Creations can have stronger local creator data than the public API.
     // Use only non-empty locally captured/editor-backed fields as positive evidence;
     // an empty/stale local field is never treated as proof that something is missing.
-    if (options.ownerEditor && typeof DS.getCachedOwnerAuditFields === "function") {
+    if (options.ownerEditor && !options.force && typeof DS.getCachedOwnerAuditFields === "function") {
       try {
         localOwnerFields = await DS.getCachedOwnerAuditFields(id);
         fields = mergeAuditFields(fields, localOwnerFields);
+        if(!options.force)for(const key of ["greeting","description","personality","scenario","examples"])if(localOwnerFields?.verified?.[key]===true)fields[key]=cleanText(localOwnerFields[key]||"");
       } catch {}
     }
 
     const apiTags = characterTags(sc);
-    const needsHtml = auditFieldsNeedFallback(fields, !!options.requireTags, apiTags);
+    const needsHtml = auditFieldsNeedFallback(fields, !!options.requireTags, apiTags, localOwnerFields?.verified);
     if (needsHtml) {
       try {
         htmlFields = await fetchProfileHtml(id);
@@ -1602,13 +1654,15 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     // use the normal signed-in editor page as the strongest source of truth.
     // Its SSR markup contains the actual form controls without publishing or
     // changing anything. If access is denied we simply fall back to "unknown".
+    if(localOwnerFields?.verified)for(const key of ["greeting","description","personality","scenario","examples"])if(localOwnerFields.verified[key]===true)fields[key]=cleanText(localOwnerFields[key]||"");
     const afterPublicTags = apiTags.length ? apiTags : (Array.isArray(htmlFields?.tags) && htmlFields.tags.length ? htmlFields.tags : []);
-    const needsOwner = !!options.ownerEditor && (auditFieldsNeedFallback(fields, !!options.requireTags, afterPublicTags) ||
+    const needsOwner = !!options.ownerEditor && (auditFieldsNeedFallback(fields, !!options.requireTags, afterPublicTags, options.force?null:localOwnerFields?.verified) ||
       (options.requireLorebookEvidence === true && auditApiLorebookState(sc, id) === "unknown"));
     if (needsOwner) {
       try {
         ownerFields = await fetchOwnerEditorHtml(id);
         fields = mergeAuditFields(fields, ownerFields);
+        for(const key of ["greeting","description","personality","scenario","examples"])if(ownerFields?.verified?.[key]===true)fields[key]=cleanText(ownerFields[key]||"");
       } catch (error) {
         ownerError = error;
       }
@@ -1634,7 +1688,7 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
       // missing when the owner editor actually rendered that field, because
       // public/API responses may redact creator-only data while retaining an
       // empty property. This prevents false "Missing core" results.
-      verifiedFields[key] = !!cleanText(fields?.[key] || "") || ownerFields?.verified?.[key] === true || localOwnerFields?.verified?.[key] === true;
+      verifiedFields[key] = !!cleanText(fields?.[key] || "") || ownerFields?.verified?.[key] === true || !options.force&&localOwnerFields?.verified?.[key]===true; // Cached empty fields are not current missing-field evidence.
     }
     const incomplete = Object.values(verifiedFields).some(value => !value) || (options.requireTags && !Array.isArray(tags));
     const sources = [];
@@ -1643,7 +1697,13 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     if (ownerFields) sources.push("owner-editor-html");
     if (localOwnerFields) sources.push("owner-local-cache");
     return {
-      fields: auditFieldInfo(fields, verifiedFields),
+      fields: Object.fromEntries(Object.entries(auditFieldInfo(fields, verifiedFields)).map(([key,item]) => [key,{...item,
+        source: ownerFields?.verified?.[key]===true ? "Owner editor" :
+          !options.force&&localOwnerFields?.verified?.[key]===true ? "Rendered owner backup (recent)" :
+          cleanText(apiFields?.[key] || "") ? "Character API" :
+          cleanText(localOwnerFields?.[key] || "") ? "Local editor observation (cached)" :
+          cleanText(htmlFields?.[key] || "") ? "Public profile" :
+          cleanText(ownerFields?.[key] || "") ? "Owner editor" : "Unverified"} ])),
       tags,
       incomplete,
       auditHints: fieldAuditHints(fields, sc),
@@ -1989,10 +2049,10 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     return out;
   }
 
-  function auditFieldsNeedFallback(fields, requireTags = false, tags = []) {
+  function auditFieldsNeedFallback(fields, requireTags = false, tags = [], verified = null) {
     if (!fields || typeof fields !== "object") return true;
     const missingField = ["greeting", "description", "personality", "scenario", "examples"]
-      .some(key => !cleanText(fields[key] || ""));
+      .some(key => !cleanText(fields[key] || "") && verified?.[key]!==true);
     return missingField || (requireTags && !(Array.isArray(tags) && tags.length));
   }
 

@@ -52,14 +52,17 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     return !!(DS.isProtectedNavigationShell?.(el) || el?.closest?.("nav, [role='navigation']"));
   }
 
-  function restorePremiumVisibility() {
-    unhideIfReason("premium:selector");
-    unhideIfReason("premium:text");
+  function restorePremiumVisibility(predicate) {
+    // One selector traversal for both reasons. Keep the exact ownership
+    // checks and the optional sidebar filter, never restore unrelated hides.
+    DS.qsa("[data-ds-reason='premium:selector'],[data-ds-reason='premium:text']").forEach(el=>{
+      if(!['premium:selector','premium:text'].includes(el.dataset.dsReason))return;
+      if(!predicate||predicate(el))DS.unhideElement?.(el);
+    });
   }
 
   function restorePremiumSidebarVisibility() {
-    unhideIfReason("premium:selector", isSidebarNavigationElement);
-    unhideIfReason("premium:text", isSidebarNavigationElement);
+    restorePremiumVisibility(isSidebarNavigationElement);
   }
 
   function isModelSelector(el, precomputedText) {
@@ -480,24 +483,28 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     runNotificationGuard(false);
   }
 
+  let lastPremiumPass=null;
   DS.hidePremiumStuff = function hidePremiumStuff() {
     const { settings } = DS.state;
 
     if (!settings.enabled) {
-      restorePremiumVisibility();
+      lastPremiumPass=null;restorePremiumVisibility();
       unhideIfReason("premium:floating-upgrade-cta");
       unhideIfReason("premium:floating-context-limit");
       return;
     }
 
-    if (DS.isNativeEditorAttachmentPickerOpen?.()) return;
+    if (DS.isNativeEditorAttachmentPickerOpen?.()){lastPremiumPass=null;return;}
+    const revision=DS.state.domRevision,route=location.href,now=performance.now(),signature=[settings.enabled,settings.hidePremium,settings.hideFloatingPremiumPopups].join("|");
+    if(Number.isFinite(revision)&&lastPremiumPass?.revision===revision&&lastPremiumPass.route===route&&lastPremiumPass.signature===signature&&now-lastPremiumPass.at<500)return;
+    lastPremiumPass={revision,route,signature,at:now};
     // Repair anything older versions accidentally hid.
     unhideIfReason("premium:floating-context-limit", isModelSelector);
     restoreSubscriptionPageContent();
 
     // Sidebar visibility has its own explicit settings. `Hide premium` should
     // not silently override the user's separate `Hide Subscribe` choice.
-    restorePremiumSidebarVisibility();
+    if(settings.hidePremium)restorePremiumSidebarVisibility();
 
     if (settings.hideFloatingPremiumPopups) {
       hideFloatingPremiumPopups();

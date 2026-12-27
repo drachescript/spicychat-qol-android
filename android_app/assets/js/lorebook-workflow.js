@@ -1710,13 +1710,19 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     try{
       for(let i=0;i<rows.length;i+=1){
         setManagerStatus(`Deleting ${i+1}/${rows.length}…`);
-        const parts=await openRow(rows[i]); const name=clean(parts.name.value,50);
+        const row=rows[i], before=findEntryRows();
+        const expectedName=rowInfo(row)?.name;
+        if(!row.isConnected||!expectedName||before.filter(r=>rowInfo(r)?.name===expectedName).length!==1)throw Error("Entry no longer uniquely identifiable. No further deletions attempted.");
+        const parts=await openRow(row); const name=clean(parts.name.value,50);
+        if(name!==expectedName)throw Error("Editor does not match the selected entry. No deletion attempted.");
         const del=parts.root.querySelector("button[aria-label='Delete']")||[...parts.root.querySelectorAll("button")].find(b=>/^delete$/i.test(textOf(b,30)));
         if(!del)throw new Error(`Could not find Delete for “${name}”.`);
-        suppressDraftGuard=true; del.click(); suppressDraftGuard=false; await sleep(120);
-        const visibleDeletes=[...document.querySelectorAll("button")].filter(b=>b.offsetParent!==null&&/^delete$/i.test(textOf(b,30)));
-        const confirmDelete=visibleDeletes[visibleDeletes.length-1]; if(confirmDelete&&confirmDelete!==del){suppressDraftGuard=true;confirmDelete.click();suppressDraftGuard=false;}
-        await sleep(180); analyzedEntries.delete(name); deleted+=1;
+        const route=location.href;
+        suppressDraftGuard=true; try{del.click();}finally{suppressDraftGuard=false;}
+        setManagerStatus(`Confirm the native deletion for “${name}” if shown. No other confirmation will be clicked by QoL.`);
+        await waitFor(()=>location.href===route && !entryModalParts() &&
+          findEntryRows().length===before.length-1 && !findEntryRows().some(r=>rowInfo(r)?.name===name),30000);
+        analyzedEntries.delete(name); deleted+=1;
       }
       setManagerStatus(`Deleted ${deleted} entr${deleted===1?'y':'ies'}.`);
     }catch(error){setManagerStatus(error?.message||String(error));}finally{bulkBusy=false;}
@@ -1838,8 +1844,8 @@ if (!window.__DSQ_TAB_GATE__?.paused) {
     for (const node of candidates) {
       if (!node || node.closest?.("[id^='ds-']")) continue;
       const text = String(node.textContent || "").replace(/\u00a0/g, " ").trim();
-      const fraction = /^([\d,.]+)\s*\/\s*([\d,.]+)(?:\s+entries)?\s*$/i.exec(text);
-      const simple = !fraction && /^(?:([\d,.]+)\s+entries|entries\s*\(\s*([\d,.]+)\s*\))$/i.exec(text);
+      const fraction = /^([\d,.]+)\s*\/\s*([\d,.]+)(?:\s+entr(?:y|ies))?\s*$/i.exec(text);
+      const simple = !fraction && /^(?:([\d,.]+)\s+entr(?:y|ies)|entr(?:y|ies)\s*\(\s*([\d,.]+)\s*\))$/i.exec(text);
       if (fraction && Number(fraction[1].replace(/[,.]/g, "")) > Number(fraction[2].replace(/[,.]/g, ""))) continue;
       const raw = fraction?.[1] || simple?.[1] || simple?.[2] || "";
       const count = raw ? Number(raw.replace(/[,.]/g, "")) : null;

@@ -36,6 +36,36 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
   bool _pruneQueued = false;
   int _serial = 0, _storageRevision = 0, _pressureUntil = 0;
   int _created = 0, _reused = 0, _slept = 0, _pressureEvents = 0, _rendererExits = 0;
+  static const _linkChannel=MethodChannel('uk.drache.spicychatqol/links');
+  Uri? _incomingLink;
+  bool _linkPromptOpen=false;
+  Future<void> _receiveIncomingLink() async {
+    if(defaultTargetPlatform!=TargetPlatform.android||!mounted)return;
+    try {
+      _incomingLink=AndroidIncomingLink.parse(await _linkChannel.invokeMethod<String>('takePendingLink'))??_incomingLink;
+    }catch(_){return;}
+    if(!mounted||!_appVisible||_linkPromptOpen||_incomingLink==null)return;
+    final state=_active?.key.currentState;
+    if(state==null||state._webController==null||state._optionsPageOpen||state._nativeSaveBusy||state._recoveringWebView)return;
+    _linkPromptOpen=true;
+    final uri=_incomingLink!;
+    try {
+      final open=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(
+        title:const Text('Open SpicyChat link?'),
+        content:const Text('Open the shared page in the current browser session? Existing saved chat tabs are retained.'),
+        actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('Cancel')),
+          FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('Open'))],
+      ));
+      if(!mounted||!identical(state,_active?.key.currentState))return;
+      if(open==true&&!state._optionsPageOpen&&!state._nativeSaveBusy&&!state._recoveringWebView&&!(_active?.work.busy(_now)??true)){
+        await state._saveActiveAndroidTabState();
+        if(mounted&&identical(state,_active?.key.currentState))await state._webController?.loadUrl(urlRequest:URLRequest(url:WebUri(uri.toString())));
+      }else if(open==true&&mounted){
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(content:Text('Current operation is busy. Share the link again when ready.')));
+      }
+      if(_incomingLink==uri)_incomingLink=null;
+    }finally{_linkPromptOpen=false;}
+  }
   Timer? _idleTimer;
   Timer? _storageNoticeTimer;
   Timer? _openedMembershipTimer;
@@ -106,6 +136,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     }
     _armIdle();
     _scheduleOpenedMembership();
+    unawaited(_receiveIncomingLink());
     unawaited(_sampleAppMemory('app-resume'));
   }
   int get _now => _clock.elapsedMilliseconds;
@@ -127,6 +158,14 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
     _settings.addListener(_onStorageChanged);
     WidgetsBinding.instance.addObserver(this);
     _active = _create(_tabs.activeTabId, null);
+    if(defaultTargetPlatform==TargetPlatform.android){
+      _linkChannel.setMethodCallHandler((call) async {if(call.method=='linkAvailable')await _receiveIncomingLink();});
+      // Cold-start intent may arrive before WebView initialization.
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await Future<void>.delayed(const Duration(seconds:2));
+        if(mounted)await _receiveIncomingLink();
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_sampleAppMemory('startup'));
     });
@@ -424,6 +463,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
 
   @override
   void dispose() {
+    if(defaultTargetPlatform==TargetPlatform.android)_linkChannel.setMethodCallHandler(null);
     _idleTimer?.cancel();
     _storageNoticeTimer?.cancel();
     _openedMembershipTimer?.cancel();

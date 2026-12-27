@@ -53,7 +53,7 @@ async function load() {
   }
   const settings = { ...DEFAULT_SETTINGS, ...rawSettings };
   if (!Object.prototype.hasOwnProperty.call(rawSettings, "autoAfkMinutes")) {
-    const legacyHours = Math.min(720, Math.max(0.25, Number(rawSettings.autoAfkHours) || 12));
+    const legacyHours = Math.min(720, Math.max(0.25, Number(rawSettings.autoAfkHours) || 4));
     settings.autoAfkMinutes = Math.min(43200, Math.max(15, Math.round(legacyHours * 60)));
   }
   loadedSettingsSnapshot = { ...settings };
@@ -334,7 +334,7 @@ async function load() {
 
 
   setChecked("chatTopBarAddLaterButton", !!settings.chatTopBarAddLaterButton);
-  setChecked("chatTopBarPublicLorebook", settings.chatTopBarPublicLorebook !== false);
+  setChecked("chatTopBarPublicLorebook", settings.chatTopBarPublicLorebook === true);
   setChecked("closeChatTabAfterSavingLater", !!settings.closeChatTabAfterSavingLater);
   setChecked("showPerCharacterChatHistory", !!settings.showPerCharacterChatHistory);
   setChecked("showQuickNewChatButton", !!settings.showQuickNewChatButton);
@@ -350,12 +350,16 @@ async function load() {
   if (deeplStatus) deeplStatus.textContent = result[DEEPL_API_KEY] ? "DeepL API key saved. Test it before relying on auto translate." : "DeepL is not configured yet.";
 
   setChecked("showChatListTools", settings.showChatListTools);
+  setChecked("showChatListBlockedBadge", !!settings.showChatListBlockedBadge);
   setChecked("enableChatOrganizer", !!settings.enableChatOrganizer);
   setChecked("enableChatPins", !!settings.enableChatPins);
   setChecked("chatAlwaysShowProfileLink", !!settings.chatAlwaysShowProfileLink);
   setChecked("chatJumpToStartShortcut", !!settings.chatJumpToStartShortcut);
   setChecked("chatOpenWindowShortcut", !!settings.chatOpenWindowShortcut);
   setChecked("chatGenerationSettingsShortcut", !!settings.chatGenerationSettingsShortcut);
+  setChecked("chatImageSettingsShortcut", !!settings.chatImageSettingsShortcut);
+  setChecked("chatRpReviewShortcut", settings.chatRpReviewShortcut === true);
+  setChecked("chatRpInlineAssistant", settings.chatRpInlineAssistant === true);
   setChecked("chatListTwoColumns", !!settings.chatListTwoColumns);
   setChecked("chatListPopoutShortcut", !!settings.chatListPopoutShortcut);
   setChecked("chatListRenameShortcut", !!settings.chatListRenameShortcut);
@@ -461,6 +465,7 @@ async function load() {
   setChecked("showExactMessageCounts", !!settings.showExactMessageCounts);
   setChecked("showBotRatingScores", !!settings.showBotRatingScores);
   setChecked("showBotCreationDates", !!settings.showBotCreationDates);
+  setChecked("showActualNsfwBadge", !!settings.showActualNsfwBadge);
   setChecked("showNewBotBadge", !!settings.showNewBotBadge);
   setChecked("expandBotNamesOnHover", !!settings.expandBotNamesOnHover);
 
@@ -658,6 +663,7 @@ async function load() {
   setChecked("personaOrgSearch", settings.personaOrgSearch !== false);
   setChecked("personaOrgFavorites", settings.personaOrgFavorites !== false);
   setChecked("personaOrgFolders", settings.personaOrgFolders !== false);
+  setChecked("personaOrgFolderNavigator", settings.personaOrgFolderNavigator === true);
   setChecked("personaOrgLibrary", settings.personaOrgLibrary !== false);
   setChecked("personaOrgDuplicate", settings.personaOrgDuplicate !== false);
   setChecked("personaOrgProfileLinks", settings.personaOrgProfileLinks !== false);
@@ -730,7 +736,15 @@ async function load() {
   setChecked("applyBotBlockingToLorebooks", settings.applyBotBlockingToLorebooks === true);
   setChecked("showLorebookBlockButtons", settings.showLorebookBlockButtons === true);
   setChecked("lorebookTrackHistory", settings.lorebookTrackHistory === true);
+  setChecked("enableListingNameSort", settings.enableListingNameSort === true);
+  setChecked("enableLorebookKeywordLayoutFix", settings.enableLorebookKeywordLayoutFix === true);
   setChecked("showLorebookConnections", settings.showLorebookConnections === true);
+  setChecked("rulebookCardNewTabLinks", settings.rulebookCardNewTabLinks === true);
+  setChecked("showPublicPersonalityFilterControl", settings.showPublicPersonalityFilterControl === true);
+  setChecked("showDiscoveryTagFilterShortcut", settings.showDiscoveryTagFilterShortcut === true);
+  setChecked("trackBrowsedBotMetadata", settings.trackBrowsedBotMetadata === true);
+  setChecked("enableMobileListingLayoutFix", settings.enableMobileListingLayoutFix === true);
+  setChecked("enableMobileChatLayoutFixes", settings.enableMobileChatLayoutFixes === true);
   setValue("lorebookBlockedIds", arrayToLines(settings.lorebookBlockedIds));
   setValue("blockedBotSortMode", settings.blockedBotSortMode || "newest");
   setValue("hiddenCardMode", settings.hiddenCardMode || "hide");

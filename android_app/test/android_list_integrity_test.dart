@@ -39,7 +39,9 @@ void main() {
       expect(files, hasLength(1));
       final original = await (files.single as File).readAsString();
       // Reject unexplained mass shrink at the native boundary as well.
-      await expectLater(settings.storageSet({'blockedBots': nine}), throwsStateError);
+      await settings.storageSet({'unrelatedFixture': 'original'});
+      await expectLater(settings.storageSet({'unrelatedFixture': 'replacement', 'blockedBots': nine}), throwsStateError);
+      expect(jsonDecode((await settings.storageGetJson(['unrelatedFixture'])).response), {'unrelatedFixture': 'original'});
       expect(await (files.single as File).readAsString(), original);
       expect(jsonDecode((await settings.storageGetJson(['blockedBots'])).response), {'blockedBots': next});
       await expectLater(settings.androidCompareCloudStorage({'laterBots': later},
@@ -61,4 +63,31 @@ void main() {
       await dir.delete(recursive: true);
     }
   });
+  test('ordinary cloud settings require an exact native revision and value', () async {
+    final dir = await Directory.systemTemp.createTemp('qol-setting-cas-');
+    final settings = SettingsService(storageDirectoryForTests: dir);
+    try {
+      SharedPreferences.setMockInitialValues({});
+      await settings.init();
+      await settings.storageSet({'dsSettingsRevisionV1': 7,
+        'dsSettingsIndexV1': ['fixtureColor'], 'dsSettingV1:fixtureColor': 'red'});
+      final expected = {'dsSettingsRevisionV1': 7,
+        'dsSettingsIndexV1': ['fixtureColor'], 'dsSettingV1:fixtureColor': 'red'};
+      final update = {'dsSettingsIndexV1': ['fixtureColor'],
+        'dsSettingV1:fixtureColor': 'blue'};
+      await settings.storageSet({'dsSettingV1:fixtureColor': 'green'});
+      await expectLater(settings.androidCompareCloudStorage(expected, update,
+          isCurrent: () => true), throwsStateError);
+      expected['dsSettingV1:fixtureColor'] = 'green';
+      await expectLater(settings.androidCompareCloudStorage(expected, update,
+          isCurrent: () => false), throwsStateError);
+      await settings.androidCompareCloudStorage(expected, update, isCurrent: () => true);
+      expect(jsonDecode((await settings.storageGetJson(['dsSettingV1:fixtureColor'])).response),
+          {'dsSettingV1:fixtureColor': 'blue'});
+    } finally {
+      settings.dispose();
+      await dir.delete(recursive: true);
+    }
+  });
+
 }

@@ -36,6 +36,11 @@ function botManagerCardElement(entry, kind, membership = null) {
   if (entry.title) main.appendChild(makeElement("div", { className: "bot-manager-creator", text: displayNormalizedSavedText(entry.title) }));
   if (entry.creator) main.appendChild(makeElement("div", { className: "bot-manager-creator", text: displayNormalizedSavedText(entry.creator) }));
   main.appendChild(makeElement("div", { className: "bot-manager-id", text: entry.id || "name-only block" }));
+  if (kind === "blocked") {
+    const reason = entry.blockReason || blockedBotReason();
+    main.appendChild(makeElement("div", { className: "bot-manager-block-reason", text: "Reason: " + reason.label,
+      attrs: { title: reason.detail }, dataset: { reason: reason.kind } }));
+  }
   if (kind === "opened" && entry.greeting) {
     const greeting = makeElement("details", { className: "bot-history-details" });
     greeting.appendChild(makeElement("summary", { text: "Greeting" }));
@@ -267,15 +272,16 @@ function renderBotManager(kind) {
         : cloneJson(storeForManagerKind(kind));
 
       if (kind === "blocked") {
-        if (type === "id") {
-          await rememberAutoBlockWordExceptions([id]);
-          blockedState.ids = blockedState.ids.filter(x => x !== id);
-          delete blockedState.meta[id];
-        } else {
-          blockedState.names = blockedState.names.filter(x => x !== name);
-          delete blockedState.meta[`name:${name}`];
-          delete blockedState.meta[name];
-        }
+        const ids=type==="id"?[id]:[],names=type==="id"?[]:[name];
+        try{
+          if(ids.length)await rememberAutoBlockWordExceptions(ids);
+          await mutateManagedBlockedRecords({ids,names,remove:true});
+          renderBotManager(kind);
+          showSettingsToast(`Removed ${name||id||"saved item"}.`,async()=>{
+            try{const meta=Object.fromEntries([...ids,...names.map(v=>"name:"+v)].filter(k=>Object.hasOwn(before.meta||{},k)).map(k=>[k,before.meta[k]]));await mutateManagedBlockedRecords({ids,names,meta});renderBotManager(kind);}catch{showSettingsToast("Could not restore the block.");}
+          });
+        }catch{showSettingsToast("Could not remove saved block.");}
+        return;
       } else if (kind === "later") {
         laterBotState.ids = laterBotState.ids.filter(x => x !== id);
         delete laterBotState.meta[id];
@@ -317,7 +323,7 @@ async function addManagedBot(kind) {
 
   if (!id && !name) return;
 
-  const store = isBlocked ? blockedState : notInterestedState;
+  const store = isBlocked ? normalizeBotStore(cloneJson(blockedState)) : notInterestedState;
   store.ids = store.ids || [];
   store.names = store.names || [];
   store.meta = store.meta || {};
@@ -329,6 +335,7 @@ async function addManagedBot(kind) {
     store.meta[`name:${name}`] = {
       ...(store.meta[`name:${name}`] || {}),
       name,
+      manualBlocked: true,
       savedAt: Date.now()
     };
   }
@@ -340,16 +347,19 @@ async function addManagedBot(kind) {
       name: name || store.meta[id]?.name || id,
       chatUrl: `https://spicychat.ai/chat/${id}`,
       profileUrl: `https://spicychat.ai/chatbot/${id}`,
+      ...(isBlocked ? {manualBlocked: true} : {}),
       savedAt: Date.now()
     };
   }
 
-  if (isBlocked && savedListsDataLoaded) {
-    enforceBlockedPriorityOverOpenedState();
+  if(isBlocked){
+    try{const ids=id?[id]:[],names=name?[name]:[],meta=Object.fromEntries([...ids,...names.map(v=>"name:"+v)].filter(k=>Object.hasOwn(store.meta,k)).map(k=>[k,store.meta[k]]));await mutateManagedBlockedRecords({ids,names,meta});}
+    catch{showSettingsToast("Could not save the block.");return;}
+    if(savedListsDataLoaded)enforceBlockedPriorityOverOpenedState();
   }
 
   if (idInput) idInput.value = "";
   if (nameInput) nameInput.value = "";
-  markSavedStoreDirty(kind);
+  if(!isBlocked)markSavedStoreDirty(kind);
   renderBotManager(kind);
 }
