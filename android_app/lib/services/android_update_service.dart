@@ -336,14 +336,30 @@ class AndroidUpdateService extends ChangeNotifier {
     if (_channel == AndroidReleaseChannel.stable) {
       return _resolveVerifiedReturn(_currentVersionCode);
     }
-    final recovery = await _readReturnArtifact(AndroidChannelArtifact.returnManifest);
     final candidate = AndroidChannelArtifact.parse(
       await _fetchJson(AndroidChannelArtifact.developmentManifest),
       expected: AndroidReleaseChannel.development,
     );
-    AndroidChannelArtifact.requireSafeDevelopmentCandidate(
-      candidate: candidate, recovery: recovery, installedCode: _currentVersionCode,
-    );
+    AndroidChannelArtifact? verifiedRecovery;
+    for (final url in [
+      AndroidChannelArtifact.returnManifest,
+      AndroidChannelArtifact.returnManifestForCode(candidate.versionCode),
+    ]) {
+      try {
+        final recovery = await _readReturnArtifact(url);
+        AndroidChannelArtifact.requireSafeDevelopmentCandidate(
+          candidate: candidate, recovery: recovery, installedCode: _currentVersionCode,
+        );
+        verifiedRecovery = recovery;
+        break;
+      } catch (_) {
+        // Try the independently retained reciprocal return manifest.
+      }
+    }
+    final recovery = verifiedRecovery;
+    if (recovery == null) {
+      throw const FormatException('No verified reciprocal stable return build for this development candidate.');
+    }
     if (installed == AndroidReleaseChannel.development &&
         !recovery.canReturnFrom(_currentVersionCode, installedVersion: _currentVersionName)) {
       // A user who skipped previews can still have a verified return path

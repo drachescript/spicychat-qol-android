@@ -90,9 +90,21 @@ internal class PrivateSyncVault(private val context: Context) {
                 require(salt.size == 16 && nonce.size == 12 && aad.size <= 512 && input.size <= 36000)
                 val scope = JSONArray(id.removePrefix("for-you:")).getString(2)
                 val text = aad.toString(Charsets.UTF_8)
-                require(if (id.startsWith("for-you:")) text == "qol-private-for-you-v1:" + scope
-                    else text.startsWith("qol-private-scanner-v1:" + scope + ":") ||
-                         text.startsWith("qol-private-persona-corrections-v1:" + scope + ":"))
+                // Accept only protocol AAD belonging to the enrolled key's scope.
+                // In particular, record-shard and legacy chunk formats are distinct.
+                val uuid = "[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}"
+                val part = "(?:manifest:$uuid|shard:(?:[0-9]|1[0-8]))"
+                val chunk = "$uuid:(?:[0-9]|1[0-8]):(?:[1-9]|1[0-9])"
+                val fy = id.startsWith("for-you:")
+                val accepted = if (fy) {
+                    text == "qol-private-for-you-v1:$scope" ||
+                        text.matches(Regex("qol-private-for-you-chunks-v2:$scope:$chunk")) ||
+                        text.matches(Regex("qol-private-record-shards-v1:forYou:$scope:$part"))
+                } else {
+                    text.matches(Regex("qol-private-(?:scanner|persona-corrections|persona-library)-v1:$scope:$chunk")) ||
+                        text.matches(Regex("qol-private-record-shards-v1:scanner:$scope:$part"))
+                }
+                require(accepted)
                 if (cachedKey == null || cachedId != id || cachedSalt != saltText) {
                     val secret = password(file, id)
                     val chars = secret.toString(Charsets.UTF_8).toCharArray()

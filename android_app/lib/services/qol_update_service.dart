@@ -142,7 +142,7 @@ class QolUpdateService extends ChangeNotifier {
     if (relative == 'content/card-workflow.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final hash = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      return hash == '4b788cc91dd34f2e8a9db6c9e7f8c2d5e35a2c21' ? null : 'unreviewed mobile card-density source';
+      return (hash == '4b788cc91dd34f2e8a9db6c9e7f8c2d5e35a2c21' || hash == '4d8b6e011c226d5a67763e93cbcd727807db0b66') ? null : 'unreviewed mobile card-density source';
     }
     if (relative == 'content/persona-reader.js') {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
@@ -535,7 +535,7 @@ class QolUpdateService extends ChangeNotifier {
     await _loadActiveMetadata();
     // A partial/corrupt update must never strand a launch.
     if (!hasDownloadedBundle) {
-      await rollbackToPrevious();
+      await _rollbackToPrevious();
     }
   }
 
@@ -914,8 +914,8 @@ class QolUpdateService extends ChangeNotifier {
           await _recordSuccessfulCheck();
           _status = QolUpdateStatus.updated;
         } catch (activationError) {
-          if (!await rollbackToPrevious()) {
-            await disableDownloadedBundle();
+          if (!await _rollbackToPrevious()) {
+            await _disableDownloadedBundle();
           }
           try {
             await onBundleActivated?.call();
@@ -1287,19 +1287,39 @@ class QolUpdateService extends ChangeNotifier {
   /// User-invoked recovery. Switching bundle data does not touch account
   /// preferences or data and takes effect on the next page load.
   Future<bool> restoreWorkingBundle() async {
-    if (_checking) return false;
-    final restoredPrevious = await rollbackToPrevious();
-    if (!restoredPrevious) await disableDownloadedBundle();
-    await onBundleActivated?.call();
-    _status = QolUpdateStatus.idle;
-    _errorMessage = null;
+    if (_checking) throw StateError('QoL bundle operation already in progress');
+    _checking = true;
     notifyListeners();
-    return restoredPrevious;
+    try {
+      final restoredPrevious = await _rollbackToPrevious();
+      // A repeated recovery request must not erase a valid restored bundle.
+      if (!restoredPrevious) await _loadActiveMetadata();
+      if (!hasDownloadedBundle) await _disableDownloadedBundle();
+      await onBundleActivated?.call();
+      _status = QolUpdateStatus.idle;
+      _errorMessage = null;
+      return hasDownloadedBundle;
+    } finally {
+      _checking = false;
+      notifyListeners();
+    }
   }
 
   /// Restore the last downloaded working version without affecting user
   /// settings, login state, backups, or synced lists.
   Future<bool> rollbackToPrevious() async {
+    if (_checking) throw StateError('QoL bundle operation already in progress');
+    _checking = true;
+    notifyListeners();
+    try {
+      return await _rollbackToPrevious();
+    } finally {
+      _checking = false;
+      notifyListeners();
+    }
+  }
+
+  Future<bool> _rollbackToPrevious() async {
     final root = _root;
     final current = _currentDir;
     if (root == null || current == null) return false;
@@ -1341,6 +1361,18 @@ class QolUpdateService extends ChangeNotifier {
 
   /// Emergency fallback to the immutable JS/CSS bundled in the APK.
   Future<void> disableDownloadedBundle() async {
+    if (_checking) throw StateError('QoL bundle operation already in progress');
+    _checking = true;
+    notifyListeners();
+    try {
+      await _disableDownloadedBundle();
+    } finally {
+      _checking = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _disableDownloadedBundle() async {
     final current = _currentDir;
     _invalidateVerifiedAssets(blockReads: true);
     try {

@@ -1,7 +1,9 @@
 import unittest
+import hashlib
+import json
 from unittest.mock import patch
 
-from development_release import floor, reserve, stable_guard, parse_signer
+from development_release import floor, reserve, stable_guard, parse_signer, stable_metadata, URL, PACKAGE
 
 
 class PreviewReservationTests(unittest.TestCase):
@@ -73,3 +75,25 @@ V2 Signer: public key SHA-256 digest: f936648311bb694632a7ce01b16a3e1309fefee91b
             parse_signer(report.replace("Number of signers: 1", "Number of signers: 2"))
         with self.assertRaises(ValueError):
             parse_signer(report + report.splitlines()[4] + "\n")
+
+class StableMetadataTests(unittest.TestCase):
+    def test_immutable_hotfix_does_not_require_canonical_asset_replacement(self):
+        tag = "v0.1.90"
+        digest = "a" * 64
+        name = f"SpicyChat-QOL-Android-{tag}-build-169-{digest[:16]}.apk"
+        def asset(filename, size, sha, ident):
+            return {"name": filename, "size": size, "digest": "sha256:" + sha,
+                    "id": ident, "browser_download_url": f"{URL}/releases/download/{tag}/{filename}"}
+        apk = asset(name, 100, digest, 2)
+        data = {"versionCode": 169, "versionName": tag[1:], "tag": tag,
+                "packageName": PACKAGE, "apkFile": name,
+                "apkUrl": apk["browser_download_url"], "sha256": digest}
+        raw = json.dumps(data).encode()
+        release = {"tag_name": tag, "draft": False, "prerelease": False, "id": 1,
+                   "assets": [asset("update.json", len(raw), hashlib.sha256(raw).hexdigest(), 3),
+                              asset(f"SpicyChat-QOL-Android-{tag}.apk", 100, "b"*64, 1), apk]}
+        with patch("development_release.get", return_value=raw):
+            self.assertEqual(stable_metadata(release)["assetId"], 2)
+            apk["digest"] = "sha256:" + "c"*64
+            with self.assertRaises(ValueError):
+                stable_metadata(release)

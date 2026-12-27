@@ -496,7 +496,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                         if (!context.mounted) return;
                         messenger.showSnackBar(SnackBar(content: Text(
                           oldDownloaded
-                              ? 'Previous QoL bundle restored. Reload SpicyChat to use it.'
+                              ? 'Working downloaded QoL bundle retained. Reload SpicyChat to use it.'
                               : 'APK-bundled QoL fallback restored. Reload SpicyChat to use it.',
                         )));
                       } catch (error) {
@@ -604,9 +604,9 @@ class AndroidSettingsScreen extends StatelessWidget {
                     value: updates.channel,
                     items: const [
                       DropdownMenuItem(value: AndroidReleaseChannel.stable,
-                          child: Text('Stable (Default)')),
+                          child: Text('Stable / main (Recommended)')),
                       DropdownMenuItem(value: AndroidReleaseChannel.development,
-                          child: Text('Development (Experimental)')),
+                          child: Text('Development / dev (Testing)')),
                     ],
                     onChanged: updates.busy ? null : (value) async {
                       if (value == null || value == updates.channel) return;

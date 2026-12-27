@@ -10,7 +10,7 @@ import 'android_private_storage.dart';
 import 'qol_update_service.dart';
 
 class JsBundleService extends ChangeNotifier {
-  static const bundledExtensionVersion = '0.3.36';
+  static const bundledExtensionVersion = '0.3.37';
 
   final QolUpdateService qolUpdates;
 
@@ -217,7 +217,7 @@ class JsBundleService extends ChangeNotifier {
     // The existing optional loader is also used by the Android foreground
     // scanner. These modules are pinned to QoL v0.3.33; details uses a reviewed compact adapter.
     if (relative == 'shared/android-scanner-runtime-v1') {
-      if (!const {'0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_extensionVersion)) return null;
+      if (!const {'0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_extensionVersion)) return null;
       const sources = <String,String>{
         'your-stats-details.js':'72eafe0b248e7fc9adaefc53cde9a4b8e8ba0961',
         'shared-your-stats-storage.js':'2239fe9ecafc223fe34255ec8ceb2e4f60d42663',
@@ -319,10 +319,82 @@ class JsBundleService extends ChangeNotifier {
 
   static String _androidDesktopOnlySource(String path, String source) {
     final file = path.replaceAll('\\', '/');
+    if (file.endsWith('/options-archive-sync.js')) {
+      // Android's host policy applies to both bundled and downloaded assets.
+      // Never send merged definition text or historical revisions as public
+      // evidence. Only a fresh, explicitly public observation may contribute
+      // minimal identity metadata until upstream field provenance is available.
+      if (!source.contains('function archiveUploadSavedCopyRecord(') ||
+          !source.contains('function archiveUploadRevisionVerified(')) {
+        return '// Unreviewed Archive transfer contract; sending unavailable.';
+      }
+      return source + r'''
+const dsAndroidArchiveRevisionCheck=archiveUploadRevisionVerified;
+archiveUploadRevisionVerified=function(entry,status,now=Date.now()){
+  return status?.status==='available'&&status?.snapshot?.source==='character API'&&
+    String(status.snapshot.fields?.visibility||'').trim().toLowerCase()==='public'&&
+    dsAndroidArchiveRevisionCheck(entry,status,now);
+};
+archiveUploadSavedCopyRecord=function(entry,status){
+  if(!archiveUploadRevisionVerified(entry,status))throw Error('Public observation not verified');
+  const fields=status.snapshot.fields;
+  const id=String(entry.id||'').trim();
+  const stamp=Number(status.checkedAt);
+  return {botId:id,savedAt:new Date(stamp).toISOString(),snapshot:{
+    id,snapshotAt:stamp,firstSavedAt:stamp,lastSavedAt:stamp,lastAvailableAt:stamp,
+    source:'character API',profileUrl:'https://spicychat.ai/chatbot/'+id,
+    fields:botStatusArchiveExportFields({fields:{name:fields.name,creator:fields.creator,
+      tags:fields.tags,visibility:'public'}}),
+    coverage:['name','creator','tags','visibility'].filter(k=>k==='visibility'||!!fields[k]),
+    publicHistory:[],statusObservation:{status:'available',checkedAt:stamp,httpStatus:200,reason:''}
+  }};
+};
+''';
+    }
+    if (file.endsWith('/options-bot-status-recovery.js')) {
+      // An upload acknowledgement for a public metadata projection is not a
+      // verified recoverable copy of the entire private local archive record.
+      // Keep local copies until the server can prove exact full preservation.
+      if (source.contains('function blockedArchiveRemotePreservation(')) {
+        return source + r'''
+blockedArchiveRemotePreservation=function(archive,availability){
+  return {safe:false,id:String(archive?.id||availability?.id||''),fingerprint:'',source:''};
+};
+''';
+      }
+    }
+    if (file.endsWith('/lorebook-workflow.js')) {
+      final start = source.indexOf('  async function bulkDelete() {');
+      final end = start < 0 ? -1 : source.indexOf('  function findKeyword()', start);
+      if (start < 0 || end <= start) {
+        return '// Unreviewed Lorebook bulk action contract; native editor remains available.';
+      }
+      return source.replaceRange(start, end, r'''
+  async function bulkDelete() {
+    if (bulkBusy || DS.activeLorebookEntryImport || entryModalParts()) return setManagerStatus("Finish the current entry operation first.");
+    const rows=selectedRows();
+    if(rows.length!==1)return setManagerStatus("Select one entry at a time. Android requires native deletion confirmation.");
+    try {
+      await openRow(rows[0]);
+      setManagerStatus("Use the native Delete control and verify the intended entry. QoL will not confirm deletion automatically.");
+    } catch(error) {setManagerStatus(error?.message||String(error));}
+  }
+
+''');
+    }
+    if (file.endsWith('/core-storage-writers.js')) {
+      // Native host now handles explicit additions/removals atomically.
+      // An uncertain authoritative response must not trigger a stale fallback.
+      final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
+      if (sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString() == 'b4411f76e51a105f0fafc3d3c80c5b76811c84ab') {
+        source = source.replaceAll('!response?.ok && DS.isNativeAndroidStorage?.() && navigator.locks?.request', 'false')
+          .replaceAll('!response?.ok&&DS.isNativeAndroidStorage?.()&&navigator.locks?.request','false');
+      }
+    }
     if (file.endsWith('/card-workflow.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (blob != '4b788cc91dd34f2e8a9db6c9e7f8c2d5e35a2c21') {
+      if (blob != '4b788cc91dd34f2e8a9db6c9e7f8c2d5e35a2c21' && blob != '4d8b6e011c226d5a67763e93cbcd727807db0b66') {
         return '// Unreviewed mobile card layout source.';
       }
       final start = source.indexOf('  function applyDensity(');
@@ -367,7 +439,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/chat-export.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14','53adbe29b734dd41326e3a3818ead8d33f79356f','932e97b6cadbc73349fc9cd9e1f62998dd10617d','97345f0301d3cf3b156bbc2605a86782e6661ce8','bd3f3905b2fb0a30b24b7361f22452cbfb4aafea','e61c9a2ad897383d52d46ecde18480d9b2b98341', 'dd4724b78542319e7311aaf7af09ca6a3b22d521'}.contains(blob)) {
+      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14','53adbe29b734dd41326e3a3818ead8d33f79356f','932e97b6cadbc73349fc9cd9e1f62998dd10617d','97345f0301d3cf3b156bbc2605a86782e6661ce8','bd3f3905b2fb0a30b24b7361f22452cbfb4aafea','e61c9a2ad897383d52d46ecde18480d9b2b98341', 'dd4724b78542319e7311aaf7af09ca6a3b22d521','ecfcd701e9932b7c91f921d30e2a121cf6e0ba12'}.contains(blob)) {
         const anchor = '    document.documentElement.appendChild(modal);';
         if (source.split(anchor).length != 2) {
           throw StateError('Reviewed Android export modal anchor changed');
@@ -394,7 +466,7 @@ class JsBundleService extends ChangeNotifier {
       notify(true);
     }''');
       }
-      if(blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'){
+      if(blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||(blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'||blob=='ecfcd701e9932b7c91f921d30e2a121cf6e0ba12')){
         final replacements=<(String,String)>[
           (r'''      if(opts.fileHandle){writer=await opts.fileHandle.createWritable();}''',r'''
       if(DS.isNativeAndroidStorage?.()&&!disk){
@@ -448,7 +520,7 @@ class JsBundleService extends ChangeNotifier {
           source=source.replaceFirst(pair.$1,pair.$2);
         }
       }
-      if(blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'){
+      if(blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||(blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'||blob=='ecfcd701e9932b7c91f921d30e2a121cf6e0ba12')){
         final captureReplacements=<(String,String)>[
           (r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null } = {}) {''',r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null, forceNew = false } = {}) {'''),
           (r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress});''',r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress,forceNew});'''),
@@ -557,7 +629,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/premium-notifications.js')) {
       final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
       final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
-      if(blob=='f0c312e0500b0404a329116f93b813787de49a2c'||blob=='175954e76886e89742cba91bf5da54d0ea56910b'){
+      if(blob=='f0c312e0500b0404a329116f93b813787de49a2c'||(blob=='175954e76886e89742cba91bf5da54d0ea56910b'||blob=='615700ecacc924738728dd08f7ce4659d90ba692')){
         const anchor='  DS.hidePremiumStuff = function hidePremiumStuff() {';
         const sweep=r"""    DS.qsa("button, a, [role='dialog'], [class*='modal'], [class*='popup']").forEach(el => {""";
         if(source.split(anchor).length==2 && source.split(sweep).length==2){
@@ -581,7 +653,7 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/options-account-sync.js')) {
       final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
       final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
-      if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'||blob=='c60014fe7443dd73d9c1917086c722d1951f5f2e'){
+      if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'||(blob=='c60014fe7443dd73d9c1917086c722d1951f5f2e'||blob=='2cd097873cf8ddab790d940d9a94039239553fcc')){
         const auditAnchor=r'''  lines.push("Cloud totals combine published device journals; they do not prove the phone downloaded changes. Sizes exclude database overhead, revision history and Cloudflare billing overhead. No data was deleted.");''';
         if(source.split(auditAnchor).length!=2)throw StateError('Reviewed cloud audit anchor changed');
         source=source.replaceFirst(auditAnchor,r'''
@@ -770,6 +842,17 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/native-memory-probe.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '70705ae74edb1ef91fa9be43e27f672bdfbf34c0') {
+        const manualAnchor = r"""count=0;const job=check(id);""";
+        const checkAnchor = r"""async function check(id){""";
+        const requestAnchor = r"""type:'DS_NATIVE_MEMORY_PROBE',conversationId:id,authToken:token,qualityRequested:enabled&&capability('savedMemoryQuality'),""";
+        if ([manualAnchor,checkAnchor,requestAnchor].any((a)=>source.split(a).length!=2)) {
+          throw StateError('Reviewed .37 Memory anchors changed');
+        }
+        source = source.replaceFirst(manualAnchor,'count=0;const job=check(id,true);')
+          .replaceFirst(checkAnchor,'async function check(id,manual=false){')
+          .replaceFirst(requestAnchor,"type:'DS_NATIVE_MEMORY_PROBE',conversationId:id,authToken:token,manual,qualityRequested:enabled&&capability('savedMemoryQuality'),");
+      }
       if (blob == 'a9af3ee732f73acc7dcd82923ba62767bb882ff8') {
         const replacements = <(String, String)>[
           (r"""count=0;const job=check(id);""", r"""count=0;const job=check(id,true);"""),
@@ -942,10 +1025,10 @@ class JsBundleService extends ChangeNotifier {
     if (file.endsWith('/your-stats-native.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if(!const {'e4ad097d6c5e29df6a4c34a4509f218481e08f48','8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7','8c8e1ab57652ac1c5db074420990d011e76a2094','e7c131b47047ae7453292debad6342398fe8a51c'}.contains(blob)) return '// Your Stats dashboard is unavailable on Android.';
+      if(!const {'e4ad097d6c5e29df6a4c34a4509f218481e08f48','8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7','8c8e1ab57652ac1c5db074420990d011e76a2094','e7c131b47047ae7453292debad6342398fe8a51c','56fd8151a41ebac57b915f0f39ae48da76b902fd'}.contains(blob)) return '// Your Stats dashboard is unavailable on Android.';
       const anchor = "    const idle=m.type==='DSQ_YOUR_STATS_IDLE_NATIVE';";
       if(source.split(anchor).length != 2) throw StateError('Reviewed native account reader changed');
-      if (blob=='8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7'||blob=='8c8e1ab57652ac1c5db074420990d011e76a2094'||blob=='e7c131b47047ae7453292debad6342398fe8a51c') {
+      if (blob=='8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7'||blob=='8c8e1ab57652ac1c5db074420990d011e76a2094'||(blob=='e7c131b47047ae7453292debad6342398fe8a51c'||blob=='56fd8151a41ebac57b915f0f39ae48da76b902fd')) {
         const passiveGate = r"""&&cfg.mode!=='disabled'&&!['receiver','off'].includes(d.dsqScannerSyncConfigV1?.role)""";
         const roleGate = r"""&&cfg.mode!=='disabled'&&d.dsqScannerSyncConfigV1?.scope===cfg.key&&['producer','both','local'].includes(d.dsqScannerSyncConfigV1?.role)""";
         if (source.split(passiveGate).length != 2) {
@@ -962,7 +1045,7 @@ class JsBundleService extends ChangeNotifier {
         const newGate = r'''    if(cfg?.key!==scope||cfg.history!==true||cfg.mode==='disabled')return;
     const role=(await DS.storageGet(['dsqScannerSyncConfigV1'],{strict:true})).dsqScannerSyncConfigV1;
     if(role?.scope!==scope||!['producer','both','local'].includes(role.role))return;''';
-        if (blob=='e7c131b47047ae7453292debad6342398fe8a51c') {
+        if ((blob=='e7c131b47047ae7453292debad6342398fe8a51c'||blob=='56fd8151a41ebac57b915f0f39ae48da76b902fd')) {
           const combinedGate = "    if(!(cfg?.key===scope&&cfg.history===true)&&config[manualKey]!==true&&!(rp?.enabled===true&&rp.history===true))return;";
           const combinedReplacement = r'''    const explicitHistory=config[manualKey]===true||(rp?.enabled===true&&rp.history===true);
     if(!explicitHistory){
@@ -2506,6 +2589,7 @@ $earlyMainSource
 
     _optionsSupportText.clear();
     for (final name in const ['CHANGELOG.md', 'CHANGELOG-LEGACY.md', 'features.md']) {
+      if (name == 'CHANGELOG-LEGACY.md' && !AndroidCompatibilityRegistry.legacyChangelog.contains(_extensionVersion)) continue;
       final text = await loadOptional(name, 'assets/options/$name');
       if (text != null) {
         _optionsSupportText[name] = text;

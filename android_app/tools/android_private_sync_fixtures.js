@@ -11,12 +11,16 @@ async function test(file) {
   const password="fixture passphrase only";
   const data={dsqScannerSyncConfigV1:config,dsqIdleReadConfigV1:{mode:"disabled"},dsqSharedScannerJobV2:{phase:"paused",key:scope}};
   const cloud={};let writes=0,nativeId="native-test";
-  let nativeReads=0;
+  let nativeReads=0;const vaultKeys=new Map();
   const window={__spicyChatQolBundledVersion:"0.3.33",DragonScriptQoL:{readPersonaHistoryAccount:async()=>nativeId,readAndroidScanner:async()=>{nativeReads++;throw Error("Unexpected native read");}},flutter_inappwebview:{callHandler:async(_name,request)=>{
     const r=JSON.parse(request);
     if(r.action==="get")return {ok:true,present:true};
     if(r.action==="decrypt"||r.action==="encrypt"){
-      const k=await crypto.subtle.deriveKey({name:"PBKDF2",salt:Buffer.from(r.salt,"base64"),iterations:600000,hash:"SHA-256"},await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveKey"]),{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+      const parts=JSON.parse(r.id.replace(/^for-you:/,"")),scope=parts[2],fy=r.id.startsWith("for-you:"),aad=Buffer.from(r.aad,"base64").toString("utf8");
+      const uuid="[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",part="(?:manifest:"+uuid+"|shard:(?:[0-9]|1[0-8]))",chunk=uuid+":(?:[0-9]|1[0-8]):(?:[1-9]|1[0-9])";
+      assert.ok(fy?aad==="qol-private-for-you-v1:"+scope||new RegExp("^qol-private-for-you-chunks-v2:"+scope+":"+chunk+"$").test(aad)||new RegExp("^qol-private-record-shards-v1:forYou:"+scope+":"+part+"$").test(aad):new RegExp("^qol-private-(?:scanner|persona-corrections|persona-library)-v1:"+scope+":"+chunk+"$").test(aad)||new RegExp("^qol-private-record-shards-v1:scanner:"+scope+":"+part+"$").test(aad),"native vault AAD");
+      const vaultKey=r.id+"|"+r.salt;const k=vaultKeys.get(vaultKey)||await crypto.subtle.deriveKey({name:"PBKDF2",salt:Buffer.from(r.salt,"base64"),iterations:600000,hash:"SHA-256"},await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveKey"]),{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+      vaultKeys.set(vaultKey,k);
       const value=await crypto.subtle[r.action]({name:"AES-GCM",iv:Buffer.from(r.iv,"base64"),additionalData:Buffer.from(r.aad,"base64")},k,Buffer.from(r.data,"base64"));
       return {ok:true,data:Buffer.from(value).toString("base64")};
     }
@@ -27,7 +31,7 @@ async function test(file) {
     storageSet:async values=>{Object.assign(data,values);return true;},storageRemove:async keys=>{keys.forEach(k=>delete data[k]);return true;},
     getSyncContext:async()=>({state,auth}),getCloudBackoff:async()=>({}),syncForeground:()=>true,IS_ANDROID_OPTIONS:false,
     equalValue:(a,b)=>JSON.stringify(a)===JSON.stringify(b),safeErrorMessage:e=>e.message,now:()=>Date.now(),
-    api:async(_url,options)=>{if(options.method==="POST"){writes++;Object.assign(cloud,options.body.changes);return {revision:2};}return {revision:1,changes:cloud,deletedKeys:[],hasMore:false};},
+    api:async(_url,options)=>{if(options.method==="POST"){writes++;Object.assign(cloud,options.body.changes);for(const key of options.body.deletedKeys||[])delete cloud[key];return {revision:2};}return {revision:1,changes:cloud,deletedKeys:[],hasMore:false};},
     document:{activeElement:null},navigator:{locks:{request:async(_name,_opts,cb)=>cb({})}},scope,password,config,data,
     chrome:{storage:{local:{get:async keys=>Object.fromEntries(keys.map(k=>[k,data[k]]))}}}});
   const rpStart=source.indexOf("  function localRpKey("),rpEnd=source.indexOf("  function canAutoUpload(",rpStart);
@@ -58,6 +62,22 @@ async function test(file) {
   const encrypted=await run("scannerEncrypt(scope,snapshot,{password})");ctx.encrypted=encrypted;
   assert.equal((await run("scannerDecrypt(scope,encrypted,{password})")).favorites.ids[0],snapshot.favorites.ids[0]);
   await assert.rejects(run("scannerDecrypt(scope,encrypted,{password:'incorrect passphrase'})"),/key does not match/);
+  if(source.includes("async function shardEncrypt")){
+    const shards=await run('shardEncrypt(scope,snapshot,{password},"scanner",null)');
+    ctx.shards=shards;
+    assert.equal(shards.manifest.version,2);
+    assert.equal(shards.chunks.length,19);
+    assert.equal((await run('scannerDecrypt(scope,shards,{password})')).favorites.ids[0],snapshot.favorites.ids[0]);
+    const same=await run('shardEncrypt(scope,snapshot,{password},"scanner",shards)');
+    assert.equal(same.reusedShards,19);
+    ctx.tampered=structuredClone(shards);ctx.tampered.chunks[0].cipher=ctx.tampered.chunks[1].cipher;
+    await assert.rejects(run('scannerDecrypt(scope,tampered,{password})'),/does not match/);
+    ctx.badScope="b".repeat(64);
+    await assert.rejects(run('scannerDecrypt(badScope,structuredClone(shards),{password})'));
+    const native=await run('shardEncrypt(scope,snapshot,{id:scannerVaultId(config)},"scanner",null)');ctx.nativeShards=native;
+    assert.equal((await run('scannerDecrypt(scope,nativeShards,{id:scannerVaultId(config)})')).favorites.ids[0],snapshot.favorites.ids[0]);
+    console.log("PASS authenticated record shard reuse, tampering and account isolation");
+  }
   const prefix="qolPrivateScannerV1_"+scope;cloud[prefix]=encrypted.manifest;encrypted.chunks.forEach((c,i)=>cloud[prefix+"_"+i]=c);
   assert.equal((await run("autoScannerRun({explicit:true})")).downloaded,true);
   assert.equal(data["dsqScannerImportedV1:"+scope].favorites.ids[0],snapshot.favorites.ids[0]);
@@ -136,6 +156,53 @@ async function test(file) {
   delete cloud[fyKey+"_0"];
   delete data.dsqPrivateFyCipherCacheV2;
   await assert.rejects(run('privateForYouTransport({scope,action:"read"},null)'),/incomplete private cloud snapshot/);
+  if(source.includes("manualPrivatePassphrase")){
+    // Explicit conversion and download are independently gated by current native account and consent.
+    const scannerKey="qolPrivateScannerV1_"+scope;
+    data.dsqScannerSyncConfigV1={...config,role:"both"};
+    data.dsqScannerVerifiedSessionV1={key:scope,checkedAt:Date.now()};
+    cloud[scannerKey]=encrypted.manifest;encrypted.chunks.forEach((c,i)=>cloud[scannerKey+"_"+i]=c);
+    delete data.dsqScannerCloudCacheV1;
+    ctx.oldManifest=encrypted.manifest;
+    const convert=async(format,expected)=>{ctx.format=format;ctx.expected=expected;return run('privateScannerTransport({scope,action:"convert-format",passphrase:password,expected,format},null)');};
+    let before=writes;
+    await assert.rejects(run('privateScannerTransport({scope,action:"convert-format",passphrase:"wrong passphrase!",expected:oldManifest,format:"incremental"},null)'));
+    assert.equal(writes,before);
+    await convert("incremental",encrypted.manifest);assert.equal(cloud[scannerKey].version,2);
+    ctx.expected=cloud[scannerKey];
+    const decoded=await run('privateScannerTransport({scope,action:"read-decoded",passphrase:password,expected},null)');
+    assert.equal(decoded.decoded.favorites.ids[0],snapshot.favorites.ids[0]);
+    data.dsqScannerSyncConfigV1={...config,role:"receiver"};
+    before=writes;await assert.rejects(convert("legacy",cloud[scannerKey]),/preset does not allow/);assert.equal(writes,before);
+    data.dsqScannerSyncConfigV1={...config,role:"both"};
+    await assert.rejects(convert("legacy",encrypted.manifest),/changed/);
+    await convert("legacy",cloud[scannerKey]);assert.equal(cloud[scannerKey].version,1);
+    // For You uses its independent consent; v2 can convert to v3 and back.
+    cloud[fyKey]={...packed.manifest,version:2};packed.chunks.forEach((c,i)=>cloud[fyKey+"_"+i]=c);
+    delete data.dsqPrivateFyCipherCacheV2;
+    ctx.expected=cloud[fyKey];
+    await run('privateForYouTransport({scope,action:"convert-format",passphrase:password,expected,format:"incremental"},null)');
+    assert.equal(cloud[fyKey].version,3);ctx.expected=cloud[fyKey];
+    const f=await run('privateForYouTransport({scope,action:"read-decoded",passphrase:password,expected},null)');
+    assert.equal(f.decoded.profiles.profiles.p.name,"fixture");
+    data["dsqPrivateForYouSyncConsentV1:"+scope]=false;
+    before=writes;await assert.rejects(run('privateForYouTransport({scope,action:"convert-format",passphrase:password,expected,format:"legacy"},null)'),/enable private/);assert.equal(writes,before);
+    data["dsqPrivateForYouSyncConsentV1:"+scope]=true;
+    await run('privateForYouTransport({scope,action:"convert-format",passphrase:password,expected,format:"legacy"},null)');assert.equal(cloud[fyKey].version,2);
+    // A successful cryptographic decode alone is not a local download receipt.
+    const cfgKey="dsqPrivateForYouAutoV1:"+scope;
+    await assert.rejects(run('privateFyAuto({scope,action:"configure",passphrase:"wrong passphrase!",mode:"receive"},null)'));
+    await run('privateFyAuto({scope,action:"configure",passphrase:password,mode:"receive"},null)');
+    const digest=await run('privateFyDigest(fy)');ctx.digest=digest;
+    data[cfgKey]={...data[cfgKey],pendingDigest:digest};
+    await assert.rejects(run('privateFyAuto({scope,action:"ack",digest},null)'));
+    assert.equal(data[cfgKey].pendingDigest,digest);
+    data["dsqRecommendationPrefsV1:"+scope]=fy.profiles;
+    data["dsqPrivateReviewsV1:"+scope]=fy.reviews;
+    assert.equal((await run('privateFyAuto({scope,action:"ack",digest},null)')).ok,true);
+    assert.equal(data[cfgKey].pendingDigest,null);assert.equal(data[cfgKey].lastDigest,digest);
+    console.log("PASS explicit authenticated snapshot conversion both directions, wrong key, stale revision, receiver, consent, and verified local For You receipt");
+  }
   if(source.includes("async function syncLibrary")){
     window.__spicyChatQolBundledVersion="0.3.34";
     const local="12345678-1234-1234-1234-123456789abc",id="abcdefab-cdef-abcd-efab-cdefabcdefab";
@@ -335,3 +402,8 @@ async function testMobileDensity(){
 }
 
 (async()=>{for(const file of ["../assets/js/bridge.js","../assets/options/options-bridge.js"])await test(path.join(__dirname,file));await testReadOnlyQuarantineAudit();await testExportAdapter();await testNativeAccountRelay();await testDurableSharedHistory();await testMobileDensity();})().catch(e=>{console.error(e);process.exitCode=1;});
+
+// Run the v0.3.37 authoritative-list and receipt contract in the engine gate.
+require("node:child_process").execFileSync(process.execPath,[path.join(__dirname,"android_sync_receipt_fixtures.js"),path.join(__dirname,"../assets/js/bridge.js"),path.join(__dirname,"../assets/options/options-bridge.js")],{stdio:"inherit"});
+
+require("node:child_process").execFileSync(process.execPath,[path.join(__dirname,"android_sync_scheduler_fixtures.js")],{stdio:"inherit"});

@@ -274,6 +274,7 @@ class SettingsService extends ChangeNotifier {
   static const _qolSyncPrivateBackupKeys = <String>{
     'qolSyncAuthV1',
     'qolSyncStateV1',
+    'qolSyncSettingsBaselineV1',
     'dsqScannerSyncConfigV1',
     'dsqScannerVerifiedSessionV1',
     'dsqScannerCloudCacheV1',
@@ -296,8 +297,8 @@ class SettingsService extends ChangeNotifier {
 
   static bool _durableScannerKey(String key) =>
       _localRpKey(key) ||
-      const {'dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
-      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
+      const {'qolSyncStateV1','qolSyncDevicePrefsV1','qolSyncSettingsBaselineV1','dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
+      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
@@ -935,6 +936,9 @@ class SettingsService extends ChangeNotifier {
   Future<Map<String, dynamic>> androidCompareCloudStorage(Map<String, dynamic> expected,
       Map<String, dynamic> payload, {required bool Function() isCurrent,
         String? confirmedRemovalKey, Set<String>? confirmedRemovalIds}) => _mutateInOrder(() async {
+    if (expected.containsKey('dsSettingsRevisionV1')) {
+      return _compareOrdinarySettings(expected, payload, isCurrent);
+    }
     const permitted = AndroidCloudTransaction.allowedKeys;
     if (_cloudJournalBlocked || _cloudPendingKeys.isNotEmpty) {
       throw StateError('Cloud transaction recovery pending; reopen app');
@@ -1016,6 +1020,79 @@ class SettingsService extends ChangeNotifier {
       notifyListeners();
     }
   });
+
+  // Ordinary settings and saved-list transactions share the native writer.
+  // The exact revision/index/value read must still hold when a cloud update is
+  // admitted. Do not let this path write account credentials or list mirrors.
+  Future<Map<String, dynamic>> _compareOrdinarySettings(
+      Map<String, dynamic> expected, Map<String, dynamic> payload,
+      bool Function() isCurrent) async {
+    const revision = 'dsSettingsRevisionV1';
+    const index = 'dsSettingsIndexV1';
+    const migration = 'dsGranularSettingsV1';
+    bool ordinary(String key) {
+      if (!key.startsWith('dsSettingV1:') ||
+          _integrityListKeys.contains(key) || _localRpKey(key)) {
+        return false;
+      }
+      final name = key.substring('dsSettingV1:'.length);
+      return RegExp(r'^[A-Za-z][A-Za-z0-9_-]{0,127}$').hasMatch(name) &&
+          !name.startsWith('qolPrivate') &&
+          !name.startsWith('dsq') &&
+          !const {'constructor','prototype'}.contains(name);
+    }
+    if (!isCurrent() || !expected.containsKey(index) ||
+        payload.length > 1024 || expected.length > 1026 ||
+        expected.keys.any((key) => key != index && key != revision && !ordinary(key)) ||
+        payload.keys.any((key) => key != index && key != migration &&
+            (!ordinary(key) || !expected.containsKey(key))) ||
+        payload[index] is! List || (payload[index] as List).any((v) => v is! String) ||
+        (payload.containsKey(migration) && payload[migration] != true)) {
+      throw StateError('Invalid or stale ordinary settings mutation');
+    }
+    for (final entry in expected.entries) {
+      if (_memoryFallback.containsKey(entry.key) ||
+          jsonEncode(canonicalCloudValue(_decodeStoredValue(await _readStorageRaw(entry.key)))) !=
+          jsonEncode(canonicalCloudValue(entry.value))) {
+        throw StateError('Cloud list changed; retry from authoritative storage');
+      }
+    }
+    final oldIndex = expected[index];
+    if (oldIndex != null && (oldIndex is! List || oldIndex.any((v) => v is! String))) {
+      throw StateError('Invalid ordinary settings index');
+    }
+    final nextIndex = <String>{if (oldIndex is List) ...oldIndex.cast<String>()};
+    for (final key in payload.keys.where(ordinary)) {
+      final name = key.substring('dsSettingV1:'.length);
+      if (payload[key] == null) {
+        nextIndex.remove(name);
+      } else {
+        nextIndex.add(name);
+      }
+    }
+    if (nextIndex.length != (payload[index] as List).length ||
+        !nextIndex.containsAll(payload[index] as List)) {
+      throw StateError('Invalid ordinary settings index mutation');
+    }
+    if (!isCurrent()) throw StateError('Cloud document stale');
+    final changes = <String, dynamic>{};
+    for (final key in [...payload.keys.where(ordinary), if (payload.containsKey(migration)) migration, index]) {
+      final before = _decodeStoredValue(await _readStorageRaw(key));
+      final value = payload[key];
+      if (jsonEncode(before) == jsonEncode(value)) continue;
+      await _setRaw(key, value == null ? null : jsonEncode(value));
+      if (_memoryFallback.containsKey(key) ||
+          jsonEncode(canonicalCloudValue(_decodeStoredValue(await _readStorageRaw(key)))) !=
+          jsonEncode(canonicalCloudValue(value))) {
+        throw StateError('Ordinary settings write not durable');
+      }
+      final change = <String, dynamic>{'oldValue': before};
+      if (value != null) change['newValue'] = value;
+      changes[key] = change;
+    }
+    if (changes.isNotEmpty) notifyListeners();
+    return changes;
+  }
 
   Future<void> _setRaw(String key, Object? value) async {
     _requireCloudKeyAvailable(key);
@@ -1314,6 +1391,13 @@ class SettingsService extends ChangeNotifier {
       _mutateInOrder(() => _storageSetUnlocked(obj));
 
   Future<void> _storageSetUnlocked(Map<String, dynamic> obj) async {
+    // Reject an invalid critical-list batch before publishing any member.
+    for (final entry in obj.entries) {
+      if (!_integrityListKeys.contains(entry.key)) continue;
+      _validateIntegrityValue(entry.key, entry.value);
+      final previous = await _checkedNativeLargeRaw(entry.key);
+      _requireSafeListShrink(entry.key, previous, entry.value);
+    }
     for (final entry in obj.entries) {
       final value = entry.value;
       if (value is String) {
@@ -1916,7 +2000,12 @@ class SettingsService extends ChangeNotifier {
         _validateIntegrityValue(entry.key, value);
       }
       updates[entry.key] = value;
-      before[entry.key] = await _readStorageRaw(entry.key);
+      before[entry.key] = _integrityListKeys.contains(entry.key)
+          ? await _checkedNativeLargeRaw(entry.key)
+          : await _readStorageRaw(entry.key);
+      if (_integrityListKeys.contains(entry.key)) {
+        _requireSafeListShrink(entry.key, before[entry.key], value);
+      }
     }
     final attempted = <String>[];
     try {

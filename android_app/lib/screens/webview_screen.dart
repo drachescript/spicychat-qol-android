@@ -1,4 +1,5 @@
 import '../services/android_compatibility_registry.dart';
+import '../services/android_incoming_link.dart';
 import '../services/android_private_sync_vault.dart';
 import 'dart:async';
 import 'dart:collection';
@@ -3596,7 +3597,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final nav = _navigationSequence, spa = _spaRouteSequence;
         bool current() => mounted && _slotAlive && _foregroundBridge &&
             controller == _webController && _optionsPageOpen &&
-            const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion) && _lastInjectionVerified &&
+            const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) && _lastInjectionVerified &&
             (Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl))) &&
             nav == _navigationSequence && spa == _spaRouteSequence &&
             expectedToken == _lastInjectedDocumentToken;
@@ -4091,7 +4092,7 @@ $source
         final nav=_navigationSequence, spa=_spaRouteSequence;
         bool current()=>mounted&&_slotAlive&&_foregroundBridge&&controller==_webController&&
             !_rendererExitBlocksCurrentWebView&&_lastInjectionVerified&&token.isNotEmpty&&
-            token==_lastInjectedDocumentToken&&const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion)&&
+            token==_lastInjectedDocumentToken&&const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion)&&
             nav==_navigationSequence&&spa==_spaRouteSequence;
         if (!current() || !RegExp(r'^[a-fA-F0-9-]{36}$').hasMatch(id) ||
             !const {'start','touch','end'}.contains(phase) ||
@@ -4137,7 +4138,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -4171,7 +4172,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4367,7 +4368,7 @@ $source
         bool current() => mounted && _foregroundBridge && !_optionsPageOpen &&
             _webController == controller && !_rendererExitBlocksCurrentWebView &&
             _lastInjectionVerified && token.isNotEmpty && token == _lastInjectedDocumentToken &&
-            nav == _navigationSequence && spa == _spaRouteSequence && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion) &&
+            nav == _navigationSequence && spa == _spaRouteSequence && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) &&
             Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl));
         if (!current() || !await _isCurrentUrlTrusted(controller)) return {'ok':false};
         try {
@@ -4427,7 +4428,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4501,10 +4502,10 @@ $source
             bool authorized() => current() && AndroidLocalFeatureStorage.permits(request, uri,
                 foreground: _foregroundBridge);
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
-            request['androidExportModelEvidence'] = metadata && const {'0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion);
+            request['androidExportModelEvidence'] = metadata && const {'0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion);
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';
@@ -4590,8 +4591,8 @@ $source
               return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
             }
             final version = _documentQolVersion ?? '';
-            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36'}.contains(version);
-            final reviewedCapture = type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE' && const {'0.3.33','0.3.34','0.3.35','0.3.36'}.contains(version);
+            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(version);
+            final reviewedCapture = type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE' && const {'0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(version);
             if (!reviewedStream && !reviewedCapture && !AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
@@ -6113,7 +6114,14 @@ $source
             _lastInjectionVerified = true;
             widget._host?._scheduleOpenedMembership();
             final host = widget._host;
-            if (host != null) widget._slot?.seenStorageRevision = host._storageRevision;
+            if (host != null) {
+              widget._slot?.seenStorageRevision = host._storageRevision;
+              if (host._incomingLink != null && _foregroundBridge) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && _foregroundBridge) unawaited(host._receiveIncomingLink());
+                });
+              }
+            }
             return true;
           }
         } else {

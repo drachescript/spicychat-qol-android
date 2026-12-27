@@ -15,6 +15,30 @@ import java.io.File
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
+    private var pendingSpicyChatLink: String? = null
+    private var linkChannel: MethodChannel? = null
+
+    private fun acceptLink(intent: Intent?) {
+        val raw = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.dataString
+            Intent.ACTION_SEND -> if (intent.type == "text/plain") intent.getStringExtra(Intent.EXTRA_TEXT) else null
+            else -> null
+        }?.trim() ?: return
+        if (raw.length > 2048 || raw.any { it.isWhitespace() || it.isISOControl() }) return
+        val uri = try { java.net.URI(raw) } catch (_: Exception) { return }
+        if (uri.scheme != "https" || uri.host !in setOf("spicychat.ai", "www.spicychat.ai") ||
+            uri.userInfo != null || uri.port != -1 || uri.rawQuery != null || uri.rawFragment != null) return
+        val path = uri.rawPath.orEmpty()
+        if (!path.matches(Regex("^/(?:chats/?|(?:chat|chatbot|creator|profile|lorebook|rulebook)/[A-Za-z0-9_@-]+(?:/[A-Za-z0-9_@-]+)?/?)?$"))) return
+        pendingSpicyChatLink = raw
+        linkChannel?.invokeMethod("linkAvailable", null)
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptLink(intent)
+    }
+
     // DS_ANDROID_033_PRIVATE_ENGINE_V1: no worker until quota/export is used.
     private var qolPrivateStorage: QolPrivateStorage? = null
     private val privateSyncVault by lazy { PrivateSyncVault(applicationContext) }
@@ -38,14 +62,14 @@ class MainActivity : FlutterActivity() {
     @Suppress("DEPRECATION")
     private fun saveStagedChatExport(call: io.flutter.plugin.common.MethodCall, result: MethodChannel.Result) {
         val stageName = call.argument<String>("stageName").orEmpty()
-        val file = if (stageName.matches(Regex("qol-export-stream-[0-9a-f]{32}\\.pending"))) stagedExportFile(stageName) else null
+        val file = if (stageName.matches(Regex("qol-export-stream-[0-9a-f]{32}\\.pending"))) stagedExportFile(stageName)?.takeIf { it.canonicalFile.parentFile == cacheDir.canonicalFile } else null
         val bytes = call.argument<Number>("bytes")?.toLong() ?: 0L
         val hex = call.argument<String>("sha256").orEmpty()
         if (file == null || bytes != file.length() || !hex.matches(Regex("[0-9a-f]{64}"))) {
             file?.delete()
             result.success(mapOf("ok" to false, "error" to "invalid-stream-stage")); return
         }
-        if (pendingVerifiedExportResult != null || pendingVerifiedExportFile != null || verifiedExportWriteInProgress || pendingDiagnosticExportResult != null) {
+        if (interruptedExportPending() || pendingVerifiedExportResult != null || pendingVerifiedExportFile != null || verifiedExportWriteInProgress || pendingDiagnosticExportResult != null) {
             file.delete(); result.success(mapOf("ok" to false, "error" to "save-busy")); return
         }
         val filename = call.argument<String>("filename").orEmpty().replace(Regex("[^A-Za-z0-9._ -]"), "_").trim().take(140).ifEmpty { "chat-export.json" }
@@ -114,6 +138,81 @@ class MainActivity : FlutterActivity() {
     private var pendingVerifiedExportFile: File? = null
     private var pendingVerifiedExportDigest: ByteArray? = null
     private var pendingVerifiedExportName = ""
+    private val exportRecoveryPrefs by lazy { getSharedPreferences("qol_export_recovery_v1", MODE_PRIVATE) }
+    private val exportRecoveryDir by lazy { File(noBackupFilesDir, "qol_export_recovery_v1") }
+    private fun interruptedExportPending(): Boolean = exportRecoveryPrefs.contains("stage")
+    private fun retainedExportFile(name: String): File? {
+        if (exportRecoveryPrefs.getString("stage", null) != name ||
+            !name.matches(Regex("qol-export-[A-Za-z0-9_-]+\\.pending"))) return null
+        val file = File(exportRecoveryDir, name)
+        return if (file.isFile && file.canonicalFile.parentFile == exportRecoveryDir.canonicalFile &&
+            file.length() in 1L..(256L * 1024 * 1024)) file else null
+    }
+    // Admit a durable private source before writing any provider bytes.
+    // The original destination is never overwritten on automatic recovery.
+    private fun retainExportSource(staged: File, digest: ByteArray, name: String): File {
+        if (interruptedExportPending()) {
+            retainedExportFile(staged.name)?.takeIf { it.canonicalFile == staged.canonicalFile }?.let { return it }
+            if (exportRecoveryPrefs.getString("stage", null) == staged.name &&
+                staged.canonicalFile.parentFile == cacheDir.canonicalFile) {
+                val target = File(exportRecoveryDir, staged.name)
+                if (!target.exists() && staged.renameTo(target)) return target
+            }
+            throw java.io.IOException("Another export needs recovery")
+        }
+        if (!exportRecoveryDir.isDirectory && !exportRecoveryDir.mkdirs()) {
+            throw java.io.IOException("Recovery storage unavailable")
+        }
+        val target = File(exportRecoveryDir, staged.name)
+        if (target.exists() || !exportRecoveryPrefs.edit()
+            .putString("stage", staged.name).putString("name", name)
+            .putString("digest", Base64.encodeToString(digest, Base64.NO_WRAP)).commit()) {
+            throw java.io.IOException("Could not record export recovery")
+        }
+        if (!staged.renameTo(target)) {
+            exportRecoveryPrefs.edit().clear().commit()
+            throw java.io.IOException("Could not retain export source")
+        }
+        return target
+    }
+    private fun clearRetainedExport(file: File?) {
+        if (file != null && file.exists() && !file.delete()) return
+        exportRecoveryPrefs.edit().clear().commit()
+    }
+    @Suppress("DEPRECATION")
+    private fun offerInterruptedExportRecovery() {
+        if (!interruptedExportPending() || pendingVerifiedExportFile != null ||
+            verifiedExportWriteInProgress || isFinishing || isDestroyed) return
+        val stage = exportRecoveryPrefs.getString("stage", "").orEmpty()
+        val file = retainedExportFile(stage) ?: stagedExportFile(stage)
+        val digest = try { Base64.decode(exportRecoveryPrefs.getString("digest", ""), Base64.DEFAULT) }
+            catch (_: Exception) { ByteArray(0) }
+        val canRetry = file != null && digest.size == 32
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle("Interrupted QoL export")
+            .setMessage("A previous export was not confirmed. Its destination may contain an incomplete file. Choose a fresh destination to retry, or discard the retained private source. Existing destination files are not changed automatically.")
+            .setNeutralButton("Keep for later", null)
+            .setNegativeButton("Discard retained source") { _, _ -> clearRetainedExport(file) }
+        if (canRetry) dialog.setPositiveButton("Retry to new file") { _, _ ->
+            val name = exportRecoveryPrefs.getString("name", "chat-export.json").orEmpty()
+            pendingVerifiedExportFile = file
+            pendingVerifiedExportDigest = digest
+            pendingVerifiedExportName = name
+            try {
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE, name)
+                }, verifiedExportRequestCode)
+            } catch (_: Exception) {
+                pendingVerifiedExportFile = null
+                pendingVerifiedExportDigest = null
+                pendingVerifiedExportName = ""
+            }
+        }
+        dialog.show()
+    }
+
     // DS_ANDROID_V063_EXPORT_WORKER: keep duplicate saves blocked until I/O finishes.
     @Volatile private var verifiedExportWriteInProgress = false
 
@@ -123,6 +222,7 @@ class MainActivity : FlutterActivity() {
     // Never retry a write without a matching Activity result from the picker.
     private fun stagedExportFile(name: String?): File? {
         if (name == null || !name.matches(Regex("qol-export-[A-Za-z0-9_-]+\\.pending"))) return null
+        retainedExportFile(name)?.let { return it }
         val file = File(cacheDir, name)
         return if (file.isFile && file.canonicalFile.parentFile == cacheDir.canonicalFile &&
             file.length() in 1L..(256L * 1024 * 1024)) file else null
@@ -136,6 +236,8 @@ class MainActivity : FlutterActivity() {
             if (pendingVerifiedExportDigest?.size != 32) pendingVerifiedExportFile = null
         } catch (_: Exception) { pendingVerifiedExportFile = null }
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) acceptLink(intent)
+        window.decorView.post { offerInterruptedExportRecovery() }
     }
 
     override fun onSaveInstanceState(outState: android.os.Bundle) {
@@ -234,6 +336,14 @@ class MainActivity : FlutterActivity() {
         }
 
 
+        linkChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "uk.drache.spicychatqol/links").also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takePendingLink" -> { val link = pendingSpicyChatLink; pendingSpicyChatLink = null; result.success(link) }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             appInfoChannel,
@@ -411,7 +521,7 @@ class MainActivity : FlutterActivity() {
                 "saveStagedChatExport" -> saveStagedChatExport(call, result)
 
                 "saveVerifiedFile" -> {
-                    if (pendingVerifiedExportResult != null || pendingVerifiedExportFile != null || verifiedExportWriteInProgress || pendingDiagnosticExportResult != null) {
+                    if (interruptedExportPending() || pendingVerifiedExportResult != null || pendingVerifiedExportFile != null || verifiedExportWriteInProgress || pendingDiagnosticExportResult != null) {
                         result.success(mapOf("ok" to false, "error" to "save-busy"))
                         return@setMethodCallHandler
                     }
@@ -656,12 +766,12 @@ class MainActivity : FlutterActivity() {
             pendingVerifiedExportName = ""
             if (reply == null && staged == null) return
             if (resultCode != RESULT_OK || data?.data == null) {
-                staged?.delete()
+                if (!interruptedExportPending()) staged?.delete()
                 finishStagedExport(reply, mapOf("ok" to false, "canceled" to true, "bytes" to 0))
                 return
             }
             if (staged == null || originalDigest == null || originalDigest.size != 32 || !staged.isFile || staged.length() !in 1L..(256L * 1024 * 1024)) {
-                staged?.delete()
+                if (!interruptedExportPending()) staged?.delete()
                 finishStagedExport(reply, mapOf("ok" to false, "error" to "missing-data", "bytes" to 0))
                 return
             }
@@ -671,11 +781,26 @@ class MainActivity : FlutterActivity() {
             verifiedExportWriteInProgress = true
             try {
                 Thread({
+                    var retained: File? = null
                     val outcome: Map<String, Any> = try {
-                        val expectedSize = staged.length().toInt()
+                        val source = retainExportSource(staged, originalDigest, name)
+                        retained = source
+                        val expectedSize = source.length().toInt()
+                        val sourceDigest = MessageDigest.getInstance("SHA-256")
+                        source.inputStream().use { input ->
+                            val buffer = ByteArray(65536)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                if (n > 0) sourceDigest.update(buffer, 0, n)
+                            }
+                        }
+                        if (!MessageDigest.isEqual(originalDigest, sourceDigest.digest())) {
+                            throw java.io.IOException("Retained source verification failed")
+                        }
                         val expectedDigest = MessageDigest.getInstance("SHA-256")
                         contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                            staged.inputStream().use { input ->
+                            source.inputStream().use { input ->
                                 val buffer = ByteArray(65536)
                                 var sent = 0
                                 while (true) {
@@ -727,14 +852,15 @@ class MainActivity : FlutterActivity() {
                     } catch (_: Exception) {
                         mapOf("ok" to false, "error" to "write-or-readback-failed", "bytes" to 0)
                     }
-                    staged.delete()
+                    if (outcome["verified"] == true) clearRetainedExport(retained)
                     runOnUiThread {
                         verifiedExportWriteInProgress = false
                         finishStagedExport(reply, outcome)
+                        if (outcome["verified"] != true) offerInterruptedExportRecovery()
                     }
                 }, "qol-verified-file-export").start()
             } catch (_: Exception) {
-                staged.delete()
+                if (!interruptedExportPending()) staged.delete()
                 verifiedExportWriteInProgress = false
                 finishStagedExport(reply, mapOf("ok" to false, "error" to "export-worker-failed", "bytes" to 0))
             }

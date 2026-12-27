@@ -25,9 +25,32 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <meta-data android:name="flutter_deeplinking_enabled" android:value="false"/>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- Domain owner association is not assumed. Android can offer
+                 supported links or the explicit share action. -->
+            <intent-filter android:autoVerify="false">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="spicychat.ai"/>
+                <data android:scheme="https" android:host="www.spicychat.ai"/>
+                <data android:pathPrefix="/chat/"/>
+                <data android:pathPrefix="/chatbot/"/>
+                <data android:pathPrefix="/creator/"/>
+                <data android:pathPrefix="/profile/"/>
+                <data android:pathPrefix="/lorebook/"/>
+                <data android:pathPrefix="/rulebook/"/>
+                <data android:path="/chats"/>
+                <data android:path="/"/>
+            </intent-filter>
+            <intent-filter android:label="Open in SpicyChat QoL">
+                <action android:name="android.intent.action.SEND"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <data android:mimeType="text/plain"/>
             </intent-filter>
         </activity>
 

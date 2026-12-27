@@ -91,12 +91,20 @@ def stable_metadata(release):
                 and re.fullmatch(r"sha256:[0-9a-f]{64}", a.get("digest") or ""),
                 "Invalid stable asset identity")
         return a
-    meta, apk = asset("update.json"), asset(name)
+    meta = asset("update.json")
     raw = get(meta["browser_download_url"], limit=65536)
     require(len(raw) == meta["size"] and "sha256:" + hashlib.sha256(raw).hexdigest() == meta["digest"],
             "Stable metadata digest mismatch")
     data = json.loads(raw)
     code = data["versionCode"]
+    actual_name = data["apkFile"]
+    require(isinstance(actual_name, str) and
+            (actual_name == name or (type(code) is int and
+             re.fullmatch(re.escape(name[:-4]) + rf"-build-{code}-[0-9a-f]{{16}}\.apk", actual_name)
+             and actual_name.endswith("-" + data["sha256"][:16] + ".apk"))),
+            "Unsupported stable APK asset name")
+    name = actual_name
+    apk = asset(name)
     require(type(code) is int and 0 < code <= MAX_CODE and data["versionName"] == tag[1:]
             and data["tag"] == tag and data["packageName"] == PACKAGE
             and data["apkFile"] == name and data["apkUrl"] == apk["browser_download_url"]

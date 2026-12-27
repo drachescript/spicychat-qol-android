@@ -63,6 +63,17 @@ void main() {
     expect(await s.readDownloadedText('content/fixture.js'),'// fixture 0.3.19');
     expect((await SharedPreferences.getInstance()).getString('fixture.user.preference'),'keep');
   });
+  test('repeated recovery retains a verified downloaded bundle',() async {
+    await bundle('previous','0.3.19');
+    await bundle('current','0.3.20');
+    final s=QolUpdateService();addTearDown(s.dispose);await s.init();
+    final first=s.restoreWorkingBundle();
+    await expectLater(s.restoreWorkingBundle(), throwsStateError);
+    expect(await first,isTrue);
+    expect(await s.restoreWorkingBundle(),isTrue);
+    expect(s.activeVersion,'0.3.19');
+    expect(await s.readDownloadedText('content/fixture.js'),'// fixture 0.3.19');
+  });
   test('corrupt previous and current fail closed to immutable APK bundle',() async {
     await bundle('previous','0.3.19',corrupt:true);
     await bundle('current','0.3.20',corrupt:true);

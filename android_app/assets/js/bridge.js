@@ -334,6 +334,12 @@
     },
 
     sendMessage(message, callback) {
+      if(["DS_BLOCKED_BOT_ADD_RECORDS","DS_BLOCKED_BOT_REMOVE_RECORDS"].includes(message?.type)){
+        const work=Promise.resolve().then(()=>window.__dsQolAndroidSyncHandleMessage?.(message)).then(r=>r||{ok:false,error:"blocked-writer-unavailable"},e=>({ok:false,error:String(e?.message||e)}));
+        if(typeof callback==="function")work.then(callback);
+        return work;
+      }
+
       // DS_ANDROID_034_SCT_GUARD: block desktop-only SCT at the JS boundary.
       if (String(message?.type || "").startsWith("DS_SCT_") ||
           String(message?.type || "").startsWith("DSQ_STATS_") ||
@@ -343,7 +349,7 @@
         return Promise.resolve(response);
       }
       // DS_ANDROID_NATIVE_BACKLOG: reviewed 0.3.22 read-only and private evidence contracts.
-      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
+      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
           ["DSQ_MESSAGE_METADATA_LOOKUP", "DSQ_FAVORITES_SCAN_JOURNAL", "DS_NATIVE_MEMORY_PROBE", "DS_FAVORITES_RECOVERY_SEARCH", "DS_FETCH_PERSONA_IMAGE_DATA_URL"].includes(message?.type)) {
         const fail=()=>({ok:false,status:"native-evidence-unavailable",error:"Native evidence unavailable; existing data retained"});
         const operation=(async()=>{
@@ -355,7 +361,7 @@
           const before=await DS.readObservedAccountScope();
           if(!/^[a-f0-9]{64}$/.test(before?.scope||"")||!current())return fail();
           if(message.type==="DSQ_FAVORITES_SCAN_JOURNAL" && message.scope!==(before.importedScope||before.scope))return fail();
-          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36"].includes(String(window.__spicyChatQolBundledVersion||""));
+          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion||""));
           const payload=isNew&&message.type==="DS_NATIVE_MEMORY_PROBE"?{...message,accountScope:before.scope}:message;
           if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(payload.type)&&payload.accountScope!==before.scope)return fail();
           const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(payload),token);
@@ -413,7 +419,7 @@
           if(window.top!==window)return {ok:false,error:"Top-level document required"};
           const token=String(window.__spicyChatQolAndroidDocumentToken||""),path=location.pathname;
           let payload=message;
-          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36"].includes(String(window.__spicyChatQolBundledVersion||""))){
+          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion||""))){
             // This is a request claim, not admission. Native code independently
             // verifies the current observed account. Avoid redundant JS readback
             // before the bridge call, especially at generation completion.
@@ -853,6 +859,7 @@
   const INDEX_KEY = "dsSettingsIndexV1";
   const MIGRATION_KEY = "dsGranularSettingsV1";
   const REVISION_KEY = "dsSettingsRevisionV1";
+  const SETTINGS_BASELINE_KEY = "qolSyncSettingsBaselineV1";
   const ALARM_NAME = "ds-qol-account-sync-v1";
   // DS_ANDROID_V065_EARLY_ACCOUNT_OBSERVER: keep native sync aligned with shared QoL.
   // DS_ANDROID_QOL_030_SYNC_INTERVAL_V1: match shared QoL device preferences.
@@ -906,6 +913,7 @@
     }
   }
 
+  let activeSyncReceipt=null;
   function normalizeState(value) {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     return {
@@ -923,7 +931,8 @@
       lastLocalStorageRevision: Math.max(0, Number(source.lastLocalStorageRevision || 0)),
       lastError: String(source.lastError || "").slice(0, 500),
       lastErrorAt: Math.max(0, Number(source.lastErrorAt || 0)),
-      lastStatus: String(source.lastStatus || "").slice(0, 80)
+      lastStatus: String(source.lastStatus || "").slice(0, 80),
+      lastReceipt: source.lastReceipt?.verified===true ? source.lastReceipt : null
     };
   }
 
@@ -979,6 +988,7 @@
     if (localRpKey(key)) return false;
     if (/^qolPrivate(?:Scanner|ForYou|PersonaCorrections|PersonaLibrary)V1_|^dsq(?:Scanner|PrivateForYou|PersonaCorrections|PersonaLibrary|PersonaInbox|PersonaConsent|PersonaImage|PersonaAutoDevices|IdleReadConfig|SharedScannerJob|SharedScannerCommand|AndroidScanner|IdleReadStatus|ForYouUsage|IdleFavorites)/.test(String(key))) return false;
     if (parseListDataKey(key)) return true; // The list direction is checked separately.
+    if (String(key).startsWith("dsq") || String(key).startsWith("qolPrivate") || !/^[A-Za-z][A-Za-z0-9_-]{0,127}$/.test(String(key)) || ["constructor","prototype"].includes(key)) return false;
     // The saved-list journal, not ordinary settings sync, owns these mirrors.
     if (key === "blockedBotIds" || key === "blockedBotNames") return false;
     const allowed = allowedKeySet(prefs);
@@ -1272,6 +1282,7 @@
       // Never clear a newer backoff set by the other WebView. An expired
       // entry is harmless; reset only this process's failure memory.
       if(Number(volatileCloudBackoff.until||0)<=Date.now())volatileCloudBackoff={};
+      if(activeSyncReceipt&&/^\/v1\/sync(?:\?|$)/.test(path))activeSyncReceipt.networkConfirmed=true;
       return payload || { ok: true };
     } finally {
       clearTimeout(timer);
@@ -1287,18 +1298,133 @@
 
   async function currentLocalSettings(prefs = null) {
     const first = await storageGet([INDEX_KEY, REVISION_KEY]);
-    const index = [...new Set((Array.isArray(first[INDEX_KEY]) ? first[INDEX_KEY] : [])
-      .map(name => String(name || "").trim())
-      .filter(name => name && !localRpKey(name)))].sort();
-    if (!index.length) return { settings: {}, index: [], localRevision: Number(first[REVISION_KEY] || 0) || 0 };
-    const keys = index.filter(name => !prefs || keyAllowed(prefs, name)).map(name => `${GRANULAR_PREFIX}${name}`);
-    const values = await storageGet(keys);
-    const settings = {};
-    for (const name of index) {
-      const key = `${GRANULAR_PREFIX}${name}`;
-      if (Object.prototype.hasOwnProperty.call(values, key) && (!prefs || keyAllowed(prefs, name))) settings[name] = values[key];
+    if (first[INDEX_KEY] !== undefined && !Array.isArray(first[INDEX_KEY])) throw Error("Invalid settings index");
+    const index = [...new Set((first[INDEX_KEY] || []).map(String))].sort();
+    const selected = index.filter(name => !localRpKey(name) && (!prefs || keyAllowed(prefs,name)));
+    const keys = selected.map(name => GRANULAR_PREFIX+name);
+    const values = keys.length ? await storageGet(keys) : {};
+    const after = await storageGet([INDEX_KEY, REVISION_KEY]);
+    if (!equalValue(first[INDEX_KEY],after[INDEX_KEY]) || !equalValue(first[REVISION_KEY],after[REVISION_KEY]) ||
+        keys.some(key => !Object.hasOwn(values,key))) throw Error("Local settings changed or could not be read; retry");
+    return {settings:Object.fromEntries(selected.map(name=>[name,values[GRANULAR_PREFIX+name]])),
+      index, rawIndex:first[INDEX_KEY]??null, rawRevision:first[REVISION_KEY]??null,
+      localRevision:Number(first[REVISION_KEY]||0)};
+  }
+
+  function settingDiff(before, after) {
+    const changes={}, deleted=[];
+    for(const key of new Set([...Object.keys(before),...Object.keys(after)])) {
+      if(Object.hasOwn(after,key)) {
+        if(!Object.hasOwn(before,key)||!equalValue(before[key],after[key])) changes[key]=after[key];
+      } else deleted.push(key);
     }
-    return { settings, index, localRevision: Number(first[REVISION_KEY] || 0) || 0 };
+    return {changes,deleted};
+  }
+
+  function sameSettingSnapshot(a,b) {
+    const diff=settingDiff(a,b);
+    return !Object.keys(diff.changes).length&&!diff.deleted.length;
+  }
+
+  async function saveSettingsBaseline(context, snapshot, revision) {
+    const latest=await getSyncContext();
+    if(latest.state.accountId!==context.state.accountId||latest.state.deviceId!==context.state.deviceId||
+       latest.auth.token!==context.auth.token||!sameAllowedKeys(latest.prefs.allowedKeys,context.prefs.allowedKeys)||
+       latest.prefs.mode!==context.prefs.mode) throw Error("Settings sync identity or consent changed; retry");
+    if(!await storageSet({[SETTINGS_BASELINE_KEY]:{version:1, accountId:context.state.accountId,
+       deviceId:context.state.deviceId, allowedKeys:context.prefs.allowedKeys, revision, settings:snapshot.settings}}))
+       throw Error("Local settings acknowledgement could not be persisted");
+    await saveStatePatch({lastRevision:revision,lastLocalStorageRevision:snapshot.localRevision,
+      ...(activeSyncReceipt?{}:{lastSyncAt:now()}),lastSyncAttemptAt:now(),lastError:"",lastErrorAt:0,lastStatus:"Settings reconciled"});
+    await saveDevicePrefs({...latest.prefs,fullUploadNeeded:false,fullDownloadNeeded:false});
+  }
+
+  // Keep local deltas relative to the last durable, account-bound snapshot.
+  // No retry rebases an unconfirmed local patch onto a new cloud revision.
+  async function reconcileOrdinarySettings(context,{explicit=false,choice=null}={}) {
+    const {state,auth,prefs}=context;
+    const local=await currentLocalSettings(prefs);
+    const stored=(await storageGet([SETTINGS_BASELINE_KEY]))[SETTINGS_BASELINE_KEY];
+    const known=stored?.version===1&&stored.accountId===state.accountId&&stored.deviceId===state.deviceId&&
+      sameAllowedKeys(stored.allowedKeys,prefs.allowedKeys)&&cloudObject(stored.settings)&&
+      Number.isSafeInteger(stored.revision)&&stored.revision>=0;
+    const canUpload=prefs.mode==="two-way"||prefs.mode==="manual"||prefs.mode==="upload-only";
+    const canDownload=prefs.mode==="two-way"||prefs.mode==="manual"||prefs.mode==="download-only";
+    const forceLocal=choice==="upload"&&canUpload;
+    const forceRemote=choice==="download"&&canDownload;
+    if(choice&&!forceLocal&&!forceRemote) throw Error("This device mode does not permit the requested direction");
+    if(!known&&!forceLocal&&!forceRemote&&canUpload&&
+       (local.localRevision>Number(state.lastLocalStorageRevision||0)||prefs.fullUploadNeeded))
+       throw Error("Unacknowledged local settings retained. Explicitly choose Upload or Download in Settings to establish a baseline.");
+    const base=known?stored.settings:local.settings;
+    const full=!known||forceRemote||forceLocal||prefs.fullDownloadNeeded;
+    const cloud={...base};
+    const remoteTouched=new Set();
+    let cursor=full?0:stored.revision, revision=cursor, complete=false;
+    for(let page=0;page<40;page++) {
+      const response=await api(`/v1/sync?since=${encodeURIComponent(cursor)}`,{token:auth.token});
+      if(!Number.isSafeInteger(response?.revision)||response.revision<cursor||
+         !cloudObject(response.changes)||!Array.isArray(response.deletedKeys))
+        throw Error("Cloud settings response incomplete or invalid; retained local data");
+      const filtered=filterChangesForDevice(response.changes,response.deletedKeys,prefs);
+      for(const [key,value] of Object.entries(filtered.changes)) if(!parseListDataKey(key)) {cloud[key]=value;remoteTouched.add(key);}
+      for(const key of filtered.deletedKeys) if(!parseListDataKey(key)) {delete cloud[key];remoteTouched.add(key);}
+      revision=Math.max(revision,Number(response.revision));
+      if(!response.hasMore){complete=true;break;}
+      const next=Number(response.maxReturnedRevision);
+      if(!Number.isSafeInteger(next)||next<=cursor)throw Error("Cloud settings pagination did not advance");
+      cursor=next;
+    }
+    if(!complete)throw Error("Cloud settings snapshot incomplete");
+    // A first snapshot must not interpret absence at the server as a deletion.
+    if(full&&!known&&!forceLocal) for(const key of Object.keys(local.settings)) if(!remoteTouched.has(key)) cloud[key]=local.settings[key];
+    const pending=settingDiff(base,local.settings);
+    const dirty=new Set([...Object.keys(pending.changes),...pending.deleted]);
+    if(forceLocal) for(const key of Object.keys(local.settings)) dirty.add(key);
+    const combined=canDownload&&!forceLocal?{...cloud}:{...local.settings};
+    const upload={},deleted=[];
+    if(canUpload&&!forceRemote) for(const key of dirty) {
+      const lv=local.settings[key],rv=cloud[key],bv=base[key];
+      const bothChanged=!equalValue(rv,bv)&&!equalValue(lv,rv);
+      if(bothChanged&&!forceLocal) throw Error("Conflicting local and cloud settings retained. Review and explicitly choose a direction.");
+      if(Object.hasOwn(local.settings,key)) {combined[key]=lv;if(forceLocal||!equalValue(lv,rv)||!Object.hasOwn(cloud,key))upload[key]=lv;}
+      else {delete combined[key];if(Object.hasOwn(cloud,key))deleted.push(key);}
+    }
+    const beforeCommit=await currentLocalSettings(prefs);
+    if(!equalValue(beforeCommit.rawRevision,local.rawRevision)||!sameSettingSnapshot(beforeCommit.settings,local.settings))
+      throw Error("Local settings changed during synchronization; retry");
+    const live=await getSyncContext();
+    if(live.state.accountId!==state.accountId||live.state.deviceId!==state.deviceId||live.auth.token!==auth.token||
+       live.prefs.mode!==prefs.mode||!sameAllowedKeys(live.prefs.allowedKeys,prefs.allowedKeys))
+      throw Error("Settings sync identity or consent changed");
+    if(Object.keys(upload).length||deleted.length) {
+      const result=await pushPatchBatches(upload,deleted,{baseRevision:revision,force:explicit||forceLocal});
+      if(!result?.ok)return result;
+      revision=Number(result.revision||revision);
+    }
+    const localPatch=settingDiff(local.settings,combined);
+    if(Object.keys(localPatch.changes).length||localPatch.deleted.length) {
+      const expected={[REVISION_KEY]:local.rawRevision,[INDEX_KEY]:local.rawIndex};
+      const payload={[MIGRATION_KEY]:true};
+      const index=new Set(local.index);
+      for(const [key,value] of Object.entries(localPatch.changes)) {
+        expected[GRANULAR_PREFIX+key]=local.settings[key]??null;
+        if(value===null)throw Error("Cloud supplied an unsupported null setting; local data retained");
+        payload[GRANULAR_PREFIX+key]=value;index.add(key);
+      }
+      for(const key of localPatch.deleted) {
+        expected[GRANULAR_PREFIX+key]=local.settings[key]??null;
+        payload[GRANULAR_PREFIX+key]=null;index.delete(key);
+      }
+      payload[INDEX_KEY]=[...index].sort();
+      await compareCloudStorage(expected,payload);
+    }
+    const after=await currentLocalSettings(prefs);
+    if(!equalValue(after.rawRevision,local.rawRevision)||!sameSettingSnapshot(after.settings,combined))
+      throw Error("Local settings changed after synchronization; exact acknowledgement withheld");
+    await saveSettingsBaseline(context,after,revision);
+    if(activeSyncReceipt)activeSyncReceipt.settingsDownloaded+=Object.keys(localPatch.changes).length+localPatch.deleted.length;
+    return {ok:true,revision};
   }
 
   // Android sync is owned by the live WebView; there is no Chrome alarm.
@@ -1349,7 +1475,7 @@
       });
       const appliedCount = Number(result.applied || changeEntries.length + cleanDeleted.length);
       const patch = {
-        lastSyncAt: now(),
+        ...(activeSyncReceipt?{}:{lastSyncAt:now()}),
         lastSyncAttemptAt: now(),
         lastError: "",
         lastErrorAt: 0,
@@ -1421,7 +1547,7 @@
     const local = await currentLocalSettings(prefs);
     const entries = Object.entries(local.settings);
     if (!entries.length) {
-      await saveStatePatch({ lastLocalStorageRevision: local.localRevision, lastSyncAt: now(), lastStatus: "Nothing selected to upload", lastError: "", lastErrorAt: 0 });
+      await saveStatePatch({ lastLocalStorageRevision: local.localRevision, ...(activeSyncReceipt?{}:{lastSyncAt:now()}), lastStatus: "Nothing selected to upload", lastError: "", lastErrorAt: 0 });
       const currentPrefs = (await getSyncContext()).prefs;
       await saveDevicePrefs({ ...currentPrefs, fullUploadNeeded: false });
       return { ok: true, applied: 0 };
@@ -1525,7 +1651,8 @@
       let completed = false;
       for (let page = 0; page < 40; page += 1) {
         const result = await api(`/v1/sync?since=${encodeURIComponent(cursor)}`, { token: auth.token });
-        const applied = await applyRemotePayload(result.changes || {}, result.deletedKeys || [], prefs, { dataOnly });
+        if(!cloudObject(result.changes)||!Array.isArray(result.deletedKeys)||!Number.isSafeInteger(result.revision)||result.revision<cursor)throw Error("Cloud list page invalid; retained local data");
+        const applied = await applyRemotePayload(result.changes, result.deletedKeys, prefs, { dataOnly });
         changed += Number(applied.changed || 0);
         finalRevision = Math.max(finalRevision, Number(result.revision || 0));
         if (!result.hasMore) { completed = true; break; }
@@ -1540,7 +1667,7 @@
       const local = await storageGet([REVISION_KEY]);
       await saveStatePatch({
         ...(dataOnly ? {lastListRevision:finalRevision} : {lastRevision:finalRevision}),
-        lastSyncAt: now(),
+        ...(activeSyncReceipt?{}:{lastSyncAt:now()}),
         lastSyncAttemptAt: now(),
         lastError: "",
         lastErrorAt: 0,
@@ -1773,6 +1900,10 @@
         const verified = await storageGet([info.storage]);
         requireListShape(scope,verified[info.storage]);
         if (JSON.stringify(listIds(verified[info.storage],scope)) !== JSON.stringify(nextIds)) throw Error(`Could not verify merged ${scope} list`);
+        if(activeSyncReceipt){
+          const prior=new Set(oldIds),next=new Set(nextIds);
+          activeSyncReceipt.downloaded[scope]={added:nextIds.filter(id=>!prior.has(id)).length,removed:oldIds.filter(id=>!next.has(id)).length};
+        }
         if (removed.length) await rememberRemoteUnblocks(removed);
       } catch (error) {
         expectedListWrites.delete(scope);
@@ -1890,6 +2021,7 @@
         applied++;
         ledger.dirty[scope] = (ledger.dirty[scope] || []).filter(value => value !== shard);
         await writeListLedger(ledger); // checkpoint each successful shard
+        if(activeSyncReceipt){const counts=activeSyncReceipt.uploaded[scope]||{parts:0,records:0};counts.parts++;counts.records+=entries.length;activeSyncReceipt.uploaded[scope]=counts;}
       }
     }
     await saveStatePatch({ lastStatus: scopeQuarantines.size ? [...scopeQuarantines.values()].join("; ") : applied ? `Synced ${applied} saved-list part${applied === 1 ? "" : "s"}` : "Saved lists up to date" });
@@ -1919,74 +2051,45 @@
   }
 
   async function manualUpload() {
-    const context = await getSyncContext();
-    if (!context.state.accountId || !context.auth.token) return { ok: false, error: "not_linked", message: "This device is not linked to a QoL account." };
-    const observed = await observeRemoteRevision();
-    if (!observed?.ok) return observed;
-    let result = await pushFullLocalSettings({ baseRevision: observed.revision, force: true });
-    if (result?.conflict) {
-      const latest = await observeRemoteRevision();
-      if (!latest?.ok) return latest;
-      result = await pushFullLocalSettings({ baseRevision: latest.revision, force: true });
-    }
-    if (result?.ok) await observeRemoteRevision();
-    return result;
+    return reconcileOrdinarySettings(await getSyncContext(),{explicit:true,choice:"upload"});
   }
 
   async function manualDownload() {
-    return pullRemote({ since: 0, force: true, full: true });
+    return reconcileOrdinarySettings(await getSyncContext(),{explicit:true,choice:"download"});
   }
 
   async function syncNowInternal(options={}) {
-    try{return await syncNowCore(options);}catch(error){return recordFailure(error,"Saved-list or settings sync failed");}
+    const receipt={at:0,downloaded:{},uploaded:{},localTotals:{},settingsDownloaded:0,verified:true};
+    activeSyncReceipt=receipt;
+    try{
+      const before=await getSyncContext(),result=await syncNowCore(options);
+      if(!result?.ok)return result;
+      if(Object.keys(result.quarantined||{}).length)return {...result,ok:false,partial:true,message:"Saved-list removals quarantined; unrelated successful operations retained."};
+      if(!receipt.networkConfirmed)return {...result,skipped:true,reason:"no_cloud_operation"};
+      delete receipt.networkConfirmed;
+      const values=await storageGet(LIST_NAMES.map(scope=>LIST_SOURCES[scope].storage));
+      for(const scope of LIST_NAMES){const key=LIST_SOURCES[scope].storage;if(Object.hasOwn(values,key))requireListShape(scope,values[key]);receipt.localTotals[scope]=listIds(values[key],scope).length;}
+      const after=await getSyncContext();
+      if(after.state.accountId!==before.state.accountId||after.state.deviceId!==before.state.deviceId||after.auth.token!==before.auth.token)throw Error("Sync account changed; receipt withheld");
+      receipt.at=now();
+      await saveStatePatch({lastReceipt:receipt,lastSyncAt:receipt.at,lastSyncAttemptAt:receipt.at,lastError:"",lastErrorAt:0});
+      const saved=await storageGet([STATE_KEY]);if(!equalValue(saved[STATE_KEY]?.lastReceipt,receipt))throw Error("Cloud sync receipt storage could not be verified");
+      return {...result,receipt};
+    }catch(error){return recordFailure(error,"Saved-list or settings sync failed");}
+    finally{activeSyncReceipt=null;}
   }
-  async function syncNowCore({ forceFullRecovery = false, explicit = false } = {}) {
-    const { state, auth, prefs } = await getSyncContext();
-    if (!state.accountId || !auth.token) return { ok: false, error: "not_linked", message: "This device is not linked to a QoL account." };
-    if (state.paused && !explicit) return { ok: false, error: "paused", message: "Automatic sync is paused on this device." };
-
-    const localBefore = await storageGet([REVISION_KEY]);
-    const localRevision = Number(localBefore[REVISION_KEY] || 0) || 0;
-    const hadUnsyncedLocalRevision = localRevision > Number(state.lastLocalStorageRevision || 0);
-
-    if (prefs.mode === "manual" || prefs.mode === "off") {
-      if (prefs.mode === "manual" && explicit) {
-        const downloaded = await manualDownload();
-        if (!downloaded?.ok) return downloaded;
-        const uploaded = await manualUpload();
-        if (!uploaded?.ok) return uploaded;
-      }
-      return syncListData({ explicit });
+  async function syncNowCore({ explicit = false } = {}) {
+    const context=await getSyncContext(),{state,auth,prefs}=context;
+    if(!state.accountId||!auth.token)return {ok:false,error:"not_linked",message:"This device is not linked to a QoL account."};
+    if(state.paused&&!explicit)return {ok:false,error:"paused",message:"Automatic sync is paused on this device."};
+    if(!explicit&&prefs.syncIntervalMinutes===0)return syncListData({uploadDueOnly:true});
+    let ordinary={ok:true};
+    if(prefs.mode!=="off"&&(prefs.mode!=="manual"||explicit)) {
+      try {ordinary=await reconcileOrdinarySettings(context,{explicit});}
+      catch(error){ordinary=await recordFailure(error,"Settings reconciliation requires attention");}
     }
-
-    if (prefs.mode === "upload-only") {
-      if (!explicit && !forceFullRecovery && !hadUnsyncedLocalRevision && !prefs.fullUploadNeeded) {
-        return syncListData({ explicit });
-      }
-      const uploaded = await manualUpload();
-      if (!uploaded?.ok) return uploaded;
-      return syncListData({ explicit });
-    }
-
-    if (!explicit && prefs.syncIntervalMinutes===0) return syncListData({uploadDueOnly:true});
-    const pulled = await pullRemote({ full: prefs.fullDownloadNeeded });
-    if (!pulled?.ok) return pulled;
-
-    if (prefs.mode === "download-only") {
-      // Local edits are intentionally not cloud-authoritative on this device.
-      await saveStatePatch({ lastLocalStorageRevision: localRevision });
-      return syncListData({ explicit });
-    }
-
-    if (forceFullRecovery || hadUnsyncedLocalRevision || prefs.fullUploadNeeded) {
-      const afterPullState = (await getSyncContext()).state;
-      const pushed = await pushFullLocalSettings({ baseRevision: afterPullState.lastRevision });
-      if (!pushed?.ok) return pushed;
-      const repulled = await pullRemote();
-      if (!repulled?.ok) return repulled;
-    }
-
-    return syncListData({ explicit });
+    const lists=await syncListData({explicit});
+    return ordinary?.ok?lists:ordinary;
   }
 
   async function createAccount(meta = {}) {
@@ -2022,7 +2125,7 @@
         [DEVICE_PREFS_KEY]: normalizeDevicePrefs({ mode: "upload-only", allowedKeys: null, scopes: [], fullUploadNeeded: true, fullDownloadNeeded: false })
       });
       await ensureSyncAlarm();
-      const pushed = await pushFullLocalSettings({ baseRevision: state.lastRevision, force: true });
+      const pushed = await reconcileOrdinarySettings(await getSyncContext(),{explicit:true,choice:"upload"});
       if (!pushed?.ok) {
         return {
           ok: true,
@@ -2032,7 +2135,6 @@
           sync: pushed
         };
       }
-      await observeRemoteRevision();
       return {
         ok: true,
         accountId: state.accountId,
@@ -2088,12 +2190,12 @@
       const context = await getSyncContext();
       await ensureSyncAlarm();
       let firstSync = { ok: true, changed: 0, skipped: true };
-      if (context.prefs.mode === "download-only") firstSync = await pullRemote({ since: 0, force: true, full: true });
+      if (context.prefs.mode === "download-only") firstSync = await reconcileOrdinarySettings(context,{explicit:true,choice:"download"});
       if (context.prefs.listModes.blockedBots === "two-way" && firstSync?.ok) {
         firstSync = await syncListData({ explicit: true });
       }
       const local = await storageGet([REVISION_KEY]);
-      await saveStatePatch({ lastLocalStorageRevision: Number(local[REVISION_KEY] || 0) || 0 });
+      if(firstSync?.ok && context.prefs.mode==="download-only") await saveStatePatch({ lastLocalStorageRevision: Number(local[REVISION_KEY] || 0) || 0 });
       return {
         ok: true,
         accountId: state.accountId,
@@ -2161,7 +2263,7 @@
       lastErrorAt: 0,
       lastStatus: "Not linked"
     };
-    await storageRemove([AUTH_KEY, DEVICE_PREFS_KEY]);
+    await storageRemove([AUTH_KEY, DEVICE_PREFS_KEY, SETTINGS_BASELINE_KEY]);
     await storageSet({ [STATE_KEY]: next });
     try { await chrome.alarms.clear(ALARM_NAME); } catch {}
     pendingLocalPatch.clear();
@@ -2219,47 +2321,17 @@
     };
   }
 
-  function schedulePatchPush(localRevision = 0) {
+  function schedulePatchPush() {
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(() => {
-      pushTimer = null;
-      const changes = Object.fromEntries(pendingLocalPatch);
-      const deleted = [...pendingLocalDeleted];
-      pendingLocalPatch.clear();
-      pendingLocalDeleted.clear();
-      queued(async () => {
-        const { state, prefs } = await getSyncContext();
-        if (state.paused) {
-          // Keep lastLocalStorageRevision behind while paused so Resume can
-          // detect that local settings changed and perform a recovery sync.
-          return;
-        }
-        if (!canAutoUpload(prefs)) {
-          // Download-only/manual devices intentionally do not auto-publish
-          // local edits. Switching back to an upload-capable mode marks a full
-          // upload as needed in setDevicePrefs().
-          await saveStatePatch({ lastLocalStorageRevision: Math.max(Number(state.lastLocalStorageRevision || 0), Number(localRevision || 0)) });
-          return;
-        }
-        let first = await pushPatchBatches(changes, deleted, { localRevision });
-        if (first?.conflict) {
-          let retryChanges = changes;
-          if (prefs.mode === "two-way" && prefs.syncIntervalMinutes===0) return;
-          if (prefs.mode === "two-way") {
-            const pulled = await pullRemote();
-            if (!pulled?.ok) return;
-            retryChanges = await mergeConflictArrays(changes, first.conflictKeys);
-          } else {
-            const observed = await observeRemoteRevision();
-            if (!observed?.ok) return;
-          }
-          const latest = (await getSyncContext()).state;
-          first = await pushPatchBatches(retryChanges, deleted, { baseRevision: latest.lastRevision, localRevision });
-        }
-        if (first?.ok && prefs.mode === "two-way" && prefs.syncIntervalMinutes!==0) await pullRemote();
-        else if (first?.ok) await observeRemoteRevision();
-      }).catch(() => {});
-    }, 650);
+    pushTimer=setTimeout(()=>{
+      pushTimer=null;
+      pendingLocalPatch.clear();pendingLocalDeleted.clear();
+      queued(async()=>{
+        const {state,prefs}=await getSyncContext();
+        if(state.paused||!canAutoUpload(prefs)||prefs.syncIntervalMinutes===0)return;
+        await syncNowInternal();
+      }).catch(()=>{});
+    },650);
   }
 
   if (!IS_ANDROID_OPTIONS) chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -2490,15 +2562,23 @@
   async function privateScannerTransport(message,sender,internal=false){
     if(!internal){if(IS_ANDROID_OPTIONS)throw Error('Private transport requires the main WebView.');await requireScannerScope(String(message.scope||''),true);}
     const scope=String(message.scope||'');
-    if(!internal){const preset=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(preset,(await getSyncContext()).state)||preset.scope!==scope||message.action==="write"&&!scannerUpload(preset)||message.action==="read"&&!scannerSharing(preset))throw Error("This device's scanner preset does not allow that transfer. Change it in Account & Sync.");}
+    if(!internal){const preset=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(preset,(await getSyncContext()).state)||preset.scope!==scope||["write","write-shards","convert-format"].includes(message.action)&&!scannerUpload(preset)||["read","read-decoded"].includes(message.action)&&!scannerSharing(preset))throw Error("This device's scanner preset does not allow that transfer. Change it in Account & Sync.");}
     if(!/^[a-f0-9]{64}$/.test(scope))throw Error('Invalid private account scope.');
     const {state,auth}=await getSyncContext();
     if(!state.accountId||!auth.token||state.paused||!await cloudProviderSelected())throw Error('Link and unpause QoL Cloud Sync first.');
+    const manual=!internal&&["read-decoded","write-shards","convert-format"].includes(message.action);
+    let legacyRecovery=false;
+    const verifyManual=async()=>{
+      await requireScannerScope(scope,false);
+      const latest=await getSyncContext(),d=await strictStorageGet([SCANNER_SYNC_CONFIG,SCANNER_RECEIPT,privateFyConsentKey(scope)]);
+      const preset=d[SCANNER_SYNC_CONFIG];
+      if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected()||!scannerConfigMatches(preset,latest.state)||preset.scope!==scope||d[SCANNER_RECEIPT]?.key!==scope||d[privateFyConsentKey(scope)]!==true||(!["read","read-decoded"].includes(message.action)&&!scannerUpload(preset)))throw Error("Account, scanner permission or private transfer consent changed.");
+    };
     const corrections=internal&&message.kind==='personaCorrections';
     const library=internal&&message.kind==='personaLibrary';
     const cacheKey=library?'dsqPersonaLibraryCloudCacheV1':corrections?'dsqPersonaCorrectionsCloudCacheV1':SCANNER_SYNC_CACHE;
     const key=(library?'qolPrivatePersonaLibraryV1_':corrections?'qolPrivatePersonaCorrectionsV1_':'qolPrivateScannerV1_')+scope,chunkKey=i=>key+'_'+i;
-    const validManifest=v=>v&&v.version===1&&/^[a-f0-9-]{36}$/.test(v.id||'')&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19&&/^[A-Za-z0-9+/=]{24}$/.test(v.salt||'');
+    const validManifest=v=>v&&(!corrections&&!library&&v.version===2?shardShape(v):v.version===1&&/^[a-f0-9-]{36}$/.test(v.id||'')&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19&&/^[A-Za-z0-9+/=]{24}$/.test(v.salt||''));
     const validChunk=v=>v&&/^[A-Za-z0-9+/=]{16}$/.test(v.iv||'')&&typeof v.cipher==='string'&&v.cipher.length<=48000&&/^[A-Za-z0-9+/=]+$/.test(v.cipher);
     // A scope/device/account-bound ciphertext cache makes a receiver's periodic
     // checks incremental, never a repeated download of the full cloud account.
@@ -2525,15 +2605,40 @@
     await libraryConsent();
     if(!await storageSet({[cacheKey]:{scope,cloudAccount:state.accountId,deviceId:state.deviceId,revision,values}}))throw Error('Could not retain encrypted scanner cache.');
     if(message.action==='read')return {ok:true,manifest,chunks:currentChunks};
+    if(manual){
+      await verifyManual();
+      if(!equalValue(manifest,message.expected))throw Error("Scanner snapshot changed; retry.");
+      const base=manualPrivatePassphrase(message.passphrase),remote={manifest,chunks:currentChunks};
+      if(message.action==="read-decoded"){
+        if(manifest?.version!==2)throw Error("Incremental scanner snapshot unavailable.");
+        const decoded=await scannerDecrypt(scope,remote,base);
+        await verifyManual();return {ok:true,decoded};
+      }
+      if(message.action==="convert-format"){
+        if(!manifest||!["legacy","incremental"].includes(message.format))throw Error("Scanner snapshot or conversion format is invalid.");
+        const decoded=await scannerDecrypt(scope,remote,base);
+        await verifyManual();
+        if((message.format==="incremental")===(manifest.version===2))return {ok:true,unchanged:true};
+        legacyRecovery=message.format==="legacy";
+        const encrypted=legacyRecovery?await scannerEncrypt(scope,decoded,base):await shardEncrypt(scope,decoded,base,"scanner",remote);
+        message={...message,action:"write",...encrypted};
+      }else{
+        if(manifest)await scannerDecrypt(scope,remote,base);
+        const encrypted=await shardEncrypt(scope,scannerValidate(scope,message.snapshot),base,"scanner",remote);
+        message={...message,action:"write",...encrypted};
+      }
+      await verifyManual();
+    }
     const next=message.manifest,chunks=message.chunks;
-    if(message.action!=='write'||!validManifest(next)||!Array.isArray(chunks)||chunks.length!==next.count||chunks.some(c=>!validChunk(c))||!equalValue(manifest,message.expected))throw Error('Scanner snapshot changed or is invalid; retry.');
+    if(message.action!=='write'||!validManifest(next)||!Array.isArray(chunks)||chunks.length!==next.count||chunks.some(c=>!validChunk(c))||!equalValue(manifest,message.expected)||manifest?.version===2&&next.version!==2&&!legacyRecovery)throw Error('Scanner snapshot changed or is invalid; retry.');
     const latest=await getSyncContext();
     if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected())throw Error('Sync account changed.');
-    const changes={[key]:next};chunks.forEach((v,i)=>changes[chunkKey(i)]=v);
+    const changes={[key]:next};chunks.forEach((v,i)=>{if(!equalValue(v,currentChunks[i]))changes[chunkKey(i)]=v;});
     const deletedKeys=Array.from({length:Math.max(0,(manifest?.count||0)-next.count)},(_,i)=>chunkKey(next.count+i));
     // Combined changed/deleted keys remain at most 20. Revision protects against concurrent writes.
     {await requireScannerScope(scope,false);const current=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(current,latest.state)||!scannerUpload(current)||current.scope!==scope||corrections&&current.personaCorrections!==true)throw Error('Scanner upload consent or device role changed.');}
     await libraryConsent();
+    if(manual)await verifyManual();
     await api('/v1/sync',{method:'POST',token:auth.token,body:{changes,deletedKeys,baseRevision:revision}});
     // Leave the old cache revision intact; the next incremental read observes the acknowledged patch.
     return {ok:true};
@@ -2603,8 +2708,92 @@
     try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>max){await reader.cancel();throw Error("Encrypted scanner snapshot exceeds current size limit; existing cloud snapshot retained");}parts.push(value);}}finally{reader.releaseLock();}
     const out=new Uint8Array(size);let offset=0;for(const p of parts){out.set(p,offset);offset+=p.length;}return out;
   }
+  function manualPrivatePassphrase(passphrase){
+    if(typeof passphrase!=="string"||passphrase.length<12||passphrase.length>1024)throw Error("Enter the shared passphrase (12–1024 characters).");
+    return {password:passphrase};
+  }
+  const SHARD_COUNT=19;
+  const shardVersion=kind=>kind==="forYou"?3:2;
+  const shardPaths=kind=>kind==="forYou"?[["profiles","profiles","object"],["reviews","records","object"]]:[["usage","bots","array"],["favorites","ids","ids"],["collections","rows","array"],["metadata","rows","object"]];
+  const shardCanonical=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
+  const shardBucket=(path,id)=>{let n=2166136261;for(const c of path+":"+id)n=Math.imul(n^c.charCodeAt(0),16777619);return 1+(n>>>0)%(SHARD_COUNT-1);};
+  const shardAAD=(scope,kind,part)=>new TextEncoder().encode("qol-private-record-shards-v1:"+kind+":"+scope+":"+part);
+  const shardHash=async v=>scannerB64(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(shardCanonical(v)))));
+  const shardShape=m=>m&&m.count===SHARD_COUNT&&scannerUuid(m.id)&&/^[A-Za-z0-9+/=]{24}$/.test(m.salt||"")&&/^[A-Za-z0-9+/=]{16}$/.test(m.seal?.iv||"")&&typeof m.seal?.cipher==="string"&&m.seal.cipher.length<=4096&&/^[A-Za-z0-9+/=]+$/.test(m.seal.cipher);
+  function shardSplit(value,kind){
+    const header={...value},buckets=Array.from({length:SHARD_COUNT},()=>[]);
+    for(const [section,field,type] of shardPaths(kind)){
+      if(header[section]==null)continue;
+      const source=header[section][field];
+      header[section]={...header[section]};delete header[section][field];
+      const entries=type==="object"?Object.entries(source):source.map(r=>type==="ids"?[r,r]:[r.id,r]);
+      const seen=new Set();
+      for(const [id,row] of entries){
+        if(typeof id!=="string"||seen.has(id))throw Error("Duplicate private sync record identity.");
+        seen.add(id);buckets[shardBucket(section,id)].push([section,id,row]);
+      }
+    }
+    for(let i=1;i<SHARD_COUNT;i++)buckets[i].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:a[1]>b[1]?1:0);
+    buckets[0]=header;return buckets;
+  }
+  function shardJoin(buckets,kind){
+    const root=buckets[0],paths=shardPaths(kind),records=new Map(paths.map(([s])=>[s,new Map()]));
+    if(!root||typeof root!=="object"||Array.isArray(root))throw Error("Invalid private shard header.");
+    for(let i=1;i<SHARD_COUNT;i++){
+      if(!Array.isArray(buckets[i]))throw Error("Invalid private record shard.");
+      for(const entry of buckets[i]){
+        if(!Array.isArray(entry)||entry.length!==3)throw Error("Invalid private record.");
+        const [s,id,row]=entry,map=records.get(s);
+        if(!map||!root[s]||typeof id!=="string"||map.has(id)||shardBucket(s,id)!==i)throw Error("Duplicate or misplaced private record.");
+        map.set(id,row);
+      }
+    }
+    for(const [s,f,t] of paths)if(root[s]!=null){
+      if(typeof root[s]!=="object"||Array.isArray(root[s])||Object.hasOwn(root[s],f))throw Error("Invalid private record section.");
+      const entries=[...records.get(s)].sort(([a],[b])=>a<b?-1:a>b?1:0);
+      if(t!=="object"&&entries.some(([id,r])=>t==="ids"?r!==id:r?.id!==id))throw Error("Private record identity mismatch.");
+      root[s]={...root[s],[f]:t==="object"?Object.fromEntries(entries):entries.map(([,r])=>r)};
+    }
+    return root;
+  }
+  async function shardOpen(scope,remote,base,kind){
+    const m=remote.manifest;
+    if(!shardShape(m)||m.version!==shardVersion(kind)||remote.chunks?.length!==SHARD_COUNT)throw Error("Incomplete encrypted record snapshot.");
+    const key=await scannerDerive(base,scannerUn64(m.salt));
+    const open=async(c,part)=>await privateCrypto("decrypt",key,scannerUn64(c.iv),shardAAD(scope,kind,part),scannerUn64(c.cipher));
+    const manifest=JSON.parse(new TextDecoder().decode(await open(m.seal,"manifest:"+m.id)));
+    if(!Array.isArray(manifest)||manifest.length!==SHARD_COUNT)throw Error("Invalid encrypted record manifest.");
+    const plains=[],buckets=[];let total=0;
+    for(let i=0;i<SHARD_COUNT;i++){
+      const c=remote.chunks[i];if(await shardHash(c)!==manifest[i])throw Error("Encrypted record shard does not match its manifest.");
+      const bytes=await scannerTransform(await open(c,"shard:"+i),false,32*1024*1024-total);total+=bytes.length;
+      const plain=new TextDecoder().decode(bytes);plains.push(plain);buckets.push(JSON.parse(plain));
+    }
+    const value=shardJoin(buckets,kind),decoded=kind==="forYou"?privateFyValidate(scope,value):scannerValidate(scope,value);
+    return {decoded,plains,key};
+  }
+  async function shardEncrypt(scope,value,base,kind,remote){
+    const clock=()=>globalThis.performance?.now?.()??Date.now(),start=clock();
+    const old=remote?.manifest?.version===shardVersion(kind)?await shardOpen(scope,remote,base,kind):null;
+    const buckets=shardSplit(value,kind),plains=buckets.map(shardCanonical),encoder=new TextEncoder(),plainBytes=plains.map(v=>encoder.encode(v));
+    if(plainBytes.reduce((n,b)=>n+b.length,0)>32*1024*1024)throw Error("Private record snapshot exceeds the supported size; existing snapshot retained.");
+    const serializationMs=clock()-start;
+    const salt=old?scannerUn64(remote.manifest.salt):crypto.getRandomValues(new Uint8Array(16)),key=old?old.key:await scannerDerive(base,salt),id=crypto.randomUUID(),chunks=[];
+    const seal=async(bytes,part)=>{const iv=crypto.getRandomValues(new Uint8Array(12));return {iv:scannerB64(iv),cipher:scannerB64(await privateCrypto("encrypt",key,iv,shardAAD(scope,kind,part),bytes))};};
+    let reusedShards=0,changedRecords=0,reusedRecords=0,deletedRecords=0;
+    for(let i=0;i<SHARD_COUNT;i++){
+      if(old&&old.plains[i]===plains[i]){chunks.push(remote.chunks[i]);reusedShards++;if(i)reusedRecords+=buckets[i].length;continue;}
+      if(i){const prior=new Map((old?JSON.parse(old.plains[i]):[]).map(r=>[r[0]+":"+r[1],shardCanonical(r[2])]));for(const r of buckets[i]){const k=r[0]+":"+r[1];if(prior.get(k)===shardCanonical(r[2]))reusedRecords++;else changedRecords++;prior.delete(k);}deletedRecords+=prior.size;}
+      const bytes=await scannerTransform(plainBytes[i],true,34000);
+      chunks.push(await seal(bytes,"shard:"+i));
+    }
+    const hashes=await Promise.all(chunks.map(shardHash));
+    const manifest={version:shardVersion(kind),id,count:SHARD_COUNT,salt:scannerB64(salt),seal:await seal(new TextEncoder().encode(JSON.stringify(hashes)),"manifest:"+id)};
+    return {manifest,chunks,serializationMs:Math.round(serializationMs),encryptionMs:Math.round(clock()-start-serializationMs),reusedShards,changedRecords,reusedRecords,deletedRecords};
+  }
   async function scannerDecrypt(scope,remote,base,kind="scanner"){
     const m=remote.manifest;if(!m)return null;
+    if((kind==="scanner"||kind==="forYou")&&m.version===shardVersion(kind))return (await shardOpen(scope,remote,base,kind)).decoded;
     const k=await scannerDerive(base,scannerUn64(m.salt)),parts=[];
     if(!Array.isArray(remote.chunks)||remote.chunks.length!==m.count)throw Error("Incomplete encrypted scanner data");
     try{for(let i=0;i<m.count;i++){const c=remote.chunks[i];parts.push(await privateCrypto("decrypt",k,scannerUn64(c.iv),scannerAAD(scope,m.id,i,m.count,kind),scannerUn64(c.cipher)));}}catch{throw Error("The private scanner key does not match the cloud snapshot. Re-enter the same passphrase on this device.");}
@@ -2849,7 +3038,7 @@
       await (explicit?requireScannerScope(c.scope,true):requireScannerScope(c.scope,false).catch(()=>requireScannerScope(c.scope,true)));const base=await scannerVault("get",scannerVaultId(c));if(!base)throw Error("Unlock scanner sync with your passphrase on this device.");
       const verify=async()=>{await requireScannerScope(c.scope,false);const latest=await getSyncContext(),v=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(v,latest.state)||v.scope!==c.scope||v.role!==c.role||v.personaCorrections!==c.personaCorrections||latest.state.paused||latest.auth.token!==auth.token||!await cloudProviderSelected())throw Error("Scanner sync account or device role changed.");};
       let correctionStatus="",correctionError=false;try{correctionStatus=await syncPersonaCorrections(c,base,verify);}catch(e){correctionError=true;correctionStatus="Persona corrections: "+safeErrorMessage(e);}
-      if( ["0.3.34","0.3.35","0.3.36"].includes(String(window.__spicyChatQolBundledVersion)))try{const result=await syncLibrary(c,base,verify);if(result)correctionStatus=[correctionStatus,result].filter(Boolean).join(' · ');}catch(e){correctionError=true;correctionStatus+=' Persona Library: '+safeErrorMessage(e);}
+      if( ["0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))try{const result=await syncLibrary(c,base,verify);if(result)correctionStatus=[correctionStatus,result].filter(Boolean).join(' · ');}catch(e){correctionError=true;correctionStatus+=' Persona Library: '+safeErrorMessage(e);}
       const j=d[SCANNER_JOB],active=j?.key===c.scope&&["queued","running","waiting"].includes(j.phase);
       // Share committed lightweight evidence progressively, independent of deep recovery.
       const local=scannerUpload(c)?scannerProjection(c.scope,await strictStorageGet(scannerDataKeys(c.scope))):null;
@@ -2865,7 +3054,7 @@
       if(upload){
         const merged=scannerMerge(actualLocal,decoded);
         if(await scannerDigest(merged)!==await scannerDigest(decoded)){
-          const encrypted=await scannerEncrypt(c.scope,{...merged,exportedAt:now()},base);await verify();
+          const encrypted=remote.manifest?.version===2?await shardEncrypt(c.scope,{...merged,exportedAt:now()},base,"scanner",remote):await scannerEncrypt(c.scope,{...merged,exportedAt:now()},base);await verify();
           await privateScannerTransport({action:"write",scope:c.scope,expected:remote.manifest,...encrypted},null,true);remoteId=encrypted.manifest.id;uploaded=true;decoded=merged;
         }
       }
@@ -2873,7 +3062,7 @@
         const key="dsqScannerImportedV1:"+c.scope,previous=(await strictStorageGet([key]))[key];
         // Keep locally downloaded evidence separate; never overwrite a native scan or Job.
         const merged=scannerMerge(previous?.account===c.scope?scannerValidate(c.scope,previous):null,decoded);
-        await verify();if(await scannerDigest(merged)!==await scannerDigest(previous)){if(!await storageSet({[key]:merged}))throw Error("Could not store received scanner results.");downloaded=true;}
+        await verify();if(await scannerDigest(merged)!==await scannerDigest(previous)){if(!await storageSet({[key]:merged})||!equalValue((await strictStorageGet([key]))[key],merged))throw Error("Could not confirm received scanner results.");downloaded=true;}
       }
       const patch={message:uploaded&&downloaded?"Scanner data uploaded and received.":uploaded?"Scanner results uploaded automatically.":downloaded?"Scanner results received automatically.":remote.manifest?"Scanner sync up to date.":"Waiting for a scanning device to upload results.",lastCheckAt:now(),lastRemoteId:remoteId};
       if(correctionStatus)patch.message+=" · "+correctionStatus;if(upload)patch.lastDigest=digest;if(uploaded)patch.lastUploadAt=now();if(downloaded)patch.lastDownloadAt=now();
@@ -2891,6 +3080,13 @@
     const {state, auth} = await getSyncContext();
     const consentKey=privateFyConsentKey(scope);
     if (!state.accountId || !auth.token || state.paused || !await cloudProviderSelected() || (await strictStorageGet([consentKey]))[consentKey]!==true) throw Error('Link/unpause Cloud Sync and enable private For You sync first.');
+    const manual=["read-decoded","write-shards","convert-format"].includes(message.action);
+    let legacyRecovery=false;
+    const verifyManual=async()=>{
+      await requireScannerScope(scope,false);
+      const latest=await getSyncContext(),d=await strictStorageGet([SCANNER_RECEIPT,consentKey]);
+      if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected()||d[SCANNER_RECEIPT]?.key!==scope||d[consentKey]!==true)throw Error("Account or private For You consent changed.");
+    };
     const key = 'qolPrivateForYouV1_' + scope,chunkKey=i=>key+'_'+i,cacheKey='dsqPrivateFyCipherCacheV2';
     const cache=(await strictStorageGet([cacheKey]))[cacheKey],bound=cache?.scope===scope&&cache.cloudAccount===state.accountId&&cache.deviceId===state.deviceId&&Number.isSafeInteger(cache.revision)&&cache.revision>=0;
     let cursor=bound?cache.revision:0,revision=0,complete=false,values=bound?{...cache.values}:{};
@@ -2907,18 +3103,45 @@
     const value=values[key]??null;
     const saltOk=v=>/^[A-Za-z0-9+/=]{24}$/.test(v?.salt||'');
     const validChunk=v=>v&&/^[A-Za-z0-9+/=]{16}$/.test(v.iv||'')&&typeof v.cipher==='string'&&v.cipher.length<=48000&&/^[A-Za-z0-9+/=]+$/.test(v.cipher);
-    const valid=(v,chunks)=>v&&saltOk(v)&&(v.version===1&&validChunk(v)||v.version===2&&scannerUuid(v.id)&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19&&Array.isArray(chunks)&&chunks.length===v.count&&chunks.every(validChunk));
-    const chunks=value?.version===2&&Number.isInteger(value.count)&&value.count>=1&&value.count<=19?Array.from({length:value.count},(_,i)=>values[chunkKey(i)]):[];
+    const valid=(v,chunks)=>v&&saltOk(v)&&(v.version===1&&validChunk(v)||(v.version===2&&scannerUuid(v.id)&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19||v.version===3&&shardShape(v))&&Array.isArray(chunks)&&chunks.length===v.count&&chunks.every(validChunk));
+    const chunks=[2,3].includes(value?.version)&&Number.isInteger(value.count)&&value.count>=1&&value.count<=19?Array.from({length:value.count},(_,i)=>values[chunkKey(i)]):[];
     if(value!==null&&!valid(value,chunks))throw Error('Unrecognized or incomplete private cloud snapshot; nothing overwritten.');
     if(!await storageSet({[cacheKey]:{scope,cloudAccount:state.accountId,deviceId:state.deviceId,revision,values}}))throw Error('Could not retain private ciphertext cache.');
     if(message.action==='read')return {ok:true,value,chunks,revision};
-    if(message.action!=='write'||!valid(message.value,message.chunks)||!equalValue(value,message.expected))throw Error('Cloud snapshot changed or is invalid; reopen and retry.');
+    if(manual){
+      await verifyManual();
+      if(!equalValue(value,message.expected))throw Error("Private snapshot changed; retry.");
+      const base=manualPrivatePassphrase(message.passphrase),remote={manifest:value,chunks};
+      const decoded=async()=>value?.version===1?privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(value.salt)),scannerUn64(value.iv),new TextEncoder().encode("qol-private-for-you-v1:"+scope),scannerUn64(value.cipher))))):await scannerDecrypt(scope,remote,base,"forYou");
+      if(message.action==="read-decoded"){
+        if(value?.version!==3)throw Error("Incremental For You snapshot unavailable.");
+        const result=await decoded();await verifyManual();return {ok:true,decoded:result};
+      }
+      if(message.action==="convert-format"){
+        if(!value||!["legacy","incremental"].includes(message.format))throw Error("Private snapshot or conversion format is invalid.");
+        const snapshot=await decoded();
+        await verifyManual();
+        if((message.format==="incremental")===(value.version===3))return {ok:true,unchanged:true};
+        legacyRecovery=message.format==="legacy";
+        const encrypted=legacyRecovery?await scannerEncrypt(scope,snapshot,base,"forYou"):await shardEncrypt(scope,snapshot,base,"forYou",remote);
+        message={...message,action:"write",value:{...encrypted.manifest,version:legacyRecovery?2:3},chunks:encrypted.chunks};
+      }else{
+        if(value)await decoded();
+        const snapshot=privateFyValidate(scope,message.snapshot);
+        if(!snapshot)throw Error("No private profile snapshot.");
+        const encrypted=await shardEncrypt(scope,snapshot,base,"forYou",remote);
+        message={...message,action:"write",value:encrypted.manifest,chunks:encrypted.chunks};
+      }
+      await verifyManual();
+    }
+    if(message.action!=='write'||!valid(message.value,message.chunks)||!equalValue(value,message.expected)||value?.version===3&&message.value.version!==3&&!legacyRecovery)throw Error('Cloud snapshot changed or is invalid; reopen and retry.');
     const latest=await getSyncContext();
     if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected()||(await strictStorageGet([consentKey]))[consentKey]!==true)throw Error('Sync account or consent changed.');
     await requireScannerScope(scope,false);
-    const next=message.value,count=next.version===2?next.count:0,changes={[key]:next};
-    for(let i=0;i<count;i++)changes[chunkKey(i)]=message.chunks[i];
-    const deletedKeys=Array.from({length:Math.max(0,(value?.version===2?value.count:0)-count)},(_,i)=>chunkKey(count+i));
+    const next=message.value,count=[2,3].includes(next.version)?next.count:0,changes={[key]:next};
+    for(let i=0;i<count;i++)if(!equalValue(chunks[i],message.chunks[i]))changes[chunkKey(i)]=message.chunks[i];
+    const deletedKeys=Array.from({length:Math.max(0,([2,3].includes(value?.version)?value.count:0)-count)},(_,i)=>chunkKey(count+i));
+    if(manual)await verifyManual();
     await api('/v1/sync',{method:'POST',token:auth.token,body:{changes,deletedKeys,baseRevision:revision}});
     return {ok:true};
   }
@@ -2959,6 +3182,16 @@
       const mode=["both","receive","upload"].includes(message.mode)?message.mode:"both",interval=[5,15,30,60,180,720].includes(Number(message.interval))?Number(message.interval):30;
       const c={version:1,scope,cloudAccount:state.accountId,deviceId:state.deviceId,mode,interval,lastDigest:matches(old)?old.lastDigest||"":""};
       const base={password:pass};
+      // Do not replace the existing device key until the supplied passphrase
+      // authenticates any existing cloud snapshot.
+      const remote=await privateForYouTransport({scope,action:"read"},sender);
+      if(remote.value?.version===1){
+        const v=remote.value;
+        privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),new TextEncoder().encode("qol-private-for-you-v1:"+scope),scannerUn64(v.cipher)))));
+      }else if(remote.value)await scannerDecrypt(scope,{manifest:remote.value,chunks:remote.chunks},base,"forYou");
+      await requireScannerScope(scope,false);
+      const fresh=await getSyncContext();
+      if(!matches(c)||fresh.state.accountId!==state.accountId||fresh.state.deviceId!==state.deviceId||fresh.auth.token!==auth.token||fresh.state.paused||(await strictStorageGet([consent]))[consent]!==true)throw Error("Private sync enrollment changed.");
       await scannerVault("put",privateFyVaultId(c),base);
       if(!await storageSet({[key]:c}))throw Error("Private sync enrollment could not be saved.");
       return {ok:true,enabled:true,mode,interval};
@@ -2966,7 +3199,13 @@
     if(!matches(old))return {ok:true,enabled:false};
     if(message.action==="ack"){
       if(!/^[a-f0-9]{64}$/.test(message.digest||"")||old.pendingDigest!==message.digest)throw Error("Private sync receipt changed.");
-      if(!await storageSet({[key]:{...old,lastDigest:message.digest,pendingDigest:null,lastSuccessAt:now(),message:"Private snapshot received."}}))throw Error("Private receipt could not be saved.");
+      const profileKey="dsqRecommendationPrefsV1:"+scope,reviewKey="dsqPrivateReviewsV1:"+scope;
+      const saved=await strictStorageGet([profileKey,reviewKey,key,consent]);
+      const records=Object.fromEntries(Object.entries(saved[reviewKey]?.records||{}).filter(([id,r])=>r?.kind==="chatbot"&&scannerUuid(r.id)&&id==="chatbot:"+r.id));
+      const actual=privateFyValidate(scope,{version:1,account:scope,profiles:saved[profileKey],reviews:{version:1,records}});
+      if(saved[consent]!==true||!matches(saved[key])||saved[key].pendingDigest!==message.digest||await privateFyDigest(actual)!==message.digest)throw Error("Private snapshot save is unconfirmed; receipt retained for retry.");
+      await requireScannerScope(scope,false);
+      if(!await storageSet({[key]:{...saved[key],lastDigest:message.digest,pendingDigest:null,lastSuccessAt:now(),message:"Private snapshot received."}}))throw Error("Private receipt could not be saved.");
       return {ok:true};
     }
     if(message.action!=="reconcile")throw Error("Unknown private For You sync action.");
@@ -2977,12 +3216,26 @@
     try{
       const local=privateFyValidate(scope,message.snapshot??null),ld=await privateFyDigest(local),r=await privateForYouTransport({scope,action:"read"},sender),aad=new TextEncoder().encode("qol-private-for-you-v1:"+scope);
       let remote=null;
-      if(r.value?.version===2){remote=await scannerDecrypt(scope,{manifest:r.value,chunks:r.chunks},base,"forYou");}else if(r.value){const v=r.value;remote=privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),aad,scannerUn64(v.cipher)))));}
+      if([2,3].includes(r.value?.version)){remote=await scannerDecrypt(scope,{manifest:r.value,chunks:r.chunks},base,"forYou");}else if(r.value){const v=r.value;remote=privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),aad,scannerUn64(v.cipher)))));}
       const rd=await privateFyDigest(remote),decision=privateFyDecision(ld,rd,old.lastDigest||"",old.mode);
       await verify();
       if(decision==="conflict"){await checkpoint({message:"Different local and cloud snapshots. Resolve using manual upload/download; nothing overwritten."});return {ok:true,conflict:true,message:"Private sync conflict; local and cloud data retained."};}
       if(decision==="download"){await checkpoint({pendingDigest:rd,message:"Encrypted snapshot received; awaiting local save."});return {ok:true,download:remote,digest:rd};}
-      if(decision==="upload"){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),cipher=scannerB64(await privateCrypto("encrypt",await scannerDerive(base,salt),iv,aad,new TextEncoder().encode(JSON.stringify(local))));let payload={value:{version:1,salt:scannerB64(salt),iv:scannerB64(iv),cipher}};if(cipher.length>48000){const packed=await scannerEncrypt(scope,local,base,"forYou");payload={value:{...packed.manifest,version:2},chunks:packed.chunks};}await verify();await privateForYouTransport({scope,action:"write",expected:r.value,...payload},sender);}
+      if(decision==="upload"){
+        let payload;
+        const plain=new TextEncoder().encode(JSON.stringify(local));
+        if(r.value?.version===3){
+          const packed=await shardEncrypt(scope,local,base,"forYou",{manifest:r.value,chunks:r.chunks});
+          payload={value:packed.manifest,chunks:packed.chunks};
+        }else if(plain.length>34000){
+          const packed=await scannerEncrypt(scope,local,base,"forYou");
+          payload={value:{...packed.manifest,version:2},chunks:packed.chunks};
+        }else{
+          const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),cipher=scannerB64(await privateCrypto("encrypt",await scannerDerive(base,salt),iv,aad,plain));
+          payload={value:{version:1,salt:scannerB64(salt),iv:scannerB64(iv),cipher}};
+        }
+        await verify();await privateForYouTransport({scope,action:"write",expected:r.value,...payload},sender);
+      }
       await checkpoint({lastDigest:ld,pendingDigest:null,lastSuccessAt:now(),message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."});return {ok:true,message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."};
     }catch(e){await verify().then(()=>checkpoint({message:"Private sync failed; saved snapshots retained."})).catch(()=>{});throw e;}
   }
@@ -3010,7 +3263,7 @@
     return navigator.locks.request("dsq-android-shared-scanner-v1",{ifAvailable:true},lock=>lock?runAndroidScannerSliceOwned():undefined);
   }
   async function runAndroidScannerSliceOwned(){
-    if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36"].includes(String(window.__spicyChatQolBundledVersion)))return;
+    if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))return;
     const DS=window.DragonScriptQoL;
     if(!DS?.readAndroidScanner||DS.state?.settings?.enabled===false||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))return;
     const readKeys=[SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB,SCANNER_LAST_SCAN,"dsqSharedScannerCommandV2"];
@@ -3248,10 +3501,55 @@
   }
 
 
+  async function mutateAndroidBlockedRecords(message) {
+    if(!syncForeground())return {ok:false,error:"foreground-tab-required"};
+    const add=message.type==="DS_BLOCKED_BOT_ADD_RECORDS";
+    if(!Array.isArray(message.ids)||!Array.isArray(message.names)||message.ids.length+message.names.length>10000||
+        !message.ids.every(v=>typeof v==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v))||
+        !message.names.every(v=>typeof v==="string"&&v.trim()&&v.length<=120&&!/[\x00-\x1f]/.test(v)))return {ok:false,error:"invalid-block-selection"};
+    const ids=new Set(message.ids.map(v=>v.toLowerCase())),names=new Set(message.names.map(v=>v.trim().toLowerCase()));
+    const primary="blockedBots",iKey=GRANULAR_PREFIX+"blockedBotIds",nKey=GRANULAR_PREFIX+"blockedBotNames";
+    const keys=[primary,iKey,nKey,INDEX_KEY,LIST_LEDGER_KEY];
+    return retryCloudConflict(async()=>{
+      const data=await storageGet(keys),raw=data[primary];
+      requireListShape(primary,raw,true);
+      for(const k of [iKey,nKey,INDEX_KEY])if(data[k]!==undefined&&!Array.isArray(data[k]))throw Error("Blocked list mirror unavailable");
+      const before={ids:[...new Set([...(raw?.ids||[]),...(data[iKey]||[])])],names:[...new Set([...(raw?.names||[]),...(data[nKey]||[])])],meta:{...(raw?.meta||{})}};
+      const next={...before,ids:add?[...new Set([...before.ids,...ids])]:before.ids.filter(id=>!ids.has(id.toLowerCase())),
+        names:add?[...new Set([...before.names,...names])]:before.names.filter(n=>!names.has(n.trim().toLowerCase())),meta:{...before.meta}};
+      if(add&&cloudObject(message.meta))for(const key of [...ids,...[...names].map(n=>"name:"+n)])if(Object.hasOwn(message.meta,key))next.meta[key]=message.meta[key];
+      if(!add){requireSafeRemovalBatch(primary,before.ids.length+before.names.length,before.ids.length+before.names.length-next.ids.length-next.names.length);
+        for(const key of [...ids,...names,...[...names].map(n=>"name:"+n)])delete next.meta[key];}
+      const index=[...new Set([...(data[INDEX_KEY]||[]),"blockedBotIds","blockedBotNames"])].sort();
+      const expected=Object.fromEntries(keys.map(k=>[k,data[k]??null]));
+      const payload={[primary]:next,[iKey]:next.ids,[nKey]:next.names,[INDEX_KEY]:index};
+      const {prefs}=await getSyncContext();
+      if(prefs.listModes[primary]!=="off"){
+        const ledger=normalizeListLedger(data[LIST_LEDGER_KEY]);
+        const prior=listIds(before,primary),after=listIds(next,primary);
+        // Do not convert missing historical entries to explicit removals.
+        if(data[LIST_LEDGER_KEY]!==undefined&&(!cloudObject(data[LIST_LEDGER_KEY])||data[LIST_LEDGER_KEY].version!==1||["local","cloud","lastIds","dirty"].some(k=>!cloudObject(data[LIST_LEDGER_KEY][k]))))throw Error("Invalid Cloud Sync ledger");
+        if(Array.isArray(ledger.lastIds[primary])&&JSON.stringify(ledger.lastIds[primary])!==JSON.stringify(prior))throw Error("Blocked list and journal disagree; inspect Cloud Sync before editing");
+        if(!Array.isArray(ledger.lastIds[primary]))reconcileListJournal(ledger,primary,prior);
+        const priorSet=new Set(prior),afterSet=new Set(after);
+        ledger.local[primary] ||= {};ledger.dirty[primary] ||= [];
+        for(const [members,enabled] of [[after.filter(v=>!priorSet.has(v)||add&&(ids.has(v)||v.startsWith("name:")&&names.has(v.slice(5)))),1],[prior.filter(v=>!afterSet.has(v)),0]]){
+          for(const id of members){ledger.local[primary][id]=[now(),enabled];const shard=listShard(id);if(!ledger.dirty[primary].includes(shard))ledger.dirty[primary].push(shard);}
+        }
+        ledger.lastIds[primary]=after;payload[LIST_LEDGER_KEY]=ledger;
+      }
+      await compareCloudStorage(expected,payload);
+      const confirmed=await storageGet([primary,iKey,nKey]);
+      if(!equalValue(confirmed[primary],next)||!equalValue(confirmed[iKey],next.ids)||!equalValue(confirmed[nKey],next.names))throw Error("Blocked record write not confirmed");
+      return {ok:true,store:confirmed[primary]};
+    });
+  }
+
   async function handleAndroidSyncMessage(message) {
     const type = String(message?.type || "");
     if (!syncForeground()) return {ok:false,error:'foreground-tab-required'};
-    if (/^DS_QOL_SYNC_(?:SCANNER_|PRIVATE_)/.test(type)&&!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36"].includes(String(window.__spicyChatQolBundledVersion)))return {ok:false,error:"unsupported_version"};
+    if (/^DS_QOL_SYNC_(?:SCANNER_|PRIVATE_)/.test(type)&&!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))return {ok:false,error:"unsupported_version"};
+    if (["DS_BLOCKED_BOT_ADD_RECORDS","DS_BLOCKED_BOT_REMOVE_RECORDS"].includes(type)) return queued(()=>mutateAndroidBlockedRecords(message));
     if (!type.startsWith("DS_QOL_SYNC_")) {
       return { ok: false, error: "unknown_sync_action", message: "Unknown QoL sync action." };
     }
@@ -3274,8 +3572,8 @@
       case "DS_QOL_SYNC_LINK_ACCOUNT": return queued(() => linkAccount(message.code, message.meta || {}, message.initialOptions || {}));
       case "DS_QOL_SYNC_CREATE_LINK_CODE": return queued(() => createLinkCode());
       case "DS_QOL_SYNC_NOW": return queued(() => syncNowInternal({ forceFullRecovery: !!message.forceFullRecovery, explicit: true }));
-      case "DS_QOL_SYNC_UPLOAD": return queued(() => manualUpload());
-      case "DS_QOL_SYNC_DOWNLOAD": return queued(() => manualDownload());
+      case "DS_QOL_SYNC_UPLOAD": return queued(async()=>{try{if(!IS_ANDROID_OPTIONS||!window.confirm("Upload the selected local settings? Conflicting cloud settings may be replaced."))return {ok:false,message:"Upload canceled"};return await manualUpload();}catch(error){return recordFailure(error,"Upload stopped");}});
+      case "DS_QOL_SYNC_DOWNLOAD": return queued(async()=>{try{if(!IS_ANDROID_OPTIONS||!window.confirm("Download selected cloud settings? Conflicting local settings may be replaced."))return {ok:false,message:"Download canceled"};return await manualDownload();}catch(error){return recordFailure(error,"Download stopped");}});
       case "DS_QOL_SYNC_SET_DEVICE_PREFS": return queued(() => setDevicePrefs(message.prefs || {}));
       case "DS_QOL_SYNC_LIST_DEVICES": return queued(() => listDevices());
       case "DS_QOL_SYNC_REVOKE_DEVICE": return queued(() => revokeDevice(message.deviceId));
@@ -3321,7 +3619,6 @@
     let autoTimer = null;
     let autoInFlight = false;
     let autoRecheckPending = false;
-    let lastAutoCheck = 0;
     let lastAutoAttempt = 0;
     let lastAutoSuccess = 0;
     let lastAutoAccount = "";
@@ -3337,74 +3634,98 @@
         runAutomaticSync();
       }, Math.max(1200, delay));
     };
+    // Each category has its own persisted due time. Native scanning runs
+    // after cloud work, outside the sync queue, so it cannot starve it.
+    // App/process suspension defers execution, not the persisted deadline.
     const runAutomaticSync = () => {
       if (!syncForeground()) return;
       if (autoInFlight) { autoRecheckPending = true; return; }
       autoInFlight = true;
-      lastAutoCheck = Date.now();
-      let nextDelay = AUTO_SYNC_FALLBACK_MS;
-      queued(async () => {
-        if (!syncForeground()) return;
-        const { state, auth, prefs } = await getSyncContext();
-        if (!syncForeground()) return;
-        if (lastAutoAccount !== state.accountId) {
-          lastAutoAccount = state.accountId;
-          lastAutoAttempt = 0;
-          lastAutoSuccess = 0;
+      let nextDelay = AUTO_SYNC_FALLBACK_MS, fyScope=null, scanScheduled=false;
+      const delayTo = ms => {nextDelay=Math.min(nextDelay,Math.max(1200,ms));};
+      const dueIn = (at,interval) => Math.max(0, Number(at||0)+interval-Date.now());
+      const cycle=async()=>{
+        await queued(async () => {
+          if (!syncForeground()) return;
+          const {state,auth,prefs}=await getSyncContext();
+          if(!syncForeground())return;
+          if(lastAutoAccount!==state.accountId){lastAutoAccount=state.accountId;lastAutoAttempt=0;lastAutoSuccess=0;}
+          const scan=await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB,SCANNER_SYNC_STATUS,SCANNER_RECEIPT]);
+          const preset=scan[SCANNER_SYNC_CONFIG];
+          scanScheduled=!!(preset&&["producer","both","local"].includes(preset.role)&&scan[SCANNER_SCAN_CONFIG]?.mode!=="disabled");
+          if(scanScheduled)delayTo(5*60000);
+          if(!state.accountId||!auth.token||state.paused||state.automatic===false||!await cloudProviderSelected())return;
+          const backoff=await getCloudBackoff();
+          const backoffRemaining=Math.max(0,Number(backoff.until||0)-Date.now());
+          if(backoffRemaining){delayTo(backoffRemaining);return;}
+          // Ordinary settings/lists remain independent of private sync.
+          try{
+            if(anyListsActive(prefs)){await initializeSelectedLists(prefs);await armAndroidListUpload();}
+            if(prefs.syncIntervalMinutes>0&&(!["off","manual"].includes(prefs.mode)||anyListsActive(prefs))){
+              const interval=prefs.syncIntervalMinutes*60000;
+              lastAutoAttempt=Math.max(lastAutoAttempt,Number(state.lastSyncAttemptAt||0));
+              const remaining=dueIn(Math.max(Number(state.lastSyncAt||0),lastAutoSuccess),interval);
+              const quiet=dueIn(lastAutoAttempt,AUTO_SYNC_QUIET_MS);
+              if(remaining||quiet)delayTo(Math.max(remaining,quiet));
+              else{
+                lastAutoAttempt=Date.now();
+                const result=await syncNowInternal();
+                if(result?.ok)lastAutoSuccess=Date.now();
+                delayTo(result?.ok?interval:AUTO_SYNC_QUIET_MS);
+              }
+            }
+          }catch(error){await recordFailure(error,"Saved-list reconciliation failed").catch(()=>{});delayTo(AUTO_SYNC_QUIET_MS);}
+          if(!syncForeground())return;
+          // Private scanner checks use the last bound device receipt even if
+          // ordinary settings or a quarantined list did not complete.
+          try {
+            const latest=await getSyncContext(),data=await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SYNC_STATUS]);
+            const config=data[SCANNER_SYNC_CONFIG],status=data[SCANNER_SYNC_STATUS];
+            if(scannerConfigMatches(config,latest.state)){
+              const interval=(config.interval||15)*60000;
+              const bound=status?.scope===config.scope&&status?.cloudAccount===config.cloudAccount&&status?.deviceId===config.deviceId;
+              const remain=dueIn(bound?status.lastCheckAt:0,interval);
+              if(remain)delayTo(remain);
+              else{
+                await autoScannerRun().catch(()=>{});
+                const recent=(await storageGet([SCANNER_SYNC_STATUS]))[SCANNER_SYNC_STATUS];
+                delayTo(Math.max(60000,dueIn(recent?.lastCheckAt,interval)));
+              }
+            }
+          }catch(_){delayTo(AUTO_SYNC_QUIET_MS);}
+          try{
+            const scope=scan[SCANNER_RECEIPT]?.key;
+            if(scannerScope(scope)){
+              const key=privateFyConfigKey(scope),consent=privateFyConsentKey(scope),d=await storageGet([key,consent]),c=d[key];
+              if(d[consent]===true&&c?.scope===scope&&c.cloudAccount===state.accountId&&c.deviceId===state.deviceId){
+                const remaining=dueIn(c.lastCheckAt,(c.interval||30)*60000);
+                if(remaining)delayTo(remaining);
+                else{fyScope=scope;delayTo(60000);}
+              }
+            }
+          }catch(_){delayTo(AUTO_SYNC_QUIET_MS);}
+        });
+        // Shared For You uses runtime messages; invoke outside queued().
+        if(fyScope&&syncForeground()){
+          try{
+            await window.DragonScriptQoL?.maybeSyncPrivateForYou?.();
+          }catch(_){}
         }
-        // The local-only scanner does not require a QoL cloud account. All
-        // native work remains inside the visible WebView's existing scheduler.
-        const scanBefore=(await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB]));
-        const scanPreset=scanBefore[SCANNER_SYNC_CONFIG];
-        const scanScheduled=scanPreset&&["producer","both","local"].includes(scanPreset.role)&&scanBefore[SCANNER_SCAN_CONFIG]?.mode!=="disabled";
-        let scanDelay=scanScheduled?5*60000:Infinity;
-        nextDelay=Math.min(nextDelay,scanDelay);
-        try { if(scanScheduled){
-          await runAndroidScannerSlice();
-          const job=(await storageGet([SCANNER_JOB]))[SCANNER_JOB];
-          if(job?.key===scanPreset.scope&&["queued","running","waiting"].includes(job.phase))scanDelay=Math.max(15000,Math.min(60000,(job.retryAt||0)-Date.now()));
-          nextDelay=Math.min(nextDelay,scanDelay);
-        }} catch (_) {}
-        if (!syncForeground() || !state.accountId || !auth.token || state.paused || state.automatic === false) return;
-        const scanner=(await storageGet([SCANNER_SYNC_CONFIG,SCANNER_SYNC_STATUS]));
-        const config=scanner[SCANNER_SYNC_CONFIG];
-        let scannerRemaining=Infinity;
-        if(scannerConfigMatches(config,state)){
-          await autoScannerRun().catch(()=>{});
-          const recent=(await storageGet([SCANNER_SYNC_STATUS]))[SCANNER_SYNC_STATUS];
-          scannerRemaining=Math.max(60000,(config.interval||15)*60000-(Date.now()-(recent?.lastCheckAt||Date.now())));
+        // No native scan on receiver/off, and no scan in a suspended renderer.
+        if(scanScheduled&&syncForeground()){
+          try{
+            await runAndroidScannerSlice();
+            const data=await storageGet([SCANNER_JOB,SCANNER_SYNC_CONFIG]),job=data[SCANNER_JOB],preset=data[SCANNER_SYNC_CONFIG];
+            if(job?.key===preset?.scope&&["queued","running","waiting"].includes(job.phase))delayTo(Math.max(15000,Math.min(60000,(job.retryAt||0)-Date.now())));
+          }catch(_){}
         }
-        try {
-        if(anyListsActive(prefs)){try{await initializeSelectedLists(prefs);}catch(error){await recordFailure(error,"Saved-list reconciliation failed");return;}}
-        await armAndroidListUpload();
-        if (prefs.syncIntervalMinutes===0) { nextDelay=AUTO_SYNC_FALLBACK_MS; return; }
-        if (["off", "manual"].includes(prefs.mode) && !anyListsActive(prefs)) return;
-        const interval = prefs.syncIntervalMinutes * 60_000;
-        const nowMs = Date.now();
-        const backoff = await getCloudBackoff();
-        if(Number(backoff.until||0)>nowMs){nextDelay=Number(backoff.until)-nowMs;return;}
-        lastAutoAttempt=Math.max(lastAutoAttempt,Number(state.lastSyncAttemptAt||0));
-        const last = Math.max(Number(state.lastSyncAt || 0), lastAutoSuccess);
-        const remaining = last > 0 ? interval - Math.max(0, nowMs - last) : 0;
-        if (remaining > 0) { nextDelay = remaining; return; }
-        const quietRemaining = lastAutoAttempt > 0
-          ? AUTO_SYNC_QUIET_MS - Math.max(0, nowMs - lastAutoAttempt) : 0;
-        if (quietRemaining > 0) { nextDelay = quietRemaining; return; }
-        lastAutoAttempt = nowMs;
-        const result = await syncNowInternal();
-        if (result?.ok) {
-          lastAutoSuccess = Date.now();
-          nextDelay = interval;
-        }
-        } finally { nextDelay=Math.min(nextDelay,scannerRemaining,scanDelay); }
-      }).catch(() => {}).finally(() => {
-        autoInFlight = false;
-        const recheck = autoRecheckPending;
-        autoRecheckPending = false;
-        armAutomaticSync(recheck ? 1200 : nextDelay);
-        // Run the shared private For You reconciler outside the sync queue,
-        // otherwise its runtime messages would wait on their own caller.
-        if(syncForeground())void window.DragonScriptQoL?.maybeSyncPrivateForYou?.().catch(()=>{});
+      };
+      // The active document owns automatic work across route/tab handoffs.
+      // Shared storage is authoritative; do not create helper WebViews.
+      Promise.resolve().then(cycle).catch(()=>{delayTo(AUTO_SYNC_QUIET_MS);}).finally(() => {
+        autoInFlight=false;
+        const recheck=autoRecheckPending;autoRecheckPending=false;
+        armAutomaticSync(recheck?1200:nextDelay);
       });
     };
     // Called once when native Options closes/refreshes state. Re-read only
@@ -3424,7 +3745,7 @@
       // A 90-second list-settle timer may have fired while backgrounded.
       // Resume that pending list publish, but do not duplicate the user edit.
       armAndroidListUpload().catch(() => {});
-      armAutomaticSync(Math.max(1200, AUTO_SYNC_QUIET_MS - (Date.now() - lastAutoCheck)));
+      armAutomaticSync(1200);
     };
     document.addEventListener("visibilitychange", onSyncVisibility, {passive:true});
     window.addEventListener("ds-android-tab-lifecycle-v1", onSyncVisibility, {passive:true});
