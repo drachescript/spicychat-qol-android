@@ -145,7 +145,7 @@ class _AndroidTabHostState extends State<AndroidTabHost> with WidgetsBindingObse
       now: _now, pressureUntil: _pressureUntil);
   String get summary => 'liveViews=${_slots.length}; budget=$_capacity; '
       'mode=${_tabs.liveMode.name}; created=$_created; reused=$_reused; '
-      'slept=$_slept; memoryPressure=$_pressureEvents; rendererExits=$_rendererExits';
+      'slept=$_slept; memoryPressure=$_pressureEvents; rendererExits=$_rendererExits; scope=host-session';
 
   @override
   void didChangeDependencies() {

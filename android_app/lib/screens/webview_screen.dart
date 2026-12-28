@@ -3776,14 +3776,31 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final controller = _webController;
     final nav = _navigationSequence;
     if (controller == null || _rendererExitBlocksCurrentWebView) return true;
+    if (!mounted) return false;
+    final settings = context.read<SettingsService>();
     try {
+      bool current() => mounted && controller == _webController &&
+          nav == _navigationSequence && !_rendererExitBlocksCurrentWebView;
       final value = await controller.evaluateJavascript(source: '''(() => {
-        if ($paused && window.__dsAndroidSyncBusy?.() === true) return false;
         window.__dsAndroidOptionsSyncPaused = $paused;
         window.dispatchEvent(new CustomEvent('ds-android-options-sync-v1'));
         return true;
       })()''').timeout(const Duration(seconds: 3));
-      return value == true && mounted && controller == _webController && nav == _navigationSequence;
+      if (value != true || !current()) return false;
+      if (!paused) return true;
+      // Fence admissions first, then let already admitted work settle.
+      final deadline = Stopwatch()..start();
+      while (current() && deadline.elapsed < const Duration(seconds: 20)) {
+        final busy = await controller.evaluateJavascript(
+          source: 'window.__dsAndroidSyncBusy?.() === true',
+        ).timeout(const Duration(seconds: 3));
+        if (busy == false) {
+          await settings.drainAndroidTabWrites().timeout(const Duration(seconds: 5));
+          return current();
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      return false;
     } catch (_) { return false; }
   }
 
@@ -3843,6 +3860,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         );
       } finally {
         _optionsPageOpen = false;
+        if (mounted) context.read<SettingsService>().releaseAndroidOptionsProjectionCache();
         await _pauseMainSyncForOptions(false);
         _AndroidOptionsRouteGate.release();
       }

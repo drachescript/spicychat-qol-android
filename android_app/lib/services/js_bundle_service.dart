@@ -319,6 +319,18 @@ class JsBundleService extends ChangeNotifier {
 
   static String _androidDesktopOnlySource(String path, String source) {
     final file = path.replaceAll('\\', '/');
+    // The modern account sync panel owns device rules, including Off.
+    // Avoid mounting the obsolete duplicate dropdown for this reviewed source.
+    if (file.endsWith('/feature-registry.js')) {
+      final bytes = utf8.encode(source);
+      final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
+      if (blob == '4fd7a04d3621a59d94700118841a4a0d26f6b182') {
+      return source.replaceFirst(
+        'if (!linked || document.getElementById("accountSyncMode")) return;',
+        'if (!linked || document.getElementById("accountSyncSettingsMode") || document.getElementById("accountSyncMode")) return;',
+      );
+      }
+    }
     if (file.endsWith('/options-archive-sync.js')) {
       // Android's host policy applies to both bundled and downloaded assets.
       // Never send merged definition text or historical revisions as public
