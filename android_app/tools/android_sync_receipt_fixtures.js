@@ -37,6 +37,22 @@ async function run(file){
  c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[id],names:[]};
  await assert.rejects(vm.runInContext("mutateAndroidBlockedRecords(msg)",c),/not confirmed/);
  values.ledger=saved;dropLedger=false;
+ if(file.includes("options-bridge")){
+   const responses=[];let calls=0;
+   const probeContext=vm.createContext({window:{__spicyChatQolBundledVersion:"0.3.37"},
+     sendAndroidMainTabMessage:async()=>{calls++;return responses.shift();},
+     normalizePageDiagnostics:v=>v,androidDiagnosticFailure:()=>"unavailable"});
+   vm.runInContext(slice("  async function queryAndroidPageDiagnosticsWithRetry()","  function partialAndroidPageDiagnostics"),probeContext);
+   responses.push(null);
+   assert.equal((await vm.runInContext("queryAndroidPageDiagnosticsWithRetry()",probeContext)).fullAttempted,false);
+   assert.equal(calls,1);
+   responses.push({ok:true,sampleKind:"lightweight-no-dom",runtimeReady:false});
+   assert.equal((await vm.runInContext("queryAndroidPageDiagnosticsWithRetry()",probeContext)).fullAttempted,false);
+   assert.equal(calls,2);
+   responses.push({ok:true,sampleKind:"lightweight-no-dom",runtimeReady:true},{ok:true});
+   const full=await vm.runInContext("queryAndroidPageDiagnosticsWithRetry()",probeContext);
+   assert.equal(full.fullAttempted,true);assert.equal(full.full.ok,true);assert.equal(calls,4);
+ }
  console.log("PASS v0.3.37 explicit block mutations, failed write and local-only receipt/quarantine: "+file);
 }
 (async()=>{for(const path of process.argv.slice(2))await run(path)})().catch(e=>{console.error(e);process.exitCode=1;});
