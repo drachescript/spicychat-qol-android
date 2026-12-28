@@ -113,6 +113,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Release handoff fixtures failed" }
           python -m unittest discover -s tools -p test_release_event.py -v
           if ($LASTEXITCODE -ne 0) { throw "Release event fixtures failed" }
+          python -m unittest discover -s tools -p test_development_release.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Development release fixtures failed" }
 
       - name: Verify native model and export compatibility
         shell: pwsh
