@@ -138,6 +138,16 @@ jobs:
             }
           }
 
+          # A canceled hotfix may leave an immutable staged APK but no pointer.
+          # Reserve every staged code rather than reusing it on a retry.
+          if ($releaseExists) {
+            foreach ($asset in $release.assets) {
+              if ($asset.name -match "^SpicyChat-QOL-Android-$([regex]::Escape($tag))-build-([1-9][0-9]*)-[a-f0-9]{16}\.apk$") {
+                $publishedCode = [Math]::Max($publishedCode, [int]$Matches[1])
+              }
+            }
+          }
+
           $escapedVersion = [regex]::Escape($version)
           $summaryRequestsHotfix =
             $commitSummary -match "^v?$escapedVersion(?:$|[\s:_-])"
@@ -579,108 +589,61 @@ jobs:
           $repo = $env:GITHUB_REPOSITORY
           $tag = $env:ANDROID_TAG
 
-          $currentApk = "SpicyChat-QOL-Android-$tag.apk"
+          $canonicalApk = "SpicyChat-QOL-Android-$tag.apk"
+          $code = [int]$env:ANDROID_VERSION_CODE
+          $hash = (Get-FileHash -LiteralPath "output/$canonicalApk" -Algorithm SHA256).Hash.ToLowerInvariant()
+          # Immutable APK names keep both existing links and previously published
+          # manifests valid across interruptions and retries. Never clobber APKs.
+          $currentApk = "SpicyChat-QOL-Android-$tag-build-$code-$($hash.Substring(0,16)).apk"
           $currentSha = "$currentApk.sha256"
-          $oldApk = "SpicyChat-QOL-Android-${tag}_old.apk"
-          $oldSha = "$oldApk.sha256"
+          $dir = Join-Path $env:RUNNER_TEMP "android-hotfix-assets"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item -LiteralPath "output/$canonicalApk" -Destination "$dir/$currentApk"
+          [IO.File]::WriteAllText("$dir/$currentSha", "$hash  $currentApk`n", [Text.Encoding]::ASCII)
 
-          $release = gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $null -eq $release) {
-            throw "Could not read existing release $tag."
+          function Get-ReleaseAssets {
+            $release = gh api "repos/$repo/releases/tags/$tag" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0 -or $null -eq $release) { throw "Could not read existing release $tag." }
+            return $release.assets
           }
-
-          function Find-Asset([string]$Name) {
-            return @($release.assets | Where-Object {
-              $_.name -eq $Name
-            }) | Select-Object -First 1
-          }
-
-          # Keep only one previous APK. Delete any older _old copy first.
-          foreach ($oldName in @($oldApk, $oldSha)) {
-            $existingOld = Find-Asset $oldName
-            if ($null -ne $existingOld) {
-              Write-Host "Deleting previous rotated asset: $oldName"
-              gh api `
-                --method DELETE `
-                "repos/$repo/releases/assets/$($existingOld.id)"
-              if ($LASTEXITCODE -ne 0) {
-                throw "Could not delete previous rotated asset $oldName."
-              }
+          function Publish-VerifiedAsset([string]$Name) {
+            $path = Join-Path $dir $Name
+            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            $length = (Get-Item -LiteralPath $path).Length
+            $existing = @(Get-ReleaseAssets | Where-Object { $_.name -eq $Name })
+            if ($existing.Count -eq 0) {
+              gh release upload $tag --repo $repo $path
+              if ($LASTEXITCODE -ne 0) { throw "Could not upload immutable release asset." }
+            }
+            $assets = @(Get-ReleaseAssets | Where-Object { $_.name -eq $Name })
+            if ($assets.Count -ne 1 -or $assets[0].state -ne "uploaded" -or
+                $assets[0].size -ne $length -or $assets[0].digest -ne "sha256:$digest") {
+              throw "Immutable release asset verification failed."
             }
           }
 
-          # Rename the currently published APK in place so its existing GitHub
-          # download count/history stays attached to the previous build.
-          $publishedApk = Find-Asset $currentApk
-          if ($null -eq $publishedApk) {
-            throw "Existing release does not contain $currentApk."
+          Publish-VerifiedAsset $currentApk
+          Publish-VerifiedAsset $currentSha
+
+          # Publish the update pointer only after the signed, previously verified
+          # APK and checksum are available. Older APKs and their URLs remain.
+          $metadata = Get-Content -LiteralPath "output/update.json" -Raw | ConvertFrom-Json
+          $metadata.apkFile = $currentApk
+          $metadata.apkUrl = "https://github.com/$repo/releases/download/$tag/$currentApk"
+          if ($metadata.sha256 -ne $hash -or [int]$metadata.versionCode -ne $code) {
+            throw "Hotfix update pointer does not match the verified APK."
           }
-
-          Write-Host "Rotating current APK:"
-          Write-Host "  $currentApk"
-          Write-Host "  -> $oldApk"
-
-          gh api `
-            --method PATCH `
-            "repos/$repo/releases/assets/$($publishedApk.id)" `
-            -f "name=$oldApk" | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not rename the previous APK asset."
-          }
-
-          # The old checksum file names the old current filename internally, so
-          # replace it with a freshly generated checksum for the rotated name.
-          $publishedSha = Find-Asset $currentSha
-          if ($null -ne $publishedSha) {
-            gh api `
-              --method DELETE `
-              "repos/$repo/releases/assets/$($publishedSha.id)"
-            if ($LASTEXITCODE -ne 0) {
-              throw "Could not delete previous checksum asset."
-            }
-          }
-
-          $previousDir = Join-Path $env:RUNNER_TEMP "previous-android-apk"
-          New-Item -ItemType Directory -Path $previousDir -Force | Out-Null
-
-          gh release download $tag `
-            --repo $repo `
-            --pattern $oldApk `
-            --dir $previousDir
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not download rotated previous APK to regenerate its checksum."
-          }
-
-          $oldApkPath = Join-Path $previousDir $oldApk
-          $oldShaPath = Join-Path $previousDir $oldSha
-          $oldHash = (Get-FileHash -LiteralPath $oldApkPath -Algorithm SHA256).
-            Hash.ToLowerInvariant()
-
-          [System.IO.File]::WriteAllText(
-            $oldShaPath,
-            "$oldHash  $oldApk`r`n",
-            [System.Text.Encoding]::ASCII
-          )
-
-          gh release upload $tag `
-            --repo $repo `
-            $oldShaPath
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not upload checksum for rotated previous APK."
-          }
-
-          # Replace all current release metadata/assets with the newly built
-          # same-visible-version APK. --clobber is deliberate here.
-          gh release upload $tag `
-            --repo $repo `
-            --clobber `
-            "output/$currentApk" `
-            "output/$currentSha" `
-            "output/SHA256SUMS.txt" `
-            "output/update.json" `
-            "output/current-version.txt"
-          if ($LASTEXITCODE -ne 0) {
-            throw "Could not upload same-version hotfix assets."
+          [IO.File]::WriteAllText("$dir/update.json", ($metadata | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
+          [IO.File]::WriteAllText("$dir/SHA256SUMS.txt", "$hash  $currentApk`n", [Text.Encoding]::ASCII)
+          Copy-Item -LiteralPath "output/current-version.txt" -Destination "$dir/current-version.txt"
+          gh release upload $tag --repo $repo --clobber "$dir/SHA256SUMS.txt" "$dir/current-version.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Could not update hotfix checksum metadata." }
+          gh release upload $tag --repo $repo --clobber "$dir/update.json"
+          if ($LASTEXITCODE -ne 0) { throw "Could not publish hotfix update pointer; existing APKs remain available." }
+          $pointer = @(Get-ReleaseAssets | Where-Object { $_.name -eq "update.json" })
+          $pointerDigest = (Get-FileHash -LiteralPath "$dir/update.json" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($pointer.Count -ne 1 -or $pointer[0].digest -ne "sha256:$pointerDigest") {
+            throw "Hotfix pointer verification failed; existing APKs retained."
           }
 
           # Preserve the generated changelog and append provenance for the APK
@@ -691,7 +654,7 @@ jobs:
 
           $body = [string]$releaseAfter.body
           $shortSha = $env:RELEASE_SHA.Substring(0, 7)
-          $entry = "- Android build $env:ANDROID_VERSION_CODE from commit ``$shortSha``"
+          $entry = "- Android build $env:ANDROID_VERSION_CODE from commit ``$shortSha`` — [verified APK](https://github.com/$repo/releases/download/$tag/$currentApk)"
 
           if (-not $body.Contains($entry)) {
             $header = "### Same-version Android hotfix builds"
@@ -725,7 +688,7 @@ jobs:
           Write-Host "Same-version hotfix published." -ForegroundColor Green
           Write-Host "Visible version: $tag"
           Write-Host "New versionCode: $env:ANDROID_VERSION_CODE"
-          Write-Host "Previous APK:     $oldApk"
+          Write-Host "Previous APKs retained (including original canonical asset)."
           Write-Host "Current APK:      $currentApk"
 
       - name: Remove signing material

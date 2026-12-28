@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 1,
+  "registryRevision": 1,
+  "maintainer": "DragonScript/DragonGRaf",
+  "extensions": [
+    {
+      "id": "dragonscript.qol",
+      "name": "DragonScript SpicyChat QoL",
+      "description": "Quality-of-life features, customization and productivity tools for SpicyChat.",
+      "repository": "drachescript/spicychat-qol-extension",
+      "repositoryId": 1293013876,
+      "sourceUrl": "https://github.com/drachescript/spicychat-qol-extension",
+      "support": "official",
+      "status": "planned",
+      "optional": true,
+      "installationChannels": [
+        "stable"
+      ],
+      "updateChannels": [
+        "stable"
+      ],
+      "androidHostCompatibility": {
+        "validatedHostApis": [],
+        "minimumAndroidSdk": null
+      }
+    },
+    {
+      "id": "onyxmizuna.toolkit",
+      "name": "S.AI Toolkit",
+      "description": "Collaborator-maintained SpicyChat toolkit offering additional chat and workflow features.",
+      "repository": "onyxmizuna/sai-toolkit",
+      "repositoryId": 1091065264,
+      "sourceUrl": "https://github.com/OnyxMizuna/SAI-Toolkit",
+      "support": "approved-collaborator",
+      "status": "planned",
+      "optional": true,
+      "installationChannels": [
+        "stable"
+      ],
+      "updateChannels": [
+        "stable"
+      ],
+      "androidHostCompatibility": {
+        "validatedHostApis": [],
+        "minimumAndroidSdk": null
+      }
+    }
+  ]
+}
