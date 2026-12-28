@@ -3560,6 +3560,25 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final controller = _webController;
     final diagnosticType = message is Map
         ? (message['type'] ?? '').toString() : '';
+    if (diagnosticType == 'DS_GET_SPICYCHAT_TAB_SUMMARY') {
+      // Native inventory is independent of renderer readiness. Never query
+      // hidden pages or expose URLs, titles, drafts, or account identifiers.
+      final host = widget._host;
+      if (!mounted || host == null || !host._attached) {
+        return <String, dynamic>{'ok': false, 'error': 'tab-inventory-unavailable'};
+      }
+      final total = host._tabs.enabled ? host._tabs.tabs.length : 1;
+      final loaded = host._slots.where((slot) {
+        final state = slot.key.currentState;
+        return slot.valid && state != null && state.mounted &&
+            state._webController != null && !state._rendererExitBlocksCurrentWebView;
+      }).map((slot) => slot.tabId).toSet().length.clamp(0, total).toInt();
+      return <String, dynamic>{'ok': true, 'summary': <String, dynamic>{
+        'totalSpicyTabs': total, 'loadedNormal': loaded,
+        'discardedNormal': total - loaded, 'workerTabs': 0, 'loadedWorkers': 0,
+        'source': 'android-native-tab-host',
+      }};
+    }
     final isDiagnostic = diagnosticType == 'DS_GET_PAGE_DIAGNOSTICS' ||
         diagnosticType == 'DS_GET_PAGE_DIAGNOSTICS_LIGHT';
     if (controller == null || _rendererExitBlocksCurrentWebView) {
@@ -7567,7 +7586,7 @@ $source
         'webViewsCreated=$_nativeWebViewsCreated; '
         'rendererExits=$_nativeRendererExits; '
         'backgroundRendererExits=$_nativeBackgroundRendererExits; '
-        'confirmedCrashes=$_nativeConfirmedCrashes; counterScope=webview-renderer-only; '
+        'confirmedCrashes=$_nativeConfirmedCrashes; counterScope=webview-instance-session; '
         'liveTabPool=${widget._host?.summary ?? "legacy"}; '
         'startupFallbackAttempts=$_startupFallbackAttempts; startupFallbackVerified=$_startupFallbackVerified; '
         'startupDocumentRecoveries=$_startupDocumentRecoveries; startupDeferredBusy=$_startupDeferredBusy; startupStage=$_lastStartupStage; startupNativeAdmissionRetries=$_startupNativeAdmissionRetries; '

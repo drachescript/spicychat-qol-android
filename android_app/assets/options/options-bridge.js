@@ -372,12 +372,12 @@
       (Number(version[1]) > 0 || Number(version[2]) > 2 ||
         (Number(version[2]) === 2 && Number(version[3]) >= 72));
     if (!lightweight && supportsLight) {
-      return { full: null, lightweight: null,
+      return { full: null, lightweight: null, fullAttempted: false,
         status: "light-probe-unreachable",
         error: androidDiagnosticFailure(rawLight) };
     }
     if (lightweight && !lightweight.runtimeReady) {
-      return { full: null, lightweight, status: "runtime-initializing" };
+      return { full: null, lightweight, fullAttempted: false, status: "runtime-initializing" };
     }
 
     const rawFull = await sendAndroidMainTabMessage({
@@ -386,10 +386,10 @@
     const full = normalizePageDiagnostics(rawFull);
     if (full?.ok === true && full.androidPartialDiagnostics !== true &&
         full.sampleKind !== "lightweight-no-dom") {
-      return { full, lightweight, status: "full-runtime-snapshot" };
+      return { full, lightweight, fullAttempted: true, status: "full-runtime-snapshot" };
     }
     return {
-      full: null, lightweight,
+      full: null, lightweight, fullAttempted: true,
       status: lightweight ? "full-snapshot-unreachable" : "legacy-runtime-unreachable",
       error: androidDiagnosticFailure(rawFull)
     };
@@ -465,6 +465,17 @@
             runtimeAvailable: !!liveDiagnostics,
             runtimeError: result?.error || "",
             runtimeProbeAvailable: !!result?.lightweight,
+            // Shared support formatting expects a probe object. Android
+            // performs one native relay, not a desktop browser-tab ping.
+            probe: {
+              tabsFound: 1, tabsPinged: 0, pingsAnswered: 0,
+              lightProbesAttempted: 1, lightProbesAnswered: result?.lightweight ? 1 : 0,
+              lightRuntimeAnswered: !!result?.lightweight,
+              snapshotsAttempted: result?.fullAttempted ? 1 : 0,
+              snapshotsAnswered: liveDiagnostics ? 1 : 0,
+              sampledPausedTabs: result?.lightweight?.paused ? 1 : 0,
+              source: "android-native-relay"
+            },
             runtimeStatus: result?.status || "snapshot-unavailable",
             runtimeProbeReady: result?.lightweight?.runtimeReady ?? null,
             runtimeProbePaused: result?.lightweight?.paused ?? null,
