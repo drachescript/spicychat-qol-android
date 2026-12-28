@@ -137,8 +137,9 @@
   }
   window.__dsAndroidCloudCompareSet = async (expected,payload) => {
     const raw = await call("optionsCompareCloudStorage", JSON.stringify(expected), JSON.stringify(payload));
-    const result = checkedStorageReply(raw);
-    if (result?.ok !== true) throw Object.assign(Error(result?.error || "cloud-list-write-unconfirmed"),{code:result?.error || "cloud-list-write-unconfirmed"});
+    // Preserve the typed native conflict/quarantine result for the sync retry policy.
+    const result = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (result?.ok !== true || result.__dsAndroidStorageError === true) throw Object.assign(Error(result?.error || "cloud-list-write-unconfirmed"),{code:result?.error || "cloud-list-write-unconfirmed"});
     emitStorageChanges(result.changes);
     return true;
   };
@@ -371,12 +372,12 @@
       (Number(version[1]) > 0 || Number(version[2]) > 2 ||
         (Number(version[2]) === 2 && Number(version[3]) >= 72));
     if (!lightweight && supportsLight) {
-      return { full: null, lightweight: null,
+      return { full: null, lightweight: null, fullAttempted: false,
         status: "light-probe-unreachable",
         error: androidDiagnosticFailure(rawLight) };
     }
     if (lightweight && !lightweight.runtimeReady) {
-      return { full: null, lightweight, status: "runtime-initializing" };
+      return { full: null, lightweight, fullAttempted: false, status: "runtime-initializing" };
     }
 
     const rawFull = await sendAndroidMainTabMessage({
@@ -385,10 +386,10 @@
     const full = normalizePageDiagnostics(rawFull);
     if (full?.ok === true && full.androidPartialDiagnostics !== true &&
         full.sampleKind !== "lightweight-no-dom") {
-      return { full, lightweight, status: "full-runtime-snapshot" };
+      return { full, lightweight, fullAttempted: true, status: "full-runtime-snapshot" };
     }
     return {
-      full: null, lightweight,
+      full: null, lightweight, fullAttempted: true,
       status: lightweight ? "full-snapshot-unreachable" : "legacy-runtime-unreachable",
       error: androidDiagnosticFailure(rawFull)
     };
@@ -464,6 +465,17 @@
             runtimeAvailable: !!liveDiagnostics,
             runtimeError: result?.error || "",
             runtimeProbeAvailable: !!result?.lightweight,
+            // Shared support formatting expects a probe object. Android
+            // performs one native relay, not a desktop browser-tab ping.
+            probe: {
+              tabsFound: 1, tabsPinged: 0, pingsAnswered: 0,
+              lightProbesAttempted: 1, lightProbesAnswered: result?.lightweight ? 1 : 0,
+              lightRuntimeAnswered: !!result?.lightweight,
+              snapshotsAttempted: result?.fullAttempted ? 1 : 0,
+              snapshotsAnswered: liveDiagnostics ? 1 : 0,
+              sampledPausedTabs: result?.lightweight?.paused ? 1 : 0,
+              source: "android-native-relay"
+            },
             runtimeStatus: result?.status || "snapshot-unavailable",
             runtimeProbeReady: result?.lightweight?.runtimeReady ?? null,
             runtimeProbePaused: result?.lightweight?.paused ?? null,
@@ -1367,7 +1379,9 @@
 
   async function saveDevicePrefs(value) {
     const next = normalizeDevicePrefs(value);
-    await storageSet({ [DEVICE_PREFS_KEY]: next });
+    if (!await storageSet({ [DEVICE_PREFS_KEY]: next })) throw Error("Could not save sync device rules");
+    const saved = await storageGet([DEVICE_PREFS_KEY]);
+    if (!equalValue(saved[DEVICE_PREFS_KEY],next)) throw Error("Sync device rules write not confirmed");
     return next;
   }
 
@@ -2072,6 +2086,7 @@
         if (removed.length) await rememberRemoteUnblocks(removed);
       } catch (error) {
         expectedListWrites.delete(scope);
+        if(error?.code==="cloud-list-quarantined")throw Object.assign(Error("Native "+scope+" removal quarantine; local data retained"),{listQuarantine:scope});
         throw error;
       }
       } catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);}
@@ -3430,22 +3445,32 @@
       const payload={[primary]:next,[iKey]:next.ids,[nKey]:next.names,[INDEX_KEY]:index};
       const {prefs}=await getSyncContext();
       if(prefs.listModes[primary]!=="off"){
-        const ledger=normalizeListLedger(data[LIST_LEDGER_KEY]);
+        const ledger=normalizeListLedger(data[LIST_LEDGER_KEY] === undefined ? undefined : JSON.parse(JSON.stringify(data[LIST_LEDGER_KEY])));
         const prior=listIds(before,primary),after=listIds(next,primary);
         // Do not convert missing historical entries to explicit removals.
         if(data[LIST_LEDGER_KEY]!==undefined&&(!cloudObject(data[LIST_LEDGER_KEY])||data[LIST_LEDGER_KEY].version!==1||["local","cloud","lastIds","dirty"].some(k=>!cloudObject(data[LIST_LEDGER_KEY][k]))))throw Error("Invalid Cloud Sync ledger");
-        if(Array.isArray(ledger.lastIds[primary])&&JSON.stringify(ledger.lastIds[primary])!==JSON.stringify(prior))throw Error("Blocked list and journal disagree; inspect Cloud Sync before editing");
+        // A quarantined historical discrepancy must not prevent an explicit
+        // local edit. Keep unresolved baseline members; never infer removals.
+        if (ledger.lastIds[primary] !== undefined && (!Array.isArray(ledger.lastIds[primary]) ||
+          !ledger.lastIds[primary].every(validListMember))) throw Error("Invalid blocked journal baseline");
+        if (ledger.local[primary] !== undefined && !cloudObject(ledger.local[primary])) throw Error("Invalid blocked operations");
+        if (ledger.dirty[primary] !== undefined && !Array.isArray(ledger.dirty[primary])) throw Error("Invalid blocked journal shards");
         if(!Array.isArray(ledger.lastIds[primary]))reconcileListJournal(ledger,primary,prior);
         const priorSet=new Set(prior),afterSet=new Set(after);
+        const baseline=new Set(ledger.lastIds[primary]);
         ledger.local[primary] ||= {};ledger.dirty[primary] ||= [];
         for(const [members,enabled] of [[after.filter(v=>!priorSet.has(v)||add&&(ids.has(v)||v.startsWith("name:")&&names.has(v.slice(5)))),1],[prior.filter(v=>!afterSet.has(v)),0]]){
-          for(const id of members){ledger.local[primary][id]=[now(),enabled];const shard=listShard(id);if(!ledger.dirty[primary].includes(shard))ledger.dirty[primary].push(shard);}
+          for(const id of members){
+            ledger.local[primary][id]=[now(),enabled];
+            if(enabled)baseline.add(id);else baseline.delete(id);
+            const shard=listShard(id);if(!ledger.dirty[primary].includes(shard))ledger.dirty[primary].push(shard);
+          }
         }
-        ledger.lastIds[primary]=after;payload[LIST_LEDGER_KEY]=ledger;
+        ledger.lastIds[primary]=[...baseline].sort();payload[LIST_LEDGER_KEY]=ledger;
       }
       await compareCloudStorage(expected,payload);
-      const confirmed=await storageGet([primary,iKey,nKey]);
-      if(!equalValue(confirmed[primary],next)||!equalValue(confirmed[iKey],next.ids)||!equalValue(confirmed[nKey],next.names))throw Error("Blocked record write not confirmed");
+      const confirmed=await storageGet(Object.keys(payload));
+      if(!Object.entries(payload).every(([key,value])=>equalValue(confirmed[key],value)))throw Error("Blocked record write not confirmed");
       return {ok:true,store:confirmed[primary]};
     });
   }

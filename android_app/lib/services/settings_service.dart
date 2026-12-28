@@ -364,11 +364,15 @@ class SettingsService extends ChangeNotifier {
       _nativeByteCounts.clear();
     }
   }
+  void releaseAndroidOptionsProjectionCache() {
+    _projectionReuse.clear();
+    _evictScannerRawCache();
+  }
   bool get _canReuseProjection => _androidProjectionForeground &&
       _projectionClock.elapsedMilliseconds >= _projectionPressureUntil;
 
   final _readFlights = AndroidProjectionFlights<({String response, int queueMs,
-      int workerMs, int dispatchMs})>();
+      int workerMs, int dispatchMs, int keyCount, int snapshotMs})>();
   final Stopwatch _projectionClock = Stopwatch()..start();
   int _projectionPressureUntil = 0;
   final _androidLedgerReplies = <String,int>{};
@@ -1243,61 +1247,70 @@ class SettingsService extends ChangeNotifier {
       throw const FormatException('Invalid storage key selection');
     }
     final keyList = (requested ?? _authoritativeKeys()).toSet().toList()..sort();
-    final raw = <String, Object?>{};
-    final defaults = <String, dynamic>{};
-    var chars = 0;
-    for (final key in keyList) {
-      final value = await _readStorageRaw(key);
-      if (!current()) throw const AndroidReadCanceled('storage-changed');
-      if (value != null) {
-        raw[key] = value;
-        if (value is String) chars += value.length;
-      } else if (keys is Map && keys.containsKey(key)) {
-        defaults[key] = keys[key];
-      }
-    }
-    final input = <String, dynamic>{'raw': raw, 'defaults': defaults};
-    final snapshotEndMs = clock.elapsedMilliseconds;
-    final snapshotMs = snapshotEndMs - mutationWaitMs;
-    if (chars < 128 * 1024 && defaults.isEmpty) {
-      final result = projectNativeStorageTimed(input);
-      if (!current()) throw const AndroidReadCanceled('storage-changed');
-      return (response: result.response, keyCount: raw.length, mutationWaitMs: mutationWaitMs, snapshotMs: snapshotMs,
-          queueMs: 0, workerMs: result.workerMs, dispatchMs: 0, sharedProjection: false);
-    }
-    // Default-value objects may differ even with the same keys. Do not share
-    // those requests or stringify their potentially large defaults for a key.
     final flightKey = keys is Map ? null : '$revision:local:${jsonEncode(keyList)}';
     final reuseEpoch = _projectionReuse.epoch;
     final cached = flightKey != null && keys != null && _canReuseProjection ? _projectionReuse.lookup(flightKey) : null;
     if (cached != null) {
       if (!current()) throw const AndroidReadCanceled('storage-changed');
-      return (response: cached, keyCount: raw.length, mutationWaitMs: mutationWaitMs, snapshotMs: snapshotMs,
+      return (response: cached, keyCount: -1, mutationWaitMs: mutationWaitMs, snapshotMs: 0,
           queueMs: 0, workerMs: 0, dispatchMs: 0, sharedProjection: true);
+    }
+    Future<({Map<String,dynamic> input, int chars, int count})> snapshot(bool Function() wanted) async {
+      final raw = <String, Object?>{};
+      final defaults = <String, dynamic>{};
+      var chars = 0;
+      for (final key in keyList) {
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        final value = await _readStorageRaw(key);
+        if (!wanted()) throw const AndroidReadCanceled('storage-changed');
+        if (value != null) {
+          raw[key] = value;
+          if (value is String) chars += value.length;
+        } else if (keys is Map && keys.containsKey(key)) {
+          defaults[key] = keys[key];
+        }
+      }
+      return (input: <String,dynamic>{'raw':raw,'defaults':defaults}, chars:chars,
+          count:raw.length+defaults.length);
+    }
+    // Large or cold values are never materialized before admission. Identical
+    // requests share the disk read as well as the serialization worker.
+    final potentiallyLarge = keys == null || keys is Map ||
+        keyList.any((key) => _coldScannerKeys.contains(key) || _largeStringValues.containsKey(key));
+    if (!potentiallyLarge) {
+      final snap = await snapshot(current);
+      if (snap.chars < 128 * 1024) {
+        final snapshotMs = clock.elapsedMilliseconds - mutationWaitMs;
+        final result = projectNativeStorageTimed(snap.input);
+        if (!current()) throw const AndroidReadCanceled('storage-changed');
+        return (response: result.response, keyCount: snap.count, mutationWaitMs: mutationWaitMs,
+            snapshotMs: snapshotMs, queueMs: 0, workerMs: result.workerMs, dispatchMs: 0, sharedProjection: false);
+      }
     }
     final flight = await _readFlights.run(key: flightKey, current: current,
         maxFlights: _readFlightLimit, project: (wanted) => _projectInOrder(() async {
       if (!wanted()) throw const AndroidReadCanceled('storage-changed');
-      final queueMs = clock.elapsedMilliseconds - snapshotEndMs;
+      final queueMs = clock.elapsedMilliseconds - mutationWaitMs;
+      final beforeSnapshot = clock.elapsedMilliseconds;
+      final snap = await snapshot(wanted);
+      final snapshotMs = clock.elapsedMilliseconds - beforeSnapshot;
       final workerStart = clock.elapsedMilliseconds;
-      final result = await compute(projectNativeStorageTimed, input);
+      final result = await compute(projectNativeStorageTimed, snap.input);
       final dispatchMs = (clock.elapsedMilliseconds - workerStart - result.workerMs)
           .clamp(0, clock.elapsedMilliseconds).toInt();
-      _recordProjection(chars, result.response);
+      _recordProjection(snap.chars, result.response);
       if (!wanted()) throw const AndroidReadCanceled('storage-changed');
       if (flightKey != null && keys != null && _canReuseProjection) {
         _projectionReuse.put(flightKey, result.response, reuseEpoch);
       }
       return (response: result.response, queueMs: queueMs,
-          workerMs: result.workerMs, dispatchMs: dispatchMs);
+          workerMs: result.workerMs, dispatchMs: dispatchMs, keyCount:snap.count, snapshotMs:snapshotMs);
     }));
     if (!current()) throw const AndroidReadCanceled('storage-changed');
-    // A joiner has no independent worker/queue measurement. Its time is
-    // recorded by the caller's total and labeled as shared.
-    return (response: flight.value.response, keyCount: raw.length + defaults.length,
-        mutationWaitMs: mutationWaitMs, snapshotMs: snapshotMs, queueMs: flight.shared ? 0 : flight.value.queueMs,
+    return (response: flight.value.response, keyCount: flight.value.keyCount,
+        mutationWaitMs: mutationWaitMs, snapshotMs: flight.shared ? 0 : flight.value.snapshotMs, queueMs: flight.shared ? 0 : flight.value.queueMs,
         workerMs: flight.shared ? 0 : flight.value.workerMs,
-        dispatchMs: flight.shared ? clock.elapsedMilliseconds - snapshotEndMs : flight.value.dispatchMs,
+        dispatchMs: flight.shared ? clock.elapsedMilliseconds - mutationWaitMs : flight.value.dispatchMs,
         sharedProjection: flight.shared);
   }
 
@@ -1330,7 +1343,7 @@ class SettingsService extends ChangeNotifier {
         _recordProjection(raw is String ? raw.length : 0, result);
         if (!wanted()) throw const AndroidReadCanceled('storage-changed');
         if (_canReuseProjection) _projectionReuse.put(flightKey, result, reuseEpoch);
-        return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0);
+        return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0, keyCount: 1, snapshotMs: 0);
       }));
     return flight.value.response;
   }
@@ -1737,7 +1750,7 @@ class SettingsService extends ChangeNotifier {
         _recordProjection(chars, result);
         if (!wanted()) throw const AndroidReadCanceled('storage-changed');
         if (_canReuseProjection) _projectionReuse.put(flightKey, result, reuseEpoch);
-        return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0);
+        return (response: result, queueMs: 0, workerMs: clock.elapsedMilliseconds, dispatchMs: 0, keyCount: 1, snapshotMs: 0);
       }));
     return flight.value.response;
   }
