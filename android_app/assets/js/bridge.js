@@ -932,7 +932,8 @@
       lastError: String(source.lastError || "").slice(0, 500),
       lastErrorAt: Math.max(0, Number(source.lastErrorAt || 0)),
       lastStatus: String(source.lastStatus || "").slice(0, 80),
-      lastReceipt: source.lastReceipt?.verified===true ? source.lastReceipt : null
+      lastReceipt: source.lastReceipt?.verified===true ? source.lastReceipt : null,
+      lastPartialReceipt: source.lastPartialReceipt?.verified===true && source.lastPartialReceipt?.completed===false ? source.lastPartialReceipt : null
     };
   }
 
@@ -1250,7 +1251,16 @@
     volatileCloudBackoff=next;
     if(!await storageSet({[CLOUD_BACKOFF_KEY]:next})) throw Error("Cloud service limited; backoff could not be saved");
   }
-  async function api(path, { method = "GET", token = "", body = null, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  async function api(path, options = {}) {
+    try{return await apiOnce(path,options);}
+    catch(error){
+      if((options.method||"GET")!=="GET"||!/^\/v1\/sync(?:\?|$)/.test(path)||error?.code!=="cloud_read_transport"||!syncForeground())throw error;
+      await new Promise(resolve=>setTimeout(resolve,750));
+      if(!syncForeground())throw error;
+      return apiOnce(path,options);
+    }
+  }
+  async function apiOnce(path, { method = "GET", token = "", body = null, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
     const backoff=await getCloudBackoff();
     if(Number(backoff.until||0)>Date.now()){
       const error=new Error(`Cloud sync temporarily waiting until ${new Date(backoff.until).toISOString()}. Local changes are retained.`);
@@ -1262,13 +1272,16 @@
       const headers = { Accept: "application/json" };
       if (body !== null) headers["Content-Type"] = "application/json";
       if (token) headers.Authorization = `Bearer ${token}`;
-      const response = await fetch(`${API_BASE}${path}`, {
-        method,
-        headers,
-        body: body === null ? undefined : JSON.stringify(body),
-        cache: "no-store",
-        signal: controller.signal
-      });
+      let response;
+      try{
+        response = await fetch(`${API_BASE}${path}`, {
+          method, headers, body: body === null ? undefined : JSON.stringify(body),
+          cache: "no-store", signal: controller.signal
+        });
+      }catch(error){
+        if(method==="GET" && error?.name==="TypeError")throw Object.assign(Error("Cloud sync network unavailable; local changes retained"),{code:"cloud_read_transport"});
+        throw error;
+      }
       let payload = null;
       try { payload = await response.json(); }
       catch { payload = null; }
@@ -1477,7 +1490,6 @@
       });
       const appliedCount = Number(result.applied || changeEntries.length + cleanDeleted.length);
       const patch = {
-        ...(activeSyncReceipt?{}:{lastSyncAt:now()}),
         lastSyncAttemptAt: now(),
         lastError: "",
         lastErrorAt: 0,
@@ -1669,7 +1681,6 @@
       const local = await storageGet([REVISION_KEY]);
       await saveStatePatch({
         ...(dataOnly ? {lastListRevision:finalRevision} : {lastRevision:finalRevision}),
-        ...(activeSyncReceipt?{}:{lastSyncAt:now()}),
         lastSyncAttemptAt: now(),
         lastError: "",
         lastErrorAt: 0,
@@ -1727,20 +1738,20 @@
     const ledger=await readListLedger();
     let modified=false;
     for(const [scope,info] of Object.entries(LIST_SOURCES)){
-      if(prefs.listModes[scope]==='off')continue;
+      if(prefs.listModes[scope]==='off'){initQuarantines.delete(scope);scopeQuarantines.delete(scope);continue;}
       try {
       const row=await storageGet([info.storage]);
       requireListShape(scope,row[info.storage],!ledger.lastIds[scope]?.length);
       if(reconcileListJournal(ledger,scope,listIds(row[info.storage],scope)))modified=true;
-      initQuarantines.delete(scope);
+      if(initQuarantines.delete(scope))scopeQuarantines.delete(scope);
       } catch(e){if(e.listQuarantine!==scope)throw e;initQuarantines.add(scope);scopeQuarantines.set(scope,e.message);}
     }
     if(modified)await writeListLedger(ledger);
     return {ok:true};
   }
 
-  async function recordLocalListChange(scope, value) { return retryCloudConflict(()=>recordLocalListChangeOnce(scope, value)); }
-  async function recordLocalListChangeOnce(scope, value) {
+  async function recordLocalListChange(scope, value, previousValue) { return retryCloudConflict(()=>recordLocalListChangeOnce(scope, value, previousValue)); }
+  async function recordLocalListChangeOnce(scope, value, previousValue) {
     const { prefs } = await getSyncContext();
     if (prefs.listModes[scope] === "off") return;
     requireListShape(scope,value);
@@ -1768,6 +1779,16 @@
     const additions = next.filter(id => !before.has(id));
     const removals = [...before].filter(id => !after.has(id));
     if (!additions.length && !removals.length) return;
+    // A storage-change event is not evidence that every historical missing
+    // member was removed by this edit. Require the witnessed old list to
+    // match the journal baseline before creating any new tombstones.
+    if(removals.length){
+      requireListShape(scope,previousValue);
+      const observedBefore=listIds(previousValue,scope);
+      if(observedBefore.length!==before.size||observedBefore.some(id=>!before.has(id))){
+        throw Object.assign(Error("Cloud sync retained "+scope+": prior list differs from this edit; no removals journaled"),{listQuarantine:scope});
+      }
+    }
     requireSafeRemovalBatch(scope,before.size,removals.length);
     if(scope==="blockedBots"&&removals.length){
       const [idsKey,namesKey,indexKey]=mirrorKeys;
@@ -1899,9 +1920,9 @@
         // The list, mirrors and ledger are now one recoverable native commit.
         ledger.lastIds[scope] = nextIds;
         cloudLedgerBaselines.set(ledger,JSON.stringify(ledger));
-        const verified = await storageGet([info.storage]);
+        const verified = await storageGet(Object.keys(payload));
         requireListShape(scope,verified[info.storage]);
-        if (JSON.stringify(listIds(verified[info.storage],scope)) !== JSON.stringify(nextIds)) throw Error(`Could not verify merged ${scope} list`);
+        if(!Object.entries(payload).every(([key,value])=>equalValue(verified[key],value)))throw Error(`Could not verify merged ${scope} list and journal`);
         if(activeSyncReceipt){
           const prior=new Set(oldIds),next=new Set(nextIds);
           activeSyncReceipt.downloaded[scope]={added:nextIds.filter(id=>!prior.has(id)).length,removed:oldIds.filter(id=>!next.has(id)).length};
@@ -1967,7 +1988,7 @@
       const pending = await readListLedger();
       if (!LIST_NAMES.some(scope => listMayUpload(prefs, scope) && (pending.dirty[scope] || []).length && (explicit || androidListDue(pending,prefs,scope)<=Date.now()))) {
         pendingListSources.clear();
-        return {ok:true,lists:0,skipped:true,reason:"no-local-list-changes"};
+        return {ok:true,lists:0,skipped:true,reason:"no-local-list-changes",quarantined:Object.fromEntries(scopeQuarantines)};
       }
     }
     if (hasDownloads) {
@@ -1985,7 +2006,11 @@
     let applied = 0;
     let ledger = await readListLedger();
     for (const scope of LIST_NAMES) {
-      if (scopeQuarantines.has(scope)||initQuarantines.has(scope)) continue;
+      if (initQuarantines.has(scope)) continue;
+      // Upload-only scopes never run mergeRemoteLists; revalidate their
+      // native state below rather than permanently retaining a stale error.
+      if (!listMayDownload(prefs,scope)) scopeQuarantines.delete(scope);
+      if (scopeQuarantines.has(scope)) continue;
       if (!listMayUpload(prefs, scope) || (!explicit && androidListDue(ledger,prefs,scope)>Date.now())) continue;
       const dirty = [...new Set(ledger.dirty[scope] || [])].sort((a,b) => a-b);
       if (dirty.length) {
@@ -2002,6 +2027,19 @@
           }
         }
         const operations = Object.entries(ledger.local[scope]||{});
+        // A renderer restart must not forget a previous download quarantine.
+        // Re-evaluate known cloud tombstones before publishing a two-way scope.
+        if(listMayDownload(prefs,scope)){
+          const best=Object.fromEntries(operations);
+          for(const [key,snapshot] of Object.entries(ledger.cloud||{})){
+            if(parseListDataKey(key)?.scope!==scope||!Array.isArray(snapshot?.entries))continue;
+            for(const [id,stamp,enabled] of snapshot.entries){
+              if(validListMember(id)&&validJournalOp([stamp,enabled]))best[id]=chooseListOp(best[id],[stamp,enabled]);
+            }
+          }
+          try{requireAccountedList(scope,listIds(value,scope),best);}
+          catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
+        }
         if (operations.some(([,op])=>!validJournalOp(op))) {scopeQuarantines.set(scope,`Invalid ${scope} journal operation; local data retained`);continue;}
         const dirtySet = new Set(dirty);
         try {requireSafeRemovalBatch(scope,operations.length,operations.filter(([id,op])=>dirtySet.has(listShard(id))&&op[1]===0).length);}catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
@@ -2067,15 +2105,24 @@
     try{
       const before=await getSyncContext(),result=await syncNowCore(options);
       if(!result?.ok)return result;
-      if(Object.keys(result.quarantined||{}).length)return {...result,ok:false,partial:true,message:"Saved-list removals quarantined; unrelated successful operations retained."};
-      if(!receipt.networkConfirmed)return {...result,skipped:true,reason:"no_cloud_operation"};
+      const partial=Object.keys(result.quarantined||{}).length>0;
+      if(!receipt.networkConfirmed)return partial
+        ? {...result,ok:false,partial:true,message:"Saved-list reconciliation required; no cloud operation confirmed."}
+        : {...result,skipped:true,reason:"no_cloud_operation"};
       delete receipt.networkConfirmed;
       const values=await storageGet(LIST_NAMES.map(scope=>LIST_SOURCES[scope].storage));
       for(const scope of LIST_NAMES){const key=LIST_SOURCES[scope].storage;if(Object.hasOwn(values,key))requireListShape(scope,values[key]);receipt.localTotals[scope]=listIds(values[key],scope).length;}
       const after=await getSyncContext();
       if(after.state.accountId!==before.state.accountId||after.state.deviceId!==before.state.deviceId||after.auth.token!==before.auth.token)throw Error("Sync account changed; receipt withheld");
       receipt.at=now();
-      await saveStatePatch({lastReceipt:receipt,lastSyncAt:receipt.at,lastSyncAttemptAt:receipt.at,lastError:"",lastErrorAt:0});
+      if(partial){
+        const partialReceipt={...receipt,completed:false,quarantined:Object.keys(result.quarantined)};
+        await saveStatePatch({lastPartialReceipt:partialReceipt,lastSyncAttemptAt:receipt.at,lastStatus:"Sync partial; saved-list quarantine remains"});
+        const saved=await storageGet([STATE_KEY]);
+        if(!equalValue(saved[STATE_KEY]?.lastPartialReceipt,partialReceipt))throw Error("Partial sync receipt storage could not be verified");
+        return {...result,ok:false,partial:true,partialReceipt,message:"Saved-list removals quarantined; unrelated successful operations retained."};
+      }
+      await saveStatePatch({lastReceipt:receipt,lastPartialReceipt:null,lastSyncAt:receipt.at,lastSyncAttemptAt:receipt.at,lastError:"",lastErrorAt:0});
       const saved=await storageGet([STATE_KEY]);if(!equalValue(saved[STATE_KEY]?.lastReceipt,receipt))throw Error("Cloud sync receipt storage could not be verified");
       return {...result,receipt};
     }catch(error){return recordFailure(error,"Saved-list or settings sync failed");}
@@ -2372,7 +2419,7 @@
 
     if (sawLocalSettingChange) schedulePatchPush(localRevision || now());
     for (const [scope, info] of Object.entries(LIST_SOURCES)) {
-      if (changes?.[info.storage]) queued(async()=>{try{await recordLocalListChange(scope,changes[info.storage].newValue);}catch(error){await recordFailure(error,"Saved-list change not journaled");}}).catch(()=>{});
+      if (changes?.[info.storage]) queued(async()=>{try{await recordLocalListChange(scope,changes[info.storage].newValue,changes[info.storage].oldValue);}catch(error){await recordFailure(error,"Saved-list change not journaled");}}).catch(()=>{});
     }
   });
 
@@ -3516,6 +3563,10 @@
     return retryCloudConflict(async()=>{
       const data=await storageGet(keys),raw=data[primary];
       requireListShape(primary,raw,true);
+      if(!ids.size&&!names.size){
+        // No selection means no mutation, not a replacement of the store.
+        return {ok:true,store:raw??{ids:[],names:[],meta:{}}};
+      }
       for(const k of [iKey,nKey,INDEX_KEY])if(data[k]!==undefined&&!Array.isArray(data[k]))throw Error("Blocked list mirror unavailable");
       const before={ids:[...new Set([...(raw?.ids||[]),...(data[iKey]||[])])],names:[...new Set([...(raw?.names||[]),...(data[nKey]||[])])],meta:{...(raw?.meta||{})}};
       const next={...before,ids:add?[...new Set([...before.ids,...ids])]:before.ids.filter(id=>!ids.has(id.toLowerCase())),

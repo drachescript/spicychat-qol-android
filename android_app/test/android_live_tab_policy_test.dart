@@ -2,6 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:spicychat_qol_app/services/android_live_tab_policy.dart';
 
 void main() {
+  test('confirmed background renderer recovery is bounded and preserves uncertain chat state', () {
+    bool eligible({bool confirmed=true,bool crash=false,bool background=true,
+        bool safe=true,bool chat=false,bool checkpoint=false,bool work=false,bool recent=false}) =>
+      AndroidRendererRecoveryPolicy.permitsAutomatic(confirmedExit:confirmed,
+        didCrash:crash,wasBackground:background,safeRoute:safe,chatRoute:chat,
+        freshChatCheckpoint:checkpoint,interruptedWork:work,recentlyAttempted:recent);
+    expect(eligible(),isTrue);
+    expect(eligible(chat:true,checkpoint:true),isTrue);
+    expect(eligible(chat:true),isFalse);
+    expect(eligible(confirmed:false),isFalse);
+    expect(eligible(crash:true),isFalse);
+    expect(eligible(background:false),isFalse);
+    expect(eligible(safe:false),isFalse);
+    expect(eligible(work:true),isFalse);
+    expect(eligible(recent:true),isFalse);
+  });
+
   test('hard budgets and safe fallback on unknown QoL or memory pressure', () {
     for (final mode in AndroidLiveTabMode.values) {
       expect(AndroidLiveTabPolicy.capacity(mode, enabled:true, reviewed:true, now:100, pressureUntil:0),mode.capacity);
