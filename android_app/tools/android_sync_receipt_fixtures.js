@@ -4,12 +4,12 @@ async function run(file){
  const src=fs.readFileSync(file,"utf8").replace(/\r\n/g,"\n"),slice=(a,b)=>src.slice(src.indexOf(a),src.indexOf(b,src.indexOf(a)+1));
  const id="abcdefab-cdef-abcd-efab-cdefabcdefab",id2="bbcdefab-cdef-abcd-efab-cdefabcdefab";
  const clone=x=>JSON.parse(JSON.stringify(x));let values={blockedBots:{ids:[id],names:[],meta:{}}, "s:blockedBotIds":[id],"s:blockedBotNames":[],index:["blockedBotIds","blockedBotNames"]};
- let commits=0,fail=false,dropLedger=false,quarantined=false,receiptState={},ctxIdentity={state:{accountId:"a",deviceId:"d"},auth:{token:"t"},prefs:{listModes:{blockedBots:"off"}}};
- const c=vm.createContext({GRANULAR_PREFIX:"s:",INDEX_KEY:"index",LIST_LEDGER_KEY:"ledger",STATE_KEY:"state",LIST_NAMES:["blockedBots","laterBots"],LIST_SOURCES:{blockedBots:{storage:"blockedBots"},laterBots:{storage:"laterBots"}},activeSyncReceipt:null,LIST_SHARDS:32,
+ let commits=0,fail=false,dropLedger=false,quarantined=false,networkConfirmed=true,receiptState={},ctxIdentity={state:{accountId:"a",deviceId:"d"},auth:{token:"t"},prefs:{listModes:{blockedBots:"off"}}};
+ const c=vm.createContext({GRANULAR_PREFIX:"s:",INDEX_KEY:"index",LIST_LEDGER_KEY:"ledger",STATE_KEY:"state",LIST_NAMES:["blockedBots","laterBots"],LIST_SOURCES:{blockedBots:{storage:"blockedBots"},laterBots:{storage:"laterBots"}},activeSyncReceipt:null,LIST_SHARDS:32,expectedListWrites:new Map(),pendingListSources:new Set(),listSyncTimer:null,clearTimeout:()=>{},armAndroidListUpload:async()=>{},listMayUpload:()=>true,parseListDataKey:()=>null,
    syncForeground:()=>true,storageGet:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(values,k)).map(k=>[k,clone(values[k])])),getSyncContext:async()=>ctxIdentity,
    retryCloudConflict:async f=>f(),compareCloudStorage:async(expected,payload)=>{if(fail)throw Error("write not durable");for(const [k,v] of Object.entries(expected))assert.deepEqual(clone(values[k]??null),clone(v));Object.assign(values,clone(payload));if(dropLedger)delete values.ledger;commits++;},
    equalValue:(a,b)=>JSON.stringify(a)===JSON.stringify(b),now:()=>1234,saveStatePatch:async p=>{Object.assign(receiptState,clone(p));values.state=receiptState;},
-   recordFailure:async e=>({ok:false,message:e.message}),syncNowCore:async()=>{c.activeSyncReceipt.networkConfirmed=true;return {ok:true,quarantined:quarantined?{blockedBots:"quarantined"}:{}};}
+   recordFailure:async e=>({ok:false,message:e.message}),syncNowCore:async()=>{c.activeSyncReceipt.networkConfirmed=networkConfirmed;return {ok:true,quarantined:quarantined?{blockedBots:"quarantined"}:{}};}
  });
  vm.runInContext(slice("  function listShard(","  function listDataKey(")+slice("  function listIds(","  const cloudLedgerBaselines")+slice("  async function mutateAndroidBlockedRecords(","  async function handleAndroidSyncMessage")+slice("  async function syncNowInternal(","  async function syncNowCore"),c);
  c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[id2],names:[],meta:{}};
@@ -20,6 +20,8 @@ async function run(file){
  fail=false;
  const result=await vm.runInContext("syncNowInternal({explicit:true})",c);assert.equal(result.receipt.verified,true);assert.equal(receiptState.lastReceipt.localTotals.blockedBots,1);
  quarantined=true;const partial=await vm.runInContext("syncNowInternal({explicit:true})",c);assert.equal(partial.ok,false);assert.equal(partial.partial,true);assert.equal(partial.receipt,undefined);
+ assert.equal(partial.partialReceipt.completed,false);assert.deepEqual(clone(receiptState.lastPartialReceipt.quarantined),["blockedBots"]);assert.deepEqual(receiptState.lastReceipt,clone(result.receipt));
+ networkConfirmed=false;const unconfirmed=await vm.runInContext("syncNowInternal({explicit:true})",c);assert.equal(unconfirmed.ok,false);assert.equal(unconfirmed.partialReceipt,undefined);networkConfirmed=true;
  // A divergent historical baseline must survive explicit local edits.
  const missing="cccdefab-cdef-abcd-efab-cdefabcdefab", fresh="ddcdefab-cdef-abcd-efab-cdefabcdefab";
  ctxIdentity.prefs.listModes.blockedBots="two-way";
@@ -32,12 +34,26 @@ async function run(file){
  assert.equal((await vm.runInContext("mutateAndroidBlockedRecords(msg)",c)).ok,true);
  assert.deepEqual(values.ledger.local.blockedBots[id2],[1234,0]);
  assert.deepEqual(values.ledger.lastIds.blockedBots,[missing,fresh].sort());
+ // A native storage change must not turn the older missing member into a tombstone.
+ vm.runInContext("const cloudLedgerBaselines=new WeakMap();"+slice("  async function readListLedger()","  function canAutoDownload(")+slice("  async function recordLocalListChange(","  function exceptionRuleHash("),c);
+ c.eventNew=clone(values.blockedBots);c.eventOld={ids:[id2,fresh],names:[],meta:{}};
+ const beforeEvent=clone(values.ledger);
+ await assert.rejects(vm.runInContext('recordLocalListChange("blockedBots",eventNew,eventOld)',c),/prior list differs/);
+ assert.deepEqual(values.ledger,beforeEvent);
  const saved=clone(values.ledger);
  dropLedger=true;
  c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[id],names:[]};
  await assert.rejects(vm.runInContext("mutateAndroidBlockedRecords(msg)",c),/not confirmed/);
  values.ledger=saved;dropLedger=false;
  if(file.includes("options-bridge")){
+   vm.runInContext(slice("  async function blockedReviewRows()","  async function mutateAndroidBlockedRecords("),c);
+   c.window={confirm:()=>true};
+   const rows=await vm.runInContext('reviewBlockedRecords({offset:0})',c);
+   assert(rows.rows.some(row=>row.id===missing&&row.reason.includes("missing locally")));
+   c.review={members:[missing]};
+   assert.equal((await vm.runInContext("confirmReviewedBlocks(review)",c)).ok,true);
+   assert(values.blockedBots.ids.includes(missing));assert.equal(values.ledger.local.blockedBots[missing][1],1);
+
    const responses=[];let calls=0;
    const probeContext=vm.createContext({window:{__spicyChatQolBundledVersion:"0.3.37"},
      sendAndroidMainTabMessage:async()=>{calls++;return responses.shift();},
@@ -53,6 +69,12 @@ async function run(file){
    const full=await vm.runInContext("queryAndroidPageDiagnosticsWithRetry()",probeContext);
    assert.equal(full.fullAttempted,true);assert.equal(full.full.ok,true);assert.equal(calls,4);
  }
+ let apiCalls=0,foreground=true;
+ const retry=vm.createContext({syncForeground:()=>foreground,setTimeout:fn=>fn(),apiOnce:async()=>{if(++apiCalls===1)throw Object.assign(Error("transport"),{code:"cloud_read_transport"});return {ok:true};}});
+ vm.runInContext(slice("  async function api(path, options = {})","  async function apiOnce("),retry);
+ assert.equal((await vm.runInContext('api("/v1/sync?since=0")',retry)).ok,true);assert.equal(apiCalls,2);
+ apiCalls=0;await assert.rejects(vm.runInContext('api("/v1/sync",{method:"POST"})',retry),/transport/);assert.equal(apiCalls,1);
+ apiCalls=0;foreground=false;await assert.rejects(vm.runInContext('api("/v1/sync?since=0")',retry),/transport/);assert.equal(apiCalls,1);
  console.log("PASS v0.3.37 explicit block mutations, failed write and local-only receipt/quarantine: "+file);
 }
 (async()=>{for(const path of process.argv.slice(2))await run(path)})().catch(e=>{console.error(e);process.exitCode=1;});

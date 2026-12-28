@@ -141,3 +141,17 @@ class AndroidLiveTabPolicy {
       (status is num && status >= 400 && status < 500 && status != 408);
   }
 }
+
+
+// A confirmed unusable renderer may be recreated once, after returning to
+// foreground. Never infer renderer death from a timed-out JavaScript probe.
+class AndroidRendererRecoveryPolicy {
+  static bool permitsAutomatic({
+    required bool confirmedExit, required bool didCrash,
+    required bool wasBackground, required bool safeRoute,
+    required bool chatRoute, required bool freshChatCheckpoint,
+    required bool interruptedWork, required bool recentlyAttempted,
+  }) => confirmedExit && !didCrash && wasBackground && safeRoute &&
+      !interruptedWork && !recentlyAttempted &&
+      (!chatRoute || freshChatCheckpoint);
+}
