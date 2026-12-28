@@ -354,6 +354,12 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   int _visualGuardGeneration = 0;
   int _lastProgressPercent = -1;
   bool _recoveringWebView = false;
+  bool _automaticDeadRecoveryEligible = false;
+  bool _automaticDeadRecoveryScheduled = false;
+  DateTime? _lastAutomaticDeadRecoveryAt;
+  Key? _recoveryCreatedKey;
+  Key? _backgroundCheckpointKey;
+  int _backgroundCheckpointNav = -1, _backgroundCheckpointSpa = -1;
   // DS_ANDROID_V062_VERIFIED_EXPORT / lifecycle attribution. No polling.
   bool _nativeSaveBusy = false;
   DateTime? _lastBackgroundAt;
@@ -499,6 +505,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           'nav=$_navigationSequence; loading=$_isLoading; '
           'url=$_lastKnownUrl'));
       _lastBackgroundAt = null;
+      _scheduleDeadRendererRecovery();
       if (!_rendererExitBlocksCurrentWebView && !quickResume) {
         _scheduleHealthCheck('app-resumed', delay: const Duration(seconds: 3));
       }
@@ -522,7 +529,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _routeHealthGeneration++;
       _visualGuardGeneration++;
       _cancelStartupInjectionFallback();
-      unawaited(_saveActiveAndroidTabState(includeTitle: false));
+      _backgroundCheckpointKey = null;
+      unawaited(_saveActiveAndroidTabState(includeTitle: false, captureRecovery: true));
       // Flush once on leaving the app; ordinary lifecycle messages are batched.
       unawaited(_appLog.flush());
     }
@@ -550,9 +558,10 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   Widget _buildRendererExitNotice() {
     final exitedKey = _rendererExitedWebViewKey;
     return MaterialBanner(
-      content: const Text(
-        'Android stopped the SpicyChat WebView renderer. Your page will not '
-        'reload without your approval. Recover when you are ready.',
+      content: Text(
+        _automaticDeadRecoveryEligible
+            ? 'Android stopped the background WebView renderer. One recovery is scheduled when it is safe to resume.'
+            : 'Android stopped the SpicyChat WebView renderer. Recover when you are ready.',
       ),
       actions: [
         TextButton(
@@ -586,12 +595,38 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     );
   }
 
+  // Only confirmed background terminations of a known safe route qualify.
+  // Run once per eligible exit and never recreate a healthy or stalled view.
+  void _scheduleDeadRendererRecovery() {
+    if (!_automaticDeadRecoveryEligible || _automaticDeadRecoveryScheduled ||
+        !_rendererExitBlocksCurrentWebView || !_appIsResumed || !_ownsForeground ||
+        _optionsPageOpen || _quickMenuOpen || _nativeSaveBusy ||
+        AndroidPrivateStorage.instance.androidStreamBusy) { return; }
+    final exited = _rendererExitedWebViewKey;
+    _automaticDeadRecoveryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _automaticDeadRecoveryScheduled = false;
+      if (!mounted || !_automaticDeadRecoveryEligible ||
+          !_rendererExitBlocksCurrentWebView || exited != _rendererExitedWebViewKey ||
+          !_appIsResumed || !_ownsForeground || _optionsPageOpen || _quickMenuOpen ||
+          _nativeSaveBusy || AndroidPrivateStorage.instance.androidStreamBusy ||
+          ModalRoute.of(context)?.isCurrent != true) { return; }
+      _automaticDeadRecoveryEligible = false;
+      _lastAutomaticDeadRecoveryAt = DateTime.now();
+      unawaited(_recoverWebView(reason: 'confirmed background renderer termination',
+          useController: false));
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
   // Only a responsive replacement may clear the previous confirmed exit.
   // A late result from the old or subsequently crashed WebView cannot do so.
   void _confirmRendererReplacement(Key key) {
     if (!mounted || _webViewKey != key || !_rendererReplacementPending) {
       return;
     }
+    _automaticDeadRecoveryEligible = false;
+    _lastSuccessfulRendererProbeAt = DateTime.now();
     setState(() {
       _rendererExitNeedsManualRecovery = false;
       _rendererExitedWebViewKey = null;
@@ -1034,7 +1069,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         (last != null && DateTime.now().difference(last) < const Duration(milliseconds: 1000))) {
       return;
     }
-    if (ModalRoute.of(context)?.isCurrent != true) return;
+    if (ModalRoute.of(context)?.isCurrent != true) { return; }
     _nativeBackBusy = true;
     _lastNativeBackAt = DateTime.now();
     final back = ++_nativeBackSequence;
@@ -1588,7 +1623,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _liveDocumentId = null;
                   widget._slot?.work.reset();
                   _lastInjectionVerified = false;
-                  _lastNavigationCause = _recoveringWebView
+                  final recoveryNavigation = _recoveryCreatedKey == callbackWebViewKey;
+                  if (recoveryNavigation) _recoveryCreatedKey = null;
+                  _lastNavigationCause = recoveryNavigation
                       ? 'native-recovery' : _appIsResumed
                           ? 'webview-or-site-navigation' : 'while-backgrounded';
                   unawaited(_appLog.log('Navigation',
@@ -1972,6 +2009,25 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     widget._host?.rendererGone(widget._slot);
                     return;
                   }
+                  // Capture work/checkpoint evidence before the host clears its
+                  // dead slot's leases. A crash or interrupted work is manual.
+                  final route = Uri.tryParse(_lastKnownUrl);
+                  final resolvedChat = AndroidTabsService.isResolvedChat(_lastKnownUrl);
+                  final safeRoute = route != null && route.scheme == 'https' &&
+                      _isSpicyChat(route) && (resolvedChat ||
+                        const {'/', '/chats', '/favorite-bots', '/recommended-bots', '/discover'}.contains(route.path));
+                  final previousAuto = _lastAutomaticDeadRecoveryAt;
+                  final interruptedWork = _exportMakingProgress || _nativeSaveBusy ||
+                      AndroidPrivateStorage.instance.androidStreamBusy ||
+                      (widget._slot?.work.busy(widget._host?._now ?? 0) ?? false);
+                  _automaticDeadRecoveryEligible = AndroidRendererRecoveryPolicy.permitsAutomatic(
+                    confirmedExit: true, didCrash: detail.didCrash, wasBackground: !_appIsResumed,
+                    safeRoute: safeRoute, chatRoute: resolvedChat,
+                    freshChatCheckpoint: _backgroundCheckpointKey == callbackWebViewKey &&
+                        _backgroundCheckpointNav == _navigationSequence &&
+                        _backgroundCheckpointSpa == _spaRouteSequence,
+                    interruptedWork: interruptedWork, recentlyAttempted: previousAuto != null &&
+                        DateTime.now().difference(previousAuto) < const Duration(minutes: 5));
                   widget._host?.rendererGone(widget._slot);
                   _finishAndroidTabSwitch(_androidTabSwitchEpoch);
                   ++_androidTabSwitchEpoch;
@@ -2011,12 +2067,12 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     'appVisible=$_appIsResumed; '
                     'route=${_safeRouteCategory(_lastKnownUrl)}; '
                     'lastProbe=${_lastSuccessfulRendererProbeAt?.toIso8601String() ?? 'none'}; '
-                    'manual recovery required (healthy pages never reloaded)',
+                    'recovery=${_automaticDeadRecoveryEligible ? "eligible-on-resume" : "manual"}; '
+                    'interruptedWork=$interruptedWork (healthy pages never reloaded)',
                     level: detail.didCrash ? 'ERROR' : 'WARN',
                   ));
-                  // The renderer is confirmed unusable, but an active chat may
-                  // have an unsaved draft; require consent before recreation.
-                  // A background exit shows no UI until the Activity resumes.
+                  // An eligible background death is handled only on resume.
+                  // Unknown draft state, observed work and crashes stay manual.
                 },
                 // Extension helpers sometimes use target="_blank" or window.open()
                 // for bot/profile links. Android WebView treats those as a new
@@ -2370,7 +2426,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _saveActiveAndroidTabState({bool includeTitle = true, bool allowDuringSwitch = false}) async {
+  Future<void> _saveActiveAndroidTabState({bool includeTitle = true, bool allowDuringSwitch = false,
+      bool captureRecovery = false}) async {
     if (!mounted || !_ownsForeground || (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) return;
 
     final tabsService = Provider.of<AndroidTabsService>(
@@ -2388,7 +2445,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final title = includeTitle ? await _readAndroidTabTitle() : null;
     Map<String, dynamic>? anchor;
     // One bounded viewport probe on explicit switching, not on every scroll.
-    if (includeTitle && allowDuringSwitch && AndroidTabsService.isResolvedChat(route) &&
+    if ((captureRecovery || (includeTitle && allowDuringSwitch)) && AndroidTabsService.isResolvedChat(route) &&
         mounted && key == _webViewKey && nav == _navigationSequence && spa == _spaRouteSequence) {
       try {
         final expectedRoute = jsonEncode(AndroidTabsService.normalizedRoute(route));
@@ -2421,13 +2478,18 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       }
     }
     if (!mounted || !_ownsForeground || key != _webViewKey || nav != _navigationSequence ||
-        spa != _spaRouteSequence || route != _lastKnownUrl ||
+        _rendererExitBlocksCurrentWebView || spa != _spaRouteSequence || route != _lastKnownUrl ||
         tabId != tabsService.activeTabId ||
         (!allowDuringSwitch && (_switchingAndroidTab || _pendingTabSwitchId != null))) {
       return;
     }
     final draft = anchor?['draft'];
     if (draft is String && draft.length <= 10000) {
+      if (captureRecovery && !_appIsResumed) {
+        _backgroundCheckpointKey = key;
+        _backgroundCheckpointNav = nav;
+        _backgroundCheckpointSpa = spa;
+      }
       final draftRoute = AndroidTabsService.normalizedRoute(route);
       _androidTabDrafts.remove(draftRoute);
       if (draft.isNotEmpty) {
@@ -3882,6 +3944,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         if (mounted) context.read<SettingsService>().releaseAndroidOptionsProjectionCache();
         await _pauseMainSyncForOptions(false);
         _AndroidOptionsRouteGate.release();
+        if (mounted) _scheduleDeadRendererRecovery();
       }
     }
 
@@ -7389,7 +7452,14 @@ $source
     required String reason,
     bool useController = true,
   }) async {
-    if (!mounted || _recoveringWebView) return;
+    if (!mounted || !_ownsForeground || !_appIsResumed || _recoveringWebView) return;
+    _automaticDeadRecoveryEligible = false;
+    final originalKey = _webViewKey;
+    final originalNav = _navigationSequence;
+    final originalSpa = _spaRouteSequence;
+    bool current() => mounted && _ownsForeground && _appIsResumed &&
+        originalKey == _webViewKey && originalNav == _navigationSequence &&
+        originalSpa == _spaRouteSequence;
 
     final previousRecovery = _lastRecoveryAt;
     if (!_rendererExitNeedsManualRecovery && previousRecovery != null &&
@@ -7409,16 +7479,17 @@ $source
     final controller = useController && !_rendererExitNeedsManualRecovery
         ? _webController : null;
     if (controller != null) {
+      // Save the exact live conversation and best-effort in-memory draft before
+      // user-approved recreation, without reading a confirmed-dead renderer.
       try {
-        final current = await controller.getUrl().timeout(const Duration(seconds: 3));
-        if (current != null && current.toString().isNotEmpty) {
-          target = current.toString();
-        }
-      } catch (_) {
-        // A crashed renderer can make getUrl fail; the last known URL is fine.
-      }
+        await _saveActiveAndroidTabState(includeTitle: false, captureRecovery: true)
+            .timeout(const Duration(seconds: 3));
+        final actual = await controller.getUrl().timeout(const Duration(seconds: 3));
+        if (actual != null && actual.toString().isNotEmpty) target = actual.toString();
+      } catch (_) {}
     }
 
+    if (!current()) { _recoveringWebView = false; return; }
     final recoveryUri = Uri.tryParse(target);
     if (recoveryUri == null || recoveryUri.scheme != 'https' ||
         (!_isSpicyChat(recoveryUri) && !_isAuthDomain(recoveryUri))) {
@@ -7438,6 +7509,7 @@ $source
       try {
         await controller?.stopLoading().timeout(const Duration(seconds: 3));
       } catch (_) {}
+      if (!current()) return;
 
       _cancelStartupInjectionFallback();
       _webController = null;
@@ -7459,13 +7531,14 @@ $source
           _androidTabSwitchEpoch++;
           _androidTabRestoreRunning = false;
           _pendingTabSwitchId = tab.id;
-          _pendingTabRestoreScrollY = _scrollByUrl[target] ?? _lastScrollY;
+          _pendingTabRestoreScrollY = _scrollByUrl[target] ?? tab.scrollY;
         }
       }
 
       if (mounted) {
         setState(() {
           _webViewKey = UniqueKey();
+          _recoveryCreatedKey = _webViewKey;
           _rendererReplacementProbeKey = null;
           _isLoading = true;
           _progress = 0;
@@ -8388,6 +8461,7 @@ $source
       );
     } finally {
       _quickMenuOpen = false;
+      if (mounted) _scheduleDeadRendererRecovery();
     }
   }
 }
