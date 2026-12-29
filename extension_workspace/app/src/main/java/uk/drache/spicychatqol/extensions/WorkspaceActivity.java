@@ -78,7 +78,7 @@ public final class WorkspaceActivity extends Activity {
         return ext.metaData.name==null?ext.id:ext.metaData.name;
     }
     private void consent(WebExtension ext,String[] permissions,String[] origins,String[] collection,Decision done) {
-        if(isFinishing()||isDestroyed()||collection.length>0) {
+        if(isFinishing()||isDestroyed()||Arrays.stream(collection).anyMatch(value->!"none".equals(value))) {
             done.done(false); notice("Data-collection permission denied by workspace policy."); return;
         }
         new AlertDialog.Builder(this).setTitle("Allow "+name(ext)+"?")
