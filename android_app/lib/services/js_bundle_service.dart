@@ -686,7 +686,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
       final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
       if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'||(blob=='c60014fe7443dd73d9c1917086c722d1951f5f2e'||blob=='2cd097873cf8ddab790d940d9a94039239553fcc'||blob=='8baa47d0442ea0e295744f1339235523caed1744')){
         if (blob=='8baa47d0442ea0e295744f1339235523caed1744') {
-          const control='    $("accountSyncCausalScanner").addEventListener("change",()=>{causalDirty=true;});';
+          const control=r'    $("accountSyncCausalScanner").addEventListener("change",()=>{causalDirty=true;});';
           if(source.split(control).length!=2)throw StateError('Reviewed causal scanner control changed');
           source=source.replaceFirst(control,control+r'''
     $("accountSyncCausalScanner").disabled=true;
