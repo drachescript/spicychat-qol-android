@@ -85,20 +85,20 @@ void main() {
     final resolved = <String>[];
     final skipped = <String>[];
     final selected = await QolUpdateService.selectStableRelease(
-      ['v0.4.1', 'v0.3.38', 'v0.3.37', 'v0.3.36', 'v0.3.35'],
+      ['v0.4.1', 'v0.3.39', 'v0.3.38', 'v0.3.37', 'v0.3.36'],
       bundledVersion: '0.3.34',
       activeVersion: '0.3.34',
       resolveCommit: (tag) async {
         resolved.add(tag);
         return {'sha': sha36};
       },
-      fetchManifest: (_) async => manifest('0.3.37'),
+      fetchManifest: (_) async => manifest('0.3.38'),
       fetchLoader: (_) async => throw StateError('unexpected loader fetch'),
       onSkipped: skipped.add,
     );
-    expect(selected, (sha: sha36, version: '0.3.37'));
-    expect(resolved, ['v0.3.37']);
-    expect(skipped, ['0.4.1', '0.3.38']);
+    expect(selected, (sha: sha36, version: '0.3.38'));
+    expect(resolved, ['v0.3.38']);
+    expect(skipped, ['0.4.1', '0.3.39']);
   });
 
   test('explicit bridge and loader incompatibility permits fallback', () async {
