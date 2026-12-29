@@ -32,8 +32,8 @@ jobs:
         with:
           gradle-version: '9.6.0'
       - uses: android-actions/setup-android@v3
-      - name: Install Android SDK
-        run: sdkmanager 'platforms;android-37' 'build-tools;36.0.0'
+        with:
+          packages: 'platform-tools platforms;android-37 build-tools;36.0.0'
       - name: Compile independent companion
         run: gradle -p extension_workspace :app:assembleDebug --no-daemon
       - name: Build signed companion on explicit request
