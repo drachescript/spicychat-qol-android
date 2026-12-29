@@ -287,6 +287,8 @@ class SettingsService extends ChangeNotifier {
     'dsqPersonaCorrectionsCloudCacheV1',
     'dsqPersonaLibraryCloudCacheV1',
     'dsqPrivateFyCipherCacheV2',
+    'qolSyncBlockedRemovalProofsV1',
+    'qolSyncBlockProtectionV1',
   };
 
   static bool _localRpKey(String key) {
@@ -297,14 +299,14 @@ class SettingsService extends ChangeNotifier {
 
   static bool _durableScannerKey(String key) =>
       _localRpKey(key) ||
-      const {'qolSyncStateV1','qolSyncDevicePrefsV1','qolSyncSettingsBaselineV1','dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
-      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
+      const {'qolSyncBlockedRemovalProofsV1','qolSyncBlockProtectionV1','qolSyncStateV1','qolSyncDevicePrefsV1','qolSyncSettingsBaselineV1','dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
+      const ['dsqScannerCausalAckV1:', 'dsqPersonaCorrectionFormatV1:', 'dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
   final Map<String, String> _largeStringValues = <String, String>{};
-  // Only durable, account-scoped scanner data is eligible. Keep saved lists,
-  // credentials, settings and arbitrary extension data on their existing path.
+  // Only durable scanner data and the explicitly supported record stores are
+  // eligible. Keep saved lists, credentials and ordinary settings hot.
   final Set<String> _coldScannerKeys = <String>{};
   static bool _coldScannerKey(String key) => const [
     'dsqScannerInventoryV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:',
@@ -312,9 +314,19 @@ class SettingsService extends ChangeNotifier {
     'dsqForYouUsageV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:',
     'dsqPersonaImageV1:', 'dsqNativeMemoryEvidenceV1:',
   ].any((prefix) => key.startsWith(prefix));
+  static bool _coldRecordKey(String key) => _countableQolStores.contains(key);
   bool _hasLargeValue(String key) => _largeStringValues.containsKey(key) || _coldScannerKeys.contains(key);
   void _rememberLargeValue(String key, String value) {
-    if (_coldScannerKey(key) && (value.length >= 1024 * 1024 || !_canReuseProjection)) {
+    // Bound the combined hot scanner cache, not merely individual entries.
+    var retainedScannerChars = 0;
+    if (_coldScannerKey(key)) {
+      for (final entry in _largeStringValues.entries) {
+        if (entry.key != key && _coldScannerKey(entry.key)) retainedScannerChars += entry.value.length;
+      }
+    }
+    if (_coldScannerKey(key) && (value.length >= 1024 * 1024 ||
+        retainedScannerChars + value.length > 2 * 1024 * 1024 || !_canReuseProjection) ||
+        _coldRecordKey(key) && (value.length >= 2 * 1024 * 1024 || !_canReuseProjection)) {
       _largeStringValues.remove(key);
       _coldScannerKeys.add(key);
     } else {
@@ -323,7 +335,7 @@ class SettingsService extends ChangeNotifier {
     }
   }
   void _evictScannerRawCache() {
-    for (final key in _largeStringValues.keys.where(_coldScannerKey).toList()) {
+    for (final key in _largeStringValues.keys.where((key) => _coldScannerKey(key) || _coldRecordKey(key)).toList()) {
       _largeStringValues.remove(key);
       _coldScannerKeys.add(key);
     }
@@ -401,7 +413,7 @@ class SettingsService extends ChangeNotifier {
   String get androidProjectionSummary => '${_readFlights.summary}; '
       'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
       'largestInputChars=$_largestProjectionInput; largestOutputChars=$_largestProjectionOutput; '
-      'cachedRawLargeKeys=${_largeStringValues.length}; coldScannerKeys=${_coldScannerKeys.length}; '
+      'cachedRawLargeKeys=${_largeStringValues.length}; coldScannerKeys=${_coldScannerKeys.where(_coldScannerKey).length}; coldRecordKeys=${_coldScannerKeys.where(_coldRecordKey).length}; '
       'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
       'memoryFallbackKeys=${_memoryFallback.length}; countCacheKeys=${_qolCountCache.length}; readFlightLimit=$_readFlightLimit; '
       'completedProjectionHits=${_projectionReuse.hits}; completedProjectionChars=${_projectionReuse.chars}; '
@@ -533,7 +545,7 @@ class SettingsService extends ChangeNotifier {
     try {
       await _projectInOrder(() => compute(writeNativeLargeEnvelope, <String, String>{
         'path': file.path, 'key': key, 'value': value,
-        if (cloudTransaction || AndroidCloudTransaction.allowedKeys.contains(key) || _durableScannerKey(key)) 'verify': 'true',
+        if (cloudTransaction || AndroidCloudTransaction.allowedKeys.contains(key) || _durableScannerKey(key) || _coldRecordKey(key)) 'verify': 'true',
       }));
 
       _rememberLargeValue(key, value);
@@ -948,7 +960,7 @@ class SettingsService extends ChangeNotifier {
       throw StateError('Cloud transaction recovery pending; reopen app');
     }
     if (!isCurrent() || payload.isEmpty || expected.isEmpty ||
-        expected.keys.any((key) => !permitted.contains(key)) ||
+        expected.keys.any((key) => !permitted.contains(key) && key != 'qolSyncStateV1') ||
         payload.keys.any((key) => !permitted.contains(key) || !expected.containsKey(key))) {
       throw StateError('Invalid or stale cloud list mutation');
     }
@@ -961,6 +973,14 @@ class SettingsService extends ChangeNotifier {
       before[entry.key] = value;
     }
     if (!isCurrent()) throw StateError('Cloud document stale');
+    final nextLedger = payload['qolSyncListLedgerV1'];
+    if (nextLedger is Map && nextLedger['cloudAccount'] is String &&
+        (nextLedger['cloudAccount'] as String).isNotEmpty) {
+      final account = before['qolSyncStateV1'];
+      if (account is! Map || account['accountId'] != nextLedger['cloudAccount']) {
+        throw StateError('Cloud list changed; retry from authoritative storage');
+      }
+    }
     if (confirmedRemovalKey != null) {
       _validateConfirmedBulk(confirmedRemovalKey, confirmedRemovalIds ?? <String>{}, before, payload);
     }
@@ -1353,6 +1373,7 @@ class SettingsService extends ChangeNotifier {
   // only. Android stores JSON blobs, not the desktop IndexedDB record index.
   Future<Map<String, int>> storageLargeRecordStats(dynamic keys) async {
     final countEpoch = _countCacheEpoch;
+    final revision = await _stableReadRevision();
     final requested = (_requestedKeys(keys) ?? _countableQolStores.toList())
         .where(_countableQolStores.contains).toSet();
     final counts = <String, int>{};
@@ -1363,6 +1384,15 @@ class SettingsService extends ChangeNotifier {
       final dir = _largeStorageDir;
       if (prefs == null || dir == null) {
         throw StateError('Native record storage unavailable');
+      }
+      if (_coldScannerKeys.contains(key)) {
+        final coldCount = await _projectInOrder(() async {
+          final raw = await _checkedNativeLargeRaw(key);
+          return compute(_countQolRecords, <String,Object?>{key:raw});
+        });
+        if (!_readRevision.matches(revision)) throw const AndroidReadCanceled('storage-changed');
+        counts.addAll(coldCount);
+        continue;
       }
       final Object? raw;
       if (_largeStringValues.containsKey(key)) {
@@ -1386,12 +1416,14 @@ class SettingsService extends ChangeNotifier {
       for (final entry in fresh.entries) {
         final raw = pending[entry.key];
         // Do not cache a count if the underlying value changed while counting.
-        if (_canReuseProjection && countEpoch == _countCacheEpoch && identical(_rawGet(entry.key), raw)) {
+        if (_canReuseProjection && countEpoch == _countCacheEpoch &&
+            !_coldScannerKeys.contains(entry.key) && identical(_rawGet(entry.key), raw)) {
           _qolCountCache[entry.key] = (raw, entry.value);
         }
         counts[entry.key] = entry.value;
       }
     }
+    if (!_readRevision.matches(revision)) throw const AndroidReadCanceled('storage-changed');
     return counts;
   }
 
@@ -1824,10 +1856,7 @@ class SettingsService extends ChangeNotifier {
         entries.length > 10000 || _prefs == null || _largeStorageDir == null) {
       throw const FormatException('Native record merge unavailable');
     }
-    final raw = _rawGet(key);
-    if (raw == null && await _largeFileForKey(key)!.exists()) {
-      throw StateError('Saved record file could not be read');
-    }
+    final raw = await _checkedNativeLargeRaw(key);
     final String? merged;
     try {
       merged = await _projectInOrder(() => compute(mergeNativeStorageRecords,
@@ -1980,6 +2009,8 @@ class SettingsService extends ChangeNotifier {
   static bool _devicePrivateBackupKey(String key) =>
       _localRpKey(key) ||
       _qolSyncPrivateBackupKeys.contains(key) ||
+      key.startsWith('dsqScannerCausalAckV1:') ||
+      key.startsWith('dsqPersonaCorrectionFormatV1:') ||
       key.startsWith('dsqPrivateForYouAutoV1:') ||
       key.startsWith('dsqPrivateForYouSyncConsentV1:') ||
       const ['dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:', 'dsqPersonaAutoDevicesV1:'].any((prefix) => key.startsWith(prefix));

@@ -1,5 +1,8 @@
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'android_page_checkpoint.dart';
 
 /// Android-wrapper-only UI preferences.
 ///
@@ -67,6 +70,67 @@ class AndroidUiService extends ChangeNotifier {
   };
 
   SharedPreferences? _prefs;
+  bool _restoreSinglePage = true;
+  bool _qolRuntimeEnabled = true;
+  AndroidPageCheckpoint? _pageCheckpoint;
+  File? _pageCheckpointFile;
+  Future<void> _pageWriteLane = Future<void>.value();
+  bool get restoreSinglePage => _restoreSinglePage;
+  bool get qolRuntimeEnabled => _qolRuntimeEnabled;
+  AndroidPageCheckpoint? get pageCheckpoint => _pageCheckpoint;
+
+  Future<void> setRestoreSinglePage(bool value) async {
+    _restoreSinglePage = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.restoreSinglePage', value);
+    if (!value) await savePageCheckpoint(null);
+  }
+
+  bool _backgroundCloudSync = false;
+  bool get backgroundCloudSync => _backgroundCloudSync;
+  Future<void> setBackgroundCloudSync(bool value) async {
+    _backgroundCloudSync = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.backgroundCloudSync', value);
+  }
+
+  bool _persistChatDrafts = false;
+  bool get persistChatDrafts => _persistChatDrafts;
+  Future<void> setPersistChatDrafts(bool value) async {
+    _persistChatDrafts = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.persistChatDrafts', value);
+  }
+
+  Future<void> setQolRuntimeEnabled(bool value) async {
+    _qolRuntimeEnabled = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.qolRuntimeEnabled', value);
+  }
+
+  Future<void> savePageCheckpoint(AndroidPageCheckpoint? value) {
+    if (!_restoreSinglePage) value = null;
+    final encoded = value?.encode();
+    if (encoded == _pageCheckpoint?.encode()) return _pageWriteLane;
+    _pageCheckpoint = value;
+    _pageWriteLane = _pageWriteLane.then((_) async {
+      try {
+        final file = _pageCheckpointFile;
+        if (file == null) return;
+        if (encoded == null) {
+          if (await file.exists()) await file.delete();
+        } else {
+          final temp = File('${file.path}.tmp');
+          await temp.writeAsString(encoded, flush: true);
+          await temp.rename(file.path);
+        }
+      } catch (error) {
+        debugPrint('[AndroidUI] Could not persist navigation checkpoint: ${error.runtimeType}');
+      }
+    });
+    return _pageWriteLane;
+  }
+
   String _controlsPosition = bottomRight;
   String _defaultStartPage = '/';
   bool _zoomEnabled = false;
@@ -98,6 +162,10 @@ class AndroidUiService extends ChangeNotifier {
   Future<void> init() async {
     try {
       _prefs = await SharedPreferences.getInstance();
+      _restoreSinglePage = _prefs?.getBool('android.ui.restoreSinglePage') ?? true;
+      _qolRuntimeEnabled = _prefs?.getBool('android.ui.qolRuntimeEnabled') ?? true;
+      _persistChatDrafts = _prefs?.getBool('android.ui.persistChatDrafts') ?? false;
+      _backgroundCloudSync = _prefs?.getBool('android.ui.backgroundCloudSync') ?? false;
       final saved = _prefs?.getString(_controlsPositionKey);
       if (saved != null && allowedPositions.contains(saved)) {
         _controlsPosition = saved;
@@ -122,6 +190,19 @@ class AndroidUiService extends ChangeNotifier {
         ..addAll(hidden.where(quickMenuItems.containsKey));
     } catch (e) {
       debugPrint('[AndroidUI] Could not load UI preferences: $e');
+    }
+    try {
+      final root = await getApplicationSupportDirectory();
+      await root.create(recursive: true);
+      final file = File('${root.path}/android-navigation-checkpoint-v1.json');
+      _pageCheckpointFile = file;
+      if (_restoreSinglePage && await file.exists() && await file.length() <= 4096) {
+        _pageCheckpoint = AndroidPageCheckpoint.decode(await file.readAsString());
+      } else if (!_restoreSinglePage && await file.exists()) {
+        await file.delete();
+      }
+    } catch (error) {
+      debugPrint('[AndroidUI] Navigation checkpoint unavailable: ${error.runtimeType}');
     }
   }
 

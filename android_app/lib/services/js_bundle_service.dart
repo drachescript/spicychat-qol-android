@@ -13,6 +13,7 @@ class JsBundleService extends ChangeNotifier {
   static const bundledExtensionVersion = '0.3.37';
 
   final QolUpdateService qolUpdates;
+  final bool runtimeEnabled;
 
   String _cssContent = '';
   String _jsBundle = '';
@@ -23,8 +24,12 @@ class JsBundleService extends ChangeNotifier {
   String _lastAssetLoadTiming = 'not-measured';
   String _optionsHtml = '';
   final Map<String, String> _optionsSupportText = {};
+  bool _runtimeUsesDownloadedAssets = false;
+  String _runtimeAssetSha = '';
+  Future<void>? _optionsLoad;
 
-  JsBundleService({required this.qolUpdates});
+
+  JsBundleService({required this.qolUpdates, this.runtimeEnabled = true});
 
   String get cssContent => _cssContent;
   String get jsBundle => _jsBundle;
@@ -217,7 +222,7 @@ class JsBundleService extends ChangeNotifier {
     // The existing optional loader is also used by the Android foreground
     // scanner. These modules are pinned to QoL v0.3.33; details uses a reviewed compact adapter.
     if (relative == 'shared/android-scanner-runtime-v1') {
-      if (!const {'0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_extensionVersion)) return null;
+      if (!const {'0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_extensionVersion)) return null;
       const sources = <String,String>{
         'your-stats-details.js':'72eafe0b248e7fc9adaefc53cde9a4b8e8ba0961',
         'shared-your-stats-storage.js':'2239fe9ecafc223fe34255ec8ceb2e4f60d42663',
@@ -451,7 +456,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
     if (file.endsWith('/chat-export.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14','53adbe29b734dd41326e3a3818ead8d33f79356f','932e97b6cadbc73349fc9cd9e1f62998dd10617d','97345f0301d3cf3b156bbc2605a86782e6661ce8','bd3f3905b2fb0a30b24b7361f22452cbfb4aafea','e61c9a2ad897383d52d46ecde18480d9b2b98341', 'dd4724b78542319e7311aaf7af09ca6a3b22d521','ecfcd701e9932b7c91f921d30e2a121cf6e0ba12'}.contains(blob)) {
+      if (const {'8aace193b874ffb61a0f3e8acf70678eddf0312a','54c74b637a92826f8ac1bc5e8cd2122624da8f14','53adbe29b734dd41326e3a3818ead8d33f79356f','932e97b6cadbc73349fc9cd9e1f62998dd10617d','97345f0301d3cf3b156bbc2605a86782e6661ce8','bd3f3905b2fb0a30b24b7361f22452cbfb4aafea','e61c9a2ad897383d52d46ecde18480d9b2b98341', 'dd4724b78542319e7311aaf7af09ca6a3b22d521','ecfcd701e9932b7c91f921d30e2a121cf6e0ba12','276b31ae3eb3da7bd9c543c2fef3026662740a03'}.contains(blob)) {
         const anchor = '    document.documentElement.appendChild(modal);';
         if (source.split(anchor).length != 2) {
           throw StateError('Reviewed Android export modal anchor changed');
@@ -478,7 +483,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
       notify(true);
     }''');
       }
-      if(blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||(blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'||blob=='ecfcd701e9932b7c91f921d30e2a121cf6e0ba12')){
+      if(blob=='276b31ae3eb3da7bd9c543c2fef3026662740a03'||blob=='bd3f3905b2fb0a30b24b7361f22452cbfb4aafea'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||(blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'||blob=='ecfcd701e9932b7c91f921d30e2a121cf6e0ba12')){
         final replacements=<(String,String)>[
           (r'''      if(opts.fileHandle){writer=await opts.fileHandle.createWritable();}''',r'''
       if(DS.isNativeAndroidStorage?.()&&!disk){
@@ -532,7 +537,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
           source=source.replaceFirst(pair.$1,pair.$2);
         }
       }
-      if(blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||(blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'||blob=='ecfcd701e9932b7c91f921d30e2a121cf6e0ba12')){
+      if(blob=='276b31ae3eb3da7bd9c543c2fef3026662740a03'||blob=='e61c9a2ad897383d52d46ecde18480d9b2b98341'||(blob=='dd4724b78542319e7311aaf7af09ca6a3b22d521'||blob=='ecfcd701e9932b7c91f921d30e2a121cf6e0ba12')){
         final captureReplacements=<(String,String)>[
           (r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null } = {}) {''',r'''  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null, forceNew = false } = {}) {'''),
           (r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress});''',r'''      return loadAllMessagesViaApiLegacy({settings,lock,onProgress,forceNew});'''),
@@ -633,6 +638,20 @@ blockedArchiveRemotePreservation=function(archive,availability){
         reportedDifference,'''),
           (r'''      if (DS.isNativeAndroidStorage?.() && !status?.checkpoint) countNote.textContent = "Android captures are held in memory; they cannot resume after closing or reloading. SpicyChat’s native count may differ from the active conversation chain.";''',r'''      if (DS.isNativeAndroidStorage?.() && !status?.checkpoint) countNote.textContent = status?.androidCapturePages ? `Local export journal: ${status.androidCapturePages} verified linked pages saved${status.androidRestoredPages?`; ${status.androidRestoredPages} restored`:""}${status.androidCaptureInterrupted?"; further checkpoint writes not confirmed":""}. Reopening API export can resume matching pages; Fresh API capture refetches older history.` : "No local export checkpoint confirmed. Capture is held in memory. SpicyChat’s native count may differ from the active conversation chain.";'''),
         ];
+        if (blob=='276b31ae3eb3da7bd9c543c2fef3026662740a03') {
+          // The reviewed 0.3.38 legacy wrapper carries boundedLocal and retries
+          // only on foreground interruption. Keep that behavior and forward
+          // forceNew through both entry points.
+          captureReplacements[0] = (
+            '  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null, boundedLocal=false } = {}) {',
+            '  async function loadAllMessagesViaApiLegacy({ settings, lock = null, onProgress = null, boundedLocal=false, forceNew=false } = {}) {');
+          captureReplacements[1] = (
+            '      return loadLegacyExportWithRecovery({settings,lock,onProgress});',
+            '      return loadLegacyExportWithRecovery({settings,lock,onProgress,forceNew});');
+          const bounded = 'return loadLegacyExportWithRecovery({settings,lock,onProgress,boundedLocal:true});';
+          if (source.split(bounded).length != 2) throw StateError('Reviewed bounded export wrapper changed');
+          source=source.replaceFirst(bounded,'return loadLegacyExportWithRecovery({settings,lock,onProgress,boundedLocal:true,forceNew});');
+        }
         if(!captureReplacements.every((pair)=>source.split(pair.$1).length==2))throw StateError('Reviewed Android capture anchors changed');
         for(final pair in captureReplacements){source=source.replaceFirst(pair.$1,pair.$2);}
       }
@@ -665,7 +684,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
     if (file.endsWith('/options-account-sync.js')) {
       final bytes=utf8.encode(source.replaceAll('\r\n','\n'));
       final blob=sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'),...bytes]).toString();
-      if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'||(blob=='c60014fe7443dd73d9c1917086c722d1951f5f2e'||blob=='2cd097873cf8ddab790d940d9a94039239553fcc')){
+      if(blob=='71586249b2f82243c79c2bd65a09d07a5c730c9d'||(blob=='c60014fe7443dd73d9c1917086c722d1951f5f2e'||blob=='2cd097873cf8ddab790d940d9a94039239553fcc'||blob=='8baa47d0442ea0e295744f1339235523caed1744')){
         const auditAnchor=r'''  lines.push("Cloud totals combine published device journals; they do not prove the phone downloaded changes. Sizes exclude database overhead, revision history and Cloudflare billing overhead. No data was deleted.");''';
         if(source.split(auditAnchor).length!=2)throw StateError('Reviewed cloud audit anchor changed');
         source=source.replaceFirst(auditAnchor,r'''
@@ -1037,10 +1056,10 @@ blockedArchiveRemotePreservation=function(archive,availability){
     if (file.endsWith('/your-stats-native.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n','\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if(!const {'e4ad097d6c5e29df6a4c34a4509f218481e08f48','8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7','8c8e1ab57652ac1c5db074420990d011e76a2094','e7c131b47047ae7453292debad6342398fe8a51c','56fd8151a41ebac57b915f0f39ae48da76b902fd'}.contains(blob)) return '// Your Stats dashboard is unavailable on Android.';
+      if(!const {'e4ad097d6c5e29df6a4c34a4509f218481e08f48','8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7','8c8e1ab57652ac1c5db074420990d011e76a2094','e7c131b47047ae7453292debad6342398fe8a51c','56fd8151a41ebac57b915f0f39ae48da76b902fd','06b758a9224b8a7e13c7d5131b20852c7b58b6e7'}.contains(blob)) return '// Your Stats dashboard is unavailable on Android.';
       const anchor = "    const idle=m.type==='DSQ_YOUR_STATS_IDLE_NATIVE';";
       if(source.split(anchor).length != 2) throw StateError('Reviewed native account reader changed');
-      if (blob=='8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7'||blob=='8c8e1ab57652ac1c5db074420990d011e76a2094'||(blob=='e7c131b47047ae7453292debad6342398fe8a51c'||blob=='56fd8151a41ebac57b915f0f39ae48da76b902fd')) {
+      if (blob=='8c8ab41d71f1edec1f4d92d0f67a47f40dbc56d7'||blob=='8c8e1ab57652ac1c5db074420990d011e76a2094'||(blob=='e7c131b47047ae7453292debad6342398fe8a51c'||blob=='56fd8151a41ebac57b915f0f39ae48da76b902fd'||blob=='06b758a9224b8a7e13c7d5131b20852c7b58b6e7')) {
         const passiveGate = r"""&&cfg.mode!=='disabled'&&!['receiver','off'].includes(d.dsqScannerSyncConfigV1?.role)""";
         const roleGate = r"""&&cfg.mode!=='disabled'&&d.dsqScannerSyncConfigV1?.scope===cfg.key&&['producer','both','local'].includes(d.dsqScannerSyncConfigV1?.role)""";
         if (source.split(passiveGate).length != 2) {
@@ -1057,7 +1076,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
         const newGate = r'''    if(cfg?.key!==scope||cfg.history!==true||cfg.mode==='disabled')return;
     const role=(await DS.storageGet(['dsqScannerSyncConfigV1'],{strict:true})).dsqScannerSyncConfigV1;
     if(role?.scope!==scope||!['producer','both','local'].includes(role.role))return;''';
-        if ((blob=='e7c131b47047ae7453292debad6342398fe8a51c'||blob=='56fd8151a41ebac57b915f0f39ae48da76b902fd')) {
+        if ((blob=='e7c131b47047ae7453292debad6342398fe8a51c'||blob=='56fd8151a41ebac57b915f0f39ae48da76b902fd'||blob=='06b758a9224b8a7e13c7d5131b20852c7b58b6e7')) {
           const combinedGate = "    if(!(cfg?.key===scope&&cfg.history===true)&&config[manualKey]!==true&&!(rp?.enabled===true&&rp.history===true))return;";
           const combinedReplacement = r'''    const explicitHistory=config[manualKey]===true||(rp?.enabled===true&&rp.history===true);
     if(!explicitHistory){
@@ -1169,8 +1188,8 @@ blockedArchiveRemotePreservation=function(archive,availability){
     if (file.endsWith('/core.js')) {
       final bytes = utf8.encode(source.replaceAll('\r\n', '\n'));
       final blob = sha1.convert([...utf8.encode('blob ${bytes.length}\u0000'), ...bytes]).toString();
-      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb', '4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812'}.contains(blob)) {
-        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812'}.contains(blob)) {
+      if (const {'71133824b239afd126f49d7be9010e73c37f245a', 'ea896b5abc7e8bed8ba3b764de16a7eb57af38eb', '4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812','acc530171af0c09bfbdf92bd4d6378750dcb7f4b'}.contains(blob)) {
+        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812','acc530171af0c09bfbdf92bd4d6378750dcb7f4b'}.contains(blob)) {
           const strictRestoreAnchor = r'''    const result = await DS.storageGet(["settings", ...keys], {strict:true});
     requireCurrent(ownership);
     // storageGet rejects''';
@@ -1222,12 +1241,12 @@ blockedArchiveRemotePreservation=function(archive,availability){
           (r'''    return {settingsChanged:!!changes.settings,sharedKeysChanged:keys.size>0};''', r'''    DS.androidRestoreRevision=revision.revision;
     return {settingsChanged:!!changes.settings,sharedKeysChanged:Object.keys(changes).some(key=>key!=="settings")};'''),
         ];
-        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812'}.contains(blob) && !replacements.every((pair) => source.split(pair.$1).length == 2)) {
+        if (const {'8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812','acc530171af0c09bfbdf92bd4d6378750dcb7f4b'}.contains(blob) && !replacements.every((pair) => source.split(pair.$1).length == 2)) {
           throw StateError('Reviewed Android restoration anchors changed');
         }
         if (replacements.every((pair) => source.split(pair.$1).length == 2)) {
           for (final pair in replacements) { source = source.replaceFirst(pair.$1, pair.$2); }
-          if (const {'4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812'}.contains(blob)) {
+          if (const {'4422b4a47b6d806881fb68c9805a53547a72a39b', '8672100c0e683f6983cc3d90a4e6496660f9bcc8', 'b08d83c4bd3aeb487cbfa03e63fbe0b043ad2ace','16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812','acc530171af0c09bfbdf92bd4d6378750dcb7f4b'}.contains(blob)) {
             source += r'''
 ;(()=>{const DS=window.DragonScriptQoL;if(!DS?.state||window.__DSQ_TAB_GATE__?.paused)return;
   DS.readObservedAccountScope=async()=>{
@@ -1246,7 +1265,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
           }
         }
       }
-      if (const {'16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812'}.contains(blob)) {
+      if (const {'16031ce4db04dc17b736e9bb32eba7718349ec77','678aadddc42b2305f50978140dd1c8328059f93d','1fe4df0ea9f41b6bbd06f5755eedcd71945a53da','5321d523c2c9f34f21f5ceddd0055caf34ac4d25','45b964e8ef6a3d7d2f3cedbd2abb71d465fd8885','f5b07202abe10784fb78d710e74bffae6a007106','f84e55a8293f463979079d62f5c4d487a5209e6a','98229ecd1c7c2e9c6006c6fd3c6fffffeb18011a','36515eca06a741d95a967a3aebfe166dcd690812','acc530171af0c09bfbdf92bd4d6378750dcb7f4b'}.contains(blob)) {
         source = r'''          if (window.__spicyChatQolAndroidApp) {
             window.DSQNativeCapabilities = Object.freeze({schemaVersion:1,operations:Object.freeze({
               favoritesScanJournal:typeof navigator.locks?.request==='function',favoritesRecoverySearch:true,
@@ -1918,6 +1937,7 @@ blockedArchiveRemotePreservation=function(archive,availability){
 ''';
 
   Future<void> loadAssets() async {
+    if (!runtimeEnabled) return;
     final loadClock = Stopwatch()..start();
     final cssClock = Stopwatch()..start();
     final remoteActive = qolUpdates.hasDownloadedBundle;
@@ -2337,9 +2357,12 @@ $earlyMainSource
     }
     _jsBundle = buffer.toString();
     final runtimeReadMs = runtimeClock.elapsedMilliseconds;
-    final optionsClock = Stopwatch()..start();
-    await _loadOptions(remoteActive: remoteActive);
-    final optionsReadMs = optionsClock.elapsedMilliseconds;
+    _runtimeUsesDownloadedAssets = remoteActive;
+    _runtimeAssetSha = remoteActive ? qolUpdates.activeSha : '';
+    // Options is a separate surface. Avoid assembling and retaining its
+    // multi-megabyte HTML during every ordinary application startup.
+    releaseOptionsAssets();
+    const optionsReadMs = 0;
     _lastAssetLoadTiming = 'source=${remoteActive ? "downloaded" : "APK"}; '
         'cssReadMs=$cssReadMs; earlyAssetReadMs=$earlyReadMs; '
         'runtimeReadAndAssemblyMs=$runtimeReadMs; '
@@ -2348,6 +2371,34 @@ $earlyMainSource
   }
 
   Future<void> reloadAfterQolUpdate() => loadAssets();
+
+  Future<void> ensureOptionsAssets() async {
+    if (!runtimeEnabled) throw StateError('QoL is disabled');
+    final inFlight = _optionsLoad;
+    if (inFlight != null) return inFlight;
+    if (_optionsHtml.isNotEmpty) return;
+    final remote = _runtimeUsesDownloadedAssets;
+    final sha = _runtimeAssetSha;
+    bool current() => remote == _runtimeUsesDownloadedAssets &&
+        sha == _runtimeAssetSha && (!remote || (qolUpdates.hasDownloadedBundle && qolUpdates.activeSha == sha));
+    if (!current()) throw StateError('QoL bundle changed; retry Options');
+    final task = _loadOptions(remoteActive: remote);
+    _optionsLoad = task;
+    try {
+      await task;
+      if (!current()) throw StateError('QoL bundle changed; retry Options');
+    } catch (_) {
+      releaseOptionsAssets();
+      rethrow;
+    } finally {
+      _optionsLoad = null;
+    }
+  }
+
+  void releaseOptionsAssets() {
+    _optionsHtml = '';
+    _optionsSupportText.clear();
+  }
 
   Future<void> _loadOptions({required bool remoteActive}) async {
     Future<String?> loadOptional(

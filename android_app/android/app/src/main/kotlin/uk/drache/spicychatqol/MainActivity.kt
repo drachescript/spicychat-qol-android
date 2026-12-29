@@ -41,6 +41,7 @@ class MainActivity : FlutterActivity() {
 
     // DS_ANDROID_033_PRIVATE_ENGINE_V1: no worker until quota/export is used.
     private var qolPrivateStorage: QolPrivateStorage? = null
+    private val chatDraftVault by lazy { ChatDraftVault(applicationContext) }
     private val privateSyncVault by lazy { PrivateSyncVault(applicationContext) }
     private val privateSyncExecutor = java.util.concurrent.ThreadPoolExecutor(1, 1, 10L, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue<Runnable>(2))
 
@@ -336,6 +337,14 @@ class MainActivity : FlutterActivity() {
             appInfoChannel,
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "chatDraftVault" -> {
+                    val args = call.arguments as? Map<*, *>
+                    if (args == null) { result.success(mapOf("ok" to false)); return@setMethodCallHandler }
+                    try { privateSyncExecutor.execute {
+                        val reply = try { chatDraftVault.run(args) } catch (_: Exception) { mapOf("ok" to false) }
+                        runOnUiThread { result.success(reply) }
+                    } } catch (_: java.util.concurrent.RejectedExecutionException) { result.success(mapOf("ok" to false)) }
+                }
                 "privateSyncVault" -> {
                     val args = call.arguments as? Map<*, *>
                     if (args == null) { result.success(mapOf("ok" to false)); return@setMethodCallHandler }

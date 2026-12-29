@@ -28,5 +28,24 @@ const assert=require("node:assert/strict"), fs=require("node:fs"),vm=require("no
  // Producer: due ordinary and scanner proceed despite ordinary failure; native scan last.
  prefs.syncIntervalMinutes=30;state.lastSyncAt=0;state.lastSyncAttemptAt=0;values.config={...preset,role:"both"};values.scan.mode="background";values.status.lastCheckAt=0;values["fy:"+scope].lastCheckAt=0;events=[];vm.runInContext("lastAutoAttempt=0; lastAutoSuccess=0",ctx);
  await tick();assert.deepEqual(events,["ordinary","scanner","fy","scan"]);
+ // Native-admitted background window runs only due ordinary sync.
+ const bgStart=source.indexOf("    window.__dsAndroidRunDueBackgroundCloudSync=");
+ const bgEnd=source.indexOf("    let autoTimer = null;",bgStart);
+ assert.ok(bgStart>=0&&bgEnd>bgStart);
+ let admitted=true;
+ const bg=vm.createContext({Date,Promise,Number,ordinaryBackgroundDeadline:0,syncQueued:0,syncChain:Promise.resolve(),
+   syncForeground:()=>active,anyListsActive:()=>false,getSyncContext:async()=>({state,auth:{token:"x"},prefs}),
+   cloudProviderSelected:async()=>true,getCloudBackoff:async()=>({}),
+   syncNowInternal:async()=>{ordinary++;return {ok:true,receipt:{}};},
+   window:{flutter_inappwebview:{callHandler:async name=>name==="androidBackgroundCloudAllowed"&&admitted}}
+ });
+ vm.runInContext(source.slice(bgStart,bgEnd),bg);
+ const background=()=>bg.window.__dsAndroidRunDueBackgroundCloudSync();
+ active=false; state.lastSyncAt=0;state.lastSyncAttemptAt=0;
+ const before=ordinary;assert.equal(await background(),"completed");assert.equal(ordinary,before+1);
+ admitted=false;assert.equal(await background(),"deferred");assert.equal(ordinary,before+1);
+ admitted=true;active=true;assert.equal(await background(),"skipped");
+ assert.equal(ordinary,before+1);
+ console.log("PASS bounded native-admitted ordinary background sync");
  console.log("PASS independent due times, resume catch-up, receive-only, ordinary failure isolation and cloud-first scheduling");
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -209,7 +209,8 @@ void main() async {
     );
   }
 
-  final bundleService = JsBundleService(qolUpdates: qolUpdateService);
+  final bundleService = JsBundleService(qolUpdates: qolUpdateService,
+      runtimeEnabled: androidUiService.qolRuntimeEnabled);
   qolUpdateService.onBundleActivated = bundleService.reloadAfterQolUpdate;
   try {
     await bundleService.loadAssets().timeout(const Duration(seconds: 15));
@@ -324,6 +325,7 @@ class _SpicyChatQolAppState extends State<SpicyChatQolApp> {
   }
 
   Future<void> _runAutomaticQolUpdateCheck() async {
+    if (!widget.bundleService.runtimeEnabled) return;
     final updates = Provider.of<QolUpdateService>(
       context,
       listen: false,

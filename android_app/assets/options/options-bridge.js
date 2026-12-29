@@ -1232,7 +1232,7 @@
   }
   function normalizeListLedger(value) {
     const src = value && typeof value === "object" ? value : {};
-    return { version: 1, local: src.local || {}, cloud: src.cloud || {}, lastIds: src.lastIds || {}, dirty: src.dirty || {} };
+    return { version: 1, local: src.local || {}, cloud: src.cloud || {}, lastIds: src.lastIds || {}, dirty: src.dirty || {}, due: src.due || {}, blockSeen: src.blockSeen || {}, blockProtection: src.blockProtection || null, cloudAccount: typeof src.cloudAccount==="string"?src.cloudAccount:"" };
   }
   function chooseListOp(a, b) {
     if (!a) return b;
@@ -1280,6 +1280,12 @@
   }
   const cloudLedgerBaselines = new WeakMap();
   async function compareCloudStorage(expected, payload) {
+    const bound=payload[LIST_LEDGER_KEY]?.cloudAccount;
+    if(bound){
+      const state=(await storageGet([STATE_KEY]))[STATE_KEY];
+      if(state?.accountId!==bound)throw Error("Saved-list journal belongs to a different cloud account; retained locally.");
+      expected={...expected,[STATE_KEY]:state};
+    }
     if (!await window.__dsAndroidCloudCompareSet(expected,payload)) throw Error("Cloud list or ledger changed; retry from authoritative storage");
   }
   // Retry only an explicit native compare conflict, rebuilding from storage.
@@ -1295,10 +1301,13 @@
     const r = await storageGet([LIST_LEDGER_KEY]);
     const raw = r[LIST_LEDGER_KEY];
     if (raw !== undefined && (!cloudObject(raw) || raw.version !== 1 ||
-        ['local','cloud','lastIds','dirty'].some(key => !cloudObject(raw[key])))) {
+        (['local','cloud','lastIds','dirty'].some(key => !cloudObject(raw[key])) || ['due','blockSeen'].some(key=>raw[key]!==undefined&&!cloudObject(raw[key]))))) {
       throw Error("Invalid Cloud Sync ledger; local data retained");
     }
     const ledger = normalizeListLedger(raw);
+    const {state}=await getSyncContext();
+    if(ledger.cloudAccount&&ledger.cloudAccount!==state.accountId)throw Object.assign(Error("Saved-list journal belongs to another cloud account; preserved for reconciliation."),{code:"cloud-ledger-account-mismatch"});
+    if(state.accountId)ledger.cloudAccount=state.accountId;
     cloudLedgerBaselines.set(ledger, JSON.stringify(raw ?? null));
     return ledger;
   }
@@ -1764,11 +1773,13 @@
     const deletedData = (deletedKeys || []).filter(key => parseListDataKey(key));
     if (incomingData.length || deletedData.length) {
       const ledger = await readListLedger();
+      if(needsCausalBlockedBridge(ledger))rememberBlockedParents(ledger);
       for (const [key, value] of incomingData) {
         const parsed = parseListDataKey(key);
         if (parsed && listMayDownload(prefs, parsed.scope)) ledger.cloud[key] = value;
       }
       for (const key of deletedData) delete ledger.cloud[key];
+      if(needsCausalBlockedBridge(ledger))rememberBlockedParents(ledger);
       await writeListLedger(ledger);
     }
     const ordinaryChanges = dataOnly || !canAutoDownload(prefs) ? {} :
@@ -1879,6 +1890,132 @@
   // has one latest operation per ID, so repeated refreshes don't add duplicates.
   // Recover missed additions without manufacturing a recent unblock/reblock.
   // Missing members or a known newer tombstone require explicit reconciliation.
+  // Reviewed shared QoL v0.3.38 causal operation rules; native CAS owns persistence.
+  function hasCausalBlockedJournal(ledger) {
+    return Object.keys(ledger?.blockSeen||{}).length>0 ||
+      Object.values(ledger?.local?.blockedBots||{}).some(op=>Array.isArray(op)&&op.length>2) ||
+      Object.entries(ledger?.cloud||{}).some(([k,v])=>parseListDataKey(k)?.scope==="blockedBots"&&v?.causal!=null);
+  }
+  function needsCausalBlockedBridge(ledger) {
+    return String(window.__spicyChatQolBundledVersion||"")==="0.3.38" || hasCausalBlockedJournal(ledger);
+  }
+  const blockToken = op => op?.[2]?.kind === "block" && /^[a-f0-9-]{36}$/i.test(op[2].rev || "") ? op[2].rev : "legacy:" + op[0];
+  const removalProof = op => op?.[1] === 0 && op[2]?.kind === "user-unblock" &&
+    Array.isArray(op[2].parents) && op[2].parents.length > 0 && op[2].parents.length <= 512 &&
+    op[2].parents.every(v => typeof v === "string" && /^(?:legacy:[0-9]+|[a-f0-9-]{36})$/i.test(v));
+  function listOperationSets(ledger,scope) {
+    const sets=Object.create(null);
+    const add=(id,op)=>{
+      if(!validListMember(id)||(id.startsWith("name:")&&scope!=="blockedBots"))return;
+      if(!Number.isSafeInteger(Number(op?.[0]))||Number(op[0])<=0||![0,1].includes(op[1]))throw Error("Invalid cloud list operation; local data retained");
+      (sets[id] ||= []).push(op);
+    };
+    for(const [id,op] of Object.entries(ledger.local[scope]||{}))add(id,op);
+    for(const [key,snapshot] of Object.entries(ledger.cloud||{})){
+      if(parseListDataKey(key)?.scope!==scope)continue;
+      if(!Array.isArray(snapshot?.entries))throw Error("Invalid cloud list shard; local data retained");
+      for(const [id,stamp,enabled] of snapshot.entries)add(id,[Number(stamp),enabled,snapshot.causal?.[id]]);
+    }
+    return sets;
+  }
+  function observedBlockParents(ledger,id,ops) {
+    return [...new Set([...(Array.isArray(ledger.blockSeen?.[id])?ledger.blockSeen[id]:[]),...ops.filter(op=>op[1]===1).map(blockToken)])].sort();
+  }
+  function bestListOperations(ledger, scope) {
+    const best=Object.create(null),sets=listOperationSets(ledger,scope);
+    for(const [id,ops] of Object.entries(sets)){
+      if(scope!=="blockedBots"){best[id]=ops.reduce(chooseListOp);continue;}
+      const parents=observedBlockParents(ledger,id,ops);
+      const adds=ops.filter(op=>op[1]===1);
+      const removal=ops.filter(op=>removalProof(op)&&parents.length>0&&parents.every(t=>op[2].parents.includes(t))).reduce(chooseListOp,null);
+      // Remove only if a verified user operation observed EVERY known block.
+      // A concurrent or older-client add remains protected regardless of clock.
+      best[id]=removal || adds.reduce(chooseListOp,null) || ops.reduce(chooseListOp);
+    }
+    return best;
+  }
+  function reconcileProtectedJournal(ledger,ids,value,prefs,state) {
+    const scope="blockedBots", before=new Set(ledger.lastIds[scope]||[]),current=new Set(ids);
+    const known=Array.isArray(ledger.lastIds[scope]),ops=ledger.local[scope]||=Object.create(null);
+    const dirty=new Set(ledger.dirty[scope]||[]),sets=listOperationSets(ledger,scope),best=bestListOperations(ledger,scope);
+    const seen=ledger.blockSeen||={},stats={retainedUnverified:0,verifiedUnblocks:0,retainedConcurrent:0,unaccounted:0};
+    let changed=!known;
+    const write=(id,enabled,meta)=>{
+      const stamp=Math.max(now(),Number(best[id]?.[0]||0)+1);
+      if(!Number.isSafeInteger(stamp)||stamp>now()+86400000)throw Error("Implausible blocked-list revision; local data retained");
+      ops[id]=[stamp,enabled,meta];dirty.add(listShard(id));changed=true;
+    };
+    for(const id of new Set([...Object.keys(sets),...before,...current])){
+      const parents=observedBlockParents(ledger,id,sets[id]||[]);
+      if(parents.length&&!equalValue(seen[id],parents)){seen[id]=parents;changed=true;}
+      if(current.has(id)){
+        const intent=value?.[id];
+        const explicitAdd=intent?.account===state.accountId&&intent.kind==="block-intent"&&/^[a-f0-9-]{36}$/i.test(intent.rev||"")&&ops[id]?.[2]?.rev!==intent.rev;
+        if(explicitAdd||!best[id]||(!before.has(id)&&known)||(best[id][1]===0&&(!removalProof(best[id])||!known))){
+          // Unknown removals or recovered local members never become unblocks.
+          write(id,1,{kind:"block",rev:explicitAdd?intent.rev:randomUuid()});
+          if(best[id]?.[1]===0)stats.retainedUnverified++;
+        }
+      }else if(before.has(id)){
+        const proof=value?.[id];
+        if(proof?.account===state.accountId&&removalProof([1,0,proof])&&parents.length&&parents.every(t=>proof.parents.includes(t))){
+          if(!removalProof(ops[id])||!equalValue(ops[id][2].parents,proof.parents)){
+            write(id,0,{kind:"user-unblock",parents:proof.parents});stats.verifiedUnblocks++;
+          }
+        }else if(best[id]?.[1]===0&&removalProof(best[id])&&parents.length&&parents.every(t=>best[id][2].parents.includes(t))){
+          // An already applied verified remote tombstone is not a local edit.
+        }else{
+          // Preserve the prior membership until sync can restore it. Do not
+          // turn an omitted/imported/cleaned-up record into a cloud removal.
+          current.add(id);stats.retainedUnverified++;
+          if(!best[id]||best[id][1]===0)write(id,1,{kind:"block",rev:randomUuid()});
+        }
+      }
+    }
+    const next=[...current].sort();
+    if(!equalValue(ledger.lastIds[scope],next)){ledger.lastIds[scope]=next;changed=true;}
+    ledger.dirty[scope]=[...dirty];
+    if(changed&&listMayUpload(prefs,scope)&&dirty.size&&!ledger.due[scope])ledger.due[scope]=now()+androidListDelay(prefs,scope)*60000;
+    if(stats.retainedUnverified||stats.verifiedUnblocks) {ledger.blockProtection={...stats,at:now()};changed=true;}
+    return changed;
+  }
+
+  function rememberBlockedParents(ledger) {
+    for(const [id,ops] of Object.entries(listOperationSets(ledger,"blockedBots"))){
+      const parents=observedBlockParents(ledger,id,ops);
+      if(parents.length)ledger.blockSeen[id]=parents;
+    }
+  }
+  function causalBlockedEdit(ledger,before,after,selected,add,prefs,state) {
+    const scope="blockedBots";
+    // Seed only witnessed membership, never infer tombstones from a missing row.
+    reconcileProtectedJournal(ledger,before,null,prefs,state);
+    rememberBlockedParents(ledger);
+    const sets=listOperationSets(ledger,scope),best=bestListOperations(ledger,scope);
+    const baseline=new Set(ledger.lastIds[scope]), afterSet=new Set(after);
+    const ops=ledger.local[scope],dirty=new Set(ledger.dirty[scope]||[]);
+    for(const id of selected){
+      if(add?!afterSet.has(id):!before.includes(id)||afterSet.has(id))continue;
+      const parents=observedBlockParents(ledger,id,sets[id]||[]);
+      const stamp=Math.max(now(),Number(best[id]?.[0]||0)+1);
+      if(!Number.isSafeInteger(stamp)||stamp>now()+86400000)throw Error("Implausible blocked-list revision");
+      if(add){
+        ops[id]=[stamp,1,{kind:"block",rev:randomUuid()}];baseline.add(id);
+      }else{
+        if(!parents.length||parents.length>512)throw Error("Unblock history is incomplete; review before retrying");
+        ops[id]=[stamp,0,{kind:"user-unblock",parents}];baseline.delete(id);
+      }
+      dirty.add(listShard(id));
+    }
+    ledger.lastIds[scope]=[...baseline].sort();ledger.dirty[scope]=[...dirty];
+    rememberBlockedParents(ledger);
+  }
+  function causalBlockedPatch(ledger,shard,entries) {
+    const operations=ledger.local.blockedBots||{};
+    const safe=entries.filter(([id,,enabled])=>enabled===1||removalProof(operations[id]));
+    const causal=Object.fromEntries(safe.filter(([id])=>operations[id]?.[2]).map(([id])=>[id,operations[id][2]]));
+    return {version:1,scope:"blockedBots",entries:safe,causal};
+  }
   function reconcileListJournal(ledger, scope, ids) {
     const prior=ledger.lastIds[scope];
     const known=Array.isArray(prior);
@@ -1919,7 +2056,10 @@
       try {
       const row=await storageGet([info.storage]);
       requireListShape(scope,row[info.storage],!ledger.lastIds[scope]?.length);
-      if(reconcileListJournal(ledger,scope,listIds(row[info.storage],scope)))modified=true;
+      if(scope==="blockedBots"&&needsCausalBlockedBridge(ledger)){
+        const {state}=await getSyncContext();
+        if(reconcileProtectedJournal(ledger,listIds(row[info.storage],scope),null,prefs,state))modified=true;
+      }else if(reconcileListJournal(ledger,scope,listIds(row[info.storage],scope)))modified=true;
       if(initQuarantines.delete(scope))scopeQuarantines.delete(scope);
       } catch(e){if(e.listQuarantine!==scope)throw e;initQuarantines.add(scope);scopeQuarantines.set(scope,e.message);}
     }
@@ -1946,6 +2086,14 @@
     }
     expectedListWrites.delete(scope);
     const ledger = await readListLedger();
+    if(scope==="blockedBots"&&needsCausalBlockedBridge(ledger)){
+      const {state}=await getSyncContext();
+      if(reconcileProtectedJournal(ledger,next,null,prefs,state)){
+        await compareCloudStorage({[LIST_LEDGER_KEY]:JSON.parse(cloudLedgerBaselines.get(ledger)),[LIST_SOURCES[scope].storage]:actual[LIST_SOURCES[scope].storage]},{[LIST_LEDGER_KEY]:ledger});
+      }
+      if(listMayUpload(prefs,scope))await armAndroidListUpload();
+      return;
+    }
     if (!Array.isArray(ledger.lastIds[scope])) {
       // Never guess which old entries were removed before syncing was enabled.
       await initializeSelectedLists(prefs);
@@ -2026,7 +2174,8 @@
     for (const [scope, info] of Object.entries(LIST_SOURCES)) {
       if (!listMayDownload(prefs, scope)||initQuarantines.has(scope)) continue;
       try {
-      const best = {};
+        const causal=scope==="blockedBots"&&needsCausalBlockedBridge(ledger);
+      let best = {};
       for (const [id, op] of Object.entries(ledger.local[scope] || {})) best[id] = op;
       for (const [key, snapshot] of Object.entries(ledger.cloud || {})) {
         if (parseListDataKey(key)?.scope !== scope || !Array.isArray(snapshot?.entries)) continue;
@@ -2035,11 +2184,12 @@
           best[id] = chooseListOp(best[id], [timestamp, enabled]);
         }
       }
+      if(causal)best=bestListOperations(ledger,scope);
       const data = await storageGet([info.storage]);
       const oldValue = data[info.storage];
       requireListShape(scope,oldValue,(ledger.lastIds[scope] || []).length === 0);
       const oldIds = listIds(oldValue, scope);
-      requireAccountedList(scope,oldIds,best);
+      if(!causal)requireAccountedList(scope,oldIds,best);
       // Never drop a mirror-only block simply because a primary projection is smaller.
       const beforeMirror = scope === "blockedBots" ? await storageGet([`${GRANULAR_PREFIX}blockedBotIds`, `${GRANULAR_PREFIX}blockedBotNames`, INDEX_KEY]) : null;
       if (beforeMirror) {
@@ -2047,10 +2197,29 @@
           if (Object.hasOwn(beforeMirror,key) && !Array.isArray(beforeMirror[key])) throw Object.assign(Error("Invalid blocked mirror or settings index; local data retained"),{listQuarantine:scope});
         }
         const mirrored = listIds({ids:beforeMirror[`${GRANULAR_PREFIX}blockedBotIds`],names:beforeMirror[`${GRANULAR_PREFIX}blockedBotNames`]},scope);
-        requireAccountedList(scope,[...new Set([...oldIds,...mirrored])],best);
+        if(!causal)requireAccountedList(scope,[...new Set([...oldIds,...mirrored])],best);
       }
       scopeQuarantines.delete(scope);
-      const nextIds = Object.keys(best).filter(id => validJournalOp(best[id]) && best[id][1] === 1).sort();
+      let nextIds = Object.keys(best).filter(id => validJournalOp(best[id]) && best[id][1] === 1).sort();
+      if(causal){
+        const mirrorIds=listIds({ids:beforeMirror[`${GRANULAR_PREFIX}blockedBotIds`],names:beforeMirror[`${GRANULAR_PREFIX}blockedBotNames`]},scope);
+        const protectedIds=new Set([...oldIds,...mirrorIds,...(ledger.lastIds[scope]||[])]);
+        const safe=new Set(nextIds),sets=listOperationSets(ledger,scope);
+        let retained=0,verified=0,concurrent=0,unaccounted=0;
+        for(const id of protectedIds){
+          const all=sets[id]||[],op=best[id],parents=observedBlockParents(ledger,id,all);
+          if(removalProof(op)&&parents.length&&parents.every(t=>op[2].parents.includes(t))){verified++;continue;}
+          safe.add(id);
+          if(!op)unaccounted++;
+          if(all.some(v=>v[1]===0)){retained++;if(all.some(removalProof))concurrent++;}
+        }
+        nextIds=[...safe].sort();
+        const nextSet=new Set(nextIds);
+        requireSafeRemovalBatch(scope,protectedIds.size,[...protectedIds].filter(id=>!nextSet.has(id)).length);
+        const protection={retainedUnverified:retained,retainedConcurrent:concurrent,verifiedUnblocks:verified,unaccounted};
+        if(Object.entries(protection).some(([k,v])=>ledger.blockProtection?.[k]!==v))ledger.blockProtection={...protection,at:now()};
+        if(activeSyncReceipt)activeSyncReceipt.blockProtection=ledger.blockProtection;
+      }
       // DS_ANDROID_V073_BLOCKED_MIRROR_PARITY: QoL 0.2.73's blocked-list
       // fallback repair is APK-owned on Android, in both WebView bridges.
       const listUnchanged = JSON.stringify(oldIds) === JSON.stringify(nextIds);
@@ -2184,6 +2353,7 @@
     let ledger = await readListLedger();
     for (const scope of LIST_NAMES) {
       if (initQuarantines.has(scope)) continue;
+      const causal=scope==="blockedBots"&&needsCausalBlockedBridge(ledger);
       // Upload-only scopes never run mergeRemoteLists; revalidate their
       // native state below rather than permanently retaining a stale error.
       if (!listMayDownload(prefs,scope)) scopeQuarantines.delete(scope);
@@ -2214,32 +2384,35 @@
               if(validListMember(id)&&validJournalOp([stamp,enabled]))best[id]=chooseListOp(best[id],[stamp,enabled]);
             }
           }
-          try{requireAccountedList(scope,listIds(value,scope),best);}
+          try{requireAccountedList(scope,listIds(value,scope),causal?bestListOperations(ledger,scope):best);}
           catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
         }
         if (operations.some(([,op])=>!validJournalOp(op))) {scopeQuarantines.set(scope,`Invalid ${scope} journal operation; local data retained`);continue;}
         const dirtySet = new Set(dirty);
-        try {requireSafeRemovalBatch(scope,operations.length,operations.filter(([id,op])=>dirtySet.has(listShard(id))&&op[1]===0).length);}catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
+        try {requireSafeRemovalBatch(scope,operations.length,operations.filter(([id,op])=>dirtySet.has(listShard(id))&&op[1]===0&&(!causal||removalProof(op))).length);}catch(e){if(e.listQuarantine!==scope)throw e;scopeQuarantines.set(scope,e.message);continue;}
       }
       for (const shard of dirty) {
         const entries = Object.entries(ledger.local[scope] || {})
           .filter(([id]) => listShard(id) === shard)
           .map(([id, op]) => [id, Number(op[0]) || 1, Number(op[1]) === 1 ? 1 : 0]);
         const key = listDataKey(scope, state.deviceId, shard);
-        const patch = { [key]: { version: 1, scope, entries } };
+        const patch = { [key]: causal?causalBlockedPatch(ledger,shard,entries):{ version: 1, scope, entries } };
         let result = await pushPatch(patch, [], { force: true, baseRevision: revision });
         if (result?.conflict) {
+          if(causal&&(!Array.isArray(result.conflictKeys)||!result.conflictKeys.length||result.conflictKeys.includes(key))){scopeQuarantines.set(scope,"Cloud shard changed; pending operations retained");break;}
           const latest = await observeRemoteRevision({persist:false});
           if (!latest?.ok) return latest;
           revision = latest.revision;
           result = await pushPatch(patch, [], { force: true, baseRevision: revision });
         }
+        if(causal&&result?.conflict){scopeQuarantines.set(scope,"Cloud shard changed; pending operations retained");break;}
         if (!result?.ok) return result;
+        if(result.filtered)throw Error("Saved-list upload was filtered; pending shard retained");
         revision = Number(result.revision || revision);
         applied++;
         ledger.dirty[scope] = (ledger.dirty[scope] || []).filter(value => value !== shard);
         await writeListLedger(ledger); // checkpoint each successful shard
-        if(activeSyncReceipt){const counts=activeSyncReceipt.uploaded[scope]||{parts:0,records:0};counts.parts++;counts.records+=entries.length;activeSyncReceipt.uploaded[scope]=counts;}
+        if(activeSyncReceipt){const counts=activeSyncReceipt.uploaded[scope]||{parts:0,records:0};counts.parts++;counts.records+=patch[key].entries.length;activeSyncReceipt.uploaded[scope]=counts;}
       }
     }
     await saveStatePatch({ lastStatus: scopeQuarantines.size ? [...scopeQuarantines.values()].join("; ") : applied ? `Synced ${applied} saved-list part${applied === 1 ? "" : "s"}` : "Saved lists up to date" });
@@ -2315,7 +2488,9 @@
       try {ordinary=await reconcileOrdinarySettings(context,{explicit});}
       catch(error){ordinary=await recordFailure(error,"Settings reconciliation requires attention");}
     }
-    const lists=await syncListData({explicit});
+    let lists;
+    try{lists=await syncListData({explicit});}
+    catch(error){if(error?.code!=="cloud-ledger-account-mismatch")throw error;lists={ok:true,quarantined:Object.fromEntries(LIST_NAMES.filter(name=>prefs.listModes[name]!=="off").map(name=>[name,error.message]))};}
     return ordinary?.ok?lists:ordinary;
   }
 
@@ -2340,6 +2515,7 @@
         automatic: true,
         paused: false,
         lastRevision: Math.max(0, Number(result.revision || 0)),
+        lastListRevision:0,lastReceipt:null,lastPartialReceipt:null,
         lastSyncAt: 0,
         lastSyncAttemptAt: now(),
         lastError: "",
@@ -2398,6 +2574,7 @@
         automatic: true,
         paused: false,
         lastRevision: 0,
+        lastListRevision:0,lastReceipt:null,lastPartialReceipt:null,
         lastSyncAt: 0,
         lastSyncAttemptAt: now(),
         lastError: "",
@@ -2474,6 +2651,10 @@
   async function disconnectLocal() {
     const data = await storageGet([STATE_KEY]);
     const current = normalizeState(data[STATE_KEY]);
+    if(current.accountId){
+      const raw=(await storageGet([LIST_LEDGER_KEY]))[LIST_LEDGER_KEY];
+      if(raw&&!raw.cloudAccount){const ledger=await readListLedger();await writeListLedger(ledger);}
+    }
     const next = {
       ...current,
       deviceId: randomUuid(),
@@ -2483,6 +2664,9 @@
       automatic: true,
       paused: false,
       lastRevision: 0,
+      lastListRevision: 0,
+      lastReceipt: null,
+      lastPartialReceipt: null,
       lastSyncAt: 0,
       lastSyncAttemptAt: 0,
       lastLocalStorageRevision: 0,
@@ -2805,7 +2989,7 @@
     const library=internal&&message.kind==='personaLibrary';
     const cacheKey=library?'dsqPersonaLibraryCloudCacheV1':corrections?'dsqPersonaCorrectionsCloudCacheV1':SCANNER_SYNC_CACHE;
     const key=(library?'qolPrivatePersonaLibraryV1_':corrections?'qolPrivatePersonaCorrectionsV1_':'qolPrivateScannerV1_')+scope,chunkKey=i=>key+'_'+i;
-    const validManifest=v=>v&&(!corrections&&!library&&v.version===2?shardShape(v):v.version===1&&/^[a-f0-9-]{36}$/.test(v.id||'')&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19&&/^[A-Za-z0-9+/=]{24}$/.test(v.salt||''));
+    const validManifest=v=>v&&((corrections&&v.version===2||!corrections&&!library&&[2,3].includes(v.version))?shardShape(v):v.version===1&&/^[a-f0-9-]{36}$/.test(v.id||'')&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19&&/^[A-Za-z0-9+/=]{24}$/.test(v.salt||''));
     const validChunk=v=>v&&/^[A-Za-z0-9+/=]{16}$/.test(v.iv||'')&&typeof v.cipher==='string'&&v.cipher.length<=48000&&/^[A-Za-z0-9+/=]+$/.test(v.cipher);
     // A scope/device/account-bound ciphertext cache makes a receiver's periodic
     // checks incremental, never a repeated download of the full cloud account.
@@ -2837,11 +3021,12 @@
       if(!equalValue(manifest,message.expected))throw Error("Scanner snapshot changed; retry.");
       const base=manualPrivatePassphrase(message.passphrase),remote={manifest,chunks:currentChunks};
       if(message.action==="read-decoded"){
-        if(manifest?.version!==2)throw Error("Incremental scanner snapshot unavailable.");
+        if(![2,3].includes(manifest?.version))throw Error("Incremental scanner snapshot unavailable.");
         const decoded=await scannerDecrypt(scope,remote,base);
-        await verifyManual();return {ok:true,decoded};
+        await verifyManual();return {ok:true,decoded:scannerCausalPayload(decoded)};
       }
       if(message.action==="convert-format"){
+        if(manifest?.version===3)throw Error("Causal scanner history cannot be replaced or downgraded; use automatic reconciliation.");
         if(!manifest||!["legacy","incremental"].includes(message.format))throw Error("Scanner snapshot or conversion format is invalid.");
         const decoded=await scannerDecrypt(scope,remote,base);
         await verifyManual();
@@ -2850,6 +3035,7 @@
         const encrypted=legacyRecovery?await scannerEncrypt(scope,decoded,base):await shardEncrypt(scope,decoded,base,"scanner",remote);
         message={...message,action:"write",...encrypted};
       }else{
+        if(manifest?.version===3)throw Error("Use automatic scanner reconciliation for causal records.");
         if(manifest)await scannerDecrypt(scope,remote,base);
         const encrypted=await shardEncrypt(scope,scannerValidate(scope,message.snapshot),base,"scanner",remote);
         message={...message,action:"write",...encrypted};
@@ -2857,7 +3043,7 @@
       await verifyManual();
     }
     const next=message.manifest,chunks=message.chunks;
-    if(message.action!=='write'||!validManifest(next)||!Array.isArray(chunks)||chunks.length!==next.count||chunks.some(c=>!validChunk(c))||!equalValue(manifest,message.expected)||manifest?.version===2&&next.version!==2&&!legacyRecovery)throw Error('Scanner snapshot changed or is invalid; retry.');
+    if(message.action!=='write'||!validManifest(next)||!Array.isArray(chunks)||chunks.length!==next.count||chunks.some(c=>!validChunk(c))||!equalValue(manifest,message.expected)||(!corrections&&!library&&manifest?.version===3&&next.version!==3||corrections&&manifest?.version===2&&next.version!==2||!corrections&&!library&&manifest?.version===2&&next.version===1&&!legacyRecovery)||(!internal&&next.version===3))throw Error('Scanner snapshot changed or is invalid; retry.');
     const latest=await getSyncContext();
     if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected())throw Error('Sync account changed.');
     const changes={[key]:next};chunks.forEach((v,i)=>{if(!equalValue(v,currentChunks[i]))changes[chunkKey(i)]=v;});
@@ -2929,6 +3115,65 @@
       metadata:bestMeta?{...bestMeta,rows:Object.fromEntries(Object.entries(rows).sort(([a],[b])=>a.localeCompare(b)))}:null,
       inventory:newer(local.inventory,remote.inventory,"finished")};
   }
+  const scannerCausalPayload=v=>{if(!v)return null;const {causal,...payload}=v;return payload;};
+  async function scannerMembership(v){
+    const m=new Map();
+    for(const id of v?.favorites?.ids||[])m.set("f:"+id,{row:id,hash:"present"});
+    for(const row of v?.collections?.rows||[])m.set("c:"+row.id,{row,hash:await privateFyDigest(row)});
+    return m;
+  }
+  async function scannerCausalValidate(scope,v){
+    const payload=scannerValidate(scope,scannerCausalPayload(v)),ops=v?.causal?.records;
+    if(v?.causal?.version!==1||!ops||typeof ops!=="object"||Array.isArray(ops)||Object.keys(ops).length>170000)throw Error("Invalid scanner causal history.");
+    const records=await scannerMembership(payload);
+    for(const [id,op] of Object.entries(ops)){
+      if(!/^[fc]:/.test(id)||!scannerUuid(id.slice(2))||!scannerUuid(op?.rev)||typeof op.deleted!=="boolean"||op.deleted===records.has(id)||op.hash!==(records.get(id)?.hash||""))throw Error("Invalid scanner causal membership operation.");
+    }
+    for(const id of records.keys())if(!Object.hasOwn(ops,id))throw Error("Missing causal membership operation.");
+    return {...payload,causal:{version:1,records:ops}};
+  }
+  async function scannerCausalSeed(scope,payload){
+    payload=scannerValidate(scope,payload);
+    const revision=randomUuid(),records=Object.fromEntries([...await scannerMembership(payload)].map(([id,v])=>[id,{rev:revision,deleted:false,hash:v.hash}]));
+    return scannerCausalValidate(scope,{...payload,causal:{version:1,records}});
+  }
+  async function scannerCausalReconcile(scope,local,remote,base){
+    const rm=await scannerMembership(remote),lm=await scannerMembership(local),ops={...remote.causal.records},output=new Map(rm),nextBase=Object.create(null),rev=randomUuid();
+    const keys=new Set([...Object.keys(ops),...lm.keys(),...Object.keys(base?.records||{})]);
+    if(keys.size>170000)throw Error("Causal scanner membership history exceeds the safety limit; existing snapshots retained.");
+    let conflicts=0,changed=0;
+    const checks={f:local?.favorites?.checkedAt||0,c:local?.collections?.complete===true?local.collections.checkedAt||0:0};
+    for(const id of keys){
+      if(!/^[fc]:/.test(id)||!scannerUuid(id.slice(2)))throw Error("Invalid scanner acknowledgement identity.");
+      const lane=id[0],a=lm.get(id),b=rm.get(id),localHash=a?.hash||"",cloudHash=b?.hash||"",prior=base?.records?.[id],op=ops[id];
+      if(prior?.rev&&(!op||prior.rev===op.rev&&typeof prior.remoteHash==="string"&&prior.remoteHash!==op.hash))throw Error("Causal scanner history missing or inconsistent; existing records retained.");
+      // Partial or absent sections cannot assert membership removals or alter a
+      // completed collection. Keep the previous acknowledgement unchanged.
+      if(!checks[lane]){if(prior)nextBase[id]=prior;continue;}
+      if(prior&&checks[lane]<(base?.checks?.[lane]||0)){nextBase[id]=prior;continue;}
+      if(localHash===cloudHash){nextBase[id]={hash:localHash,rev:op?.rev||null,remoteHash:cloudHash};continue;}
+      const localChanged=prior?localHash!==prior.hash:!!a;
+      const cloudChanged=prior?(op?.rev||null)!==prior.rev:!!op;
+      const fresh=checks[lane]>(base?.checks?.[lane]||0);
+      if(!localChanged){nextBase[id]={hash:localHash,rev:op?.rev||null,remoteHash:cloudHash};continue;}
+      // With no baseline, unknown absences are not deletions and old cloud
+      // tombstones cannot be resurrected. New non-conflicting records can join.
+      if(!fresh||cloudChanged||!a&&!prior?.hash||!prior&&!!op){
+        conflicts++;if(prior)nextBase[id]=prior;continue;
+      }
+      if(a)output.set(id,a);else output.delete(id);
+      ops[id]={rev,deleted:!a,hash:localHash};nextBase[id]={hash:localHash,rev,remoteHash:localHash};changed++;
+    }
+    const merged=scannerMerge(local,scannerCausalPayload(remote));
+    // Preserve snapshot coverage while composing only verified record changes.
+    const favorites=[...output].filter(([k])=>k.startsWith("f:")).map(([,v])=>v.row).sort();
+    const collections=[...output].filter(([k])=>k.startsWith("c:")).map(([,v])=>v.row).sort((a,b)=>a.id.localeCompare(b.id));
+    if(remote.favorites||local.favorites)merged.favorites={version:1,checkedAt:Math.max(remote.favorites?.checkedAt||0,checks.f),ids:favorites};
+    if(remote.collections||local.collections)merged.collections={version:2,checkedAt:Math.max(remote.collections?.checkedAt||0,checks.c),complete:remote.collections?.complete===true||local.collections?.complete===true,rows:collections};
+    const value=await scannerCausalValidate(scope,{...merged,causal:{version:1,records:ops}});
+    return {value,base:{version:1,checks:{f:Math.max(base?.checks?.f||0,checks.f),c:Math.max(base?.checks?.c||0,checks.c)},records:nextBase},conflicts,changed};
+  }
+
   async function scannerDigest(v){if(!v)return "";const {exportedAt,...body}=v;return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(JSON.stringify(body)))),b=>b.toString(16).padStart(2,"0")).join("");}
   async function scannerTransform(bytes,compress,max){
     const stream=new Blob([bytes]).stream().pipeThrough(compress?new CompressionStream("gzip"):new DecompressionStream("gzip")),reader=stream.getReader(),parts=[];let size=0;
@@ -2940,8 +3185,8 @@
     return {password:passphrase};
   }
   const SHARD_COUNT=19;
-  const shardVersion=kind=>kind==="forYou"?3:2;
-  const shardPaths=kind=>kind==="forYou"?[["profiles","profiles","object"],["reviews","records","object"]]:[["usage","bots","array"],["favorites","ids","ids"],["collections","rows","array"],["metadata","rows","object"]];
+  const shardVersion=kind=>kind==="forYouCausal"?4:["forYou","scannerCausal"].includes(kind)?3:2;
+  const shardPaths=kind=>kind==="personaCorrectionsCausal"?[["corrections","rows","object"]]:kind==="scannerCausal"?[["usage","bots","array"],["favorites","ids","ids"],["collections","rows","array"],["metadata","rows","object"],["causal","records","object"]]:kind==="forYouCausal"?[["profiles","profiles","object"],["reviews","records","object"],["causal","records","object"]]:kind==="forYou"?[["profiles","profiles","object"],["reviews","records","object"]]:[["usage","bots","array"],["favorites","ids","ids"],["collections","rows","array"],["metadata","rows","object"]];
   const shardCanonical=v=>JSON.stringify(v,(_k,x)=>x&&typeof x==="object"&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x);
   const shardBucket=(path,id)=>{let n=2166136261;for(const c of path+":"+id)n=Math.imul(n^c.charCodeAt(0),16777619);return 1+(n>>>0)%(SHARD_COUNT-1);};
   const shardAAD=(scope,kind,part)=>new TextEncoder().encode("qol-private-record-shards-v1:"+kind+":"+scope+":"+part);
@@ -2996,7 +3241,7 @@
       const bytes=await scannerTransform(await open(c,"shard:"+i),false,32*1024*1024-total);total+=bytes.length;
       const plain=new TextDecoder().decode(bytes);plains.push(plain);buckets.push(JSON.parse(plain));
     }
-    const value=shardJoin(buckets,kind),decoded=kind==="forYou"?privateFyValidate(scope,value):scannerValidate(scope,value);
+    const value=shardJoin(buckets,kind),decoded=kind==="scannerCausal"?await scannerCausalValidate(scope,value):kind==="personaCorrectionsCausal"?correctionCausalValidate(scope,value):kind==="forYouCausal"?await privateFyCausalValidate(scope,value):kind==="forYou"?privateFyValidate(scope,value):scannerValidate(scope,value);
     return {decoded,plains,key};
   }
   async function shardEncrypt(scope,value,base,kind,remote){
@@ -3020,6 +3265,9 @@
   }
   async function scannerDecrypt(scope,remote,base,kind="scanner"){
     const m=remote.manifest;if(!m)return null;
+    if(kind==="scanner"&&m.version===3)return (await shardOpen(scope,remote,base,"scannerCausal")).decoded;
+    if(kind==="personaCorrections"&&m.version===2)return (await shardOpen(scope,remote,base,"personaCorrectionsCausal")).decoded;
+    if(kind==="forYou"&&m.version===4)return (await shardOpen(scope,remote,base,"forYouCausal")).decoded;
     if((kind==="scanner"||kind==="forYou")&&m.version===shardVersion(kind))return (await shardOpen(scope,remote,base,kind)).decoded;
     const k=await scannerDerive(base,scannerUn64(m.salt)),parts=[];
     if(!Array.isArray(remote.chunks)||remote.chunks.length!==m.count)throw Error("Incomplete encrypted scanner data");
@@ -3047,12 +3295,13 @@
       }).catch(()=>{});
     }
     unlocked=unlocked&&receipt?.key===c.scope;
-    return {ok:true,role:c.role,personaCorrections:c.personaCorrections===true,interval:c.interval||15,scope:c.scope||null,label:c.label||"",unlocked,linked:!!(state.accountId&&auth.token),paused:state.paused,receipt:scannerScope(receipt?.key)?{key:receipt.key,label:receipt.label,checkedAt:receipt.checkedAt}:null,scanMode:d[SCANNER_SCAN_CONFIG]?.mode==="background"?"foreground slices":d[SCANNER_SCAN_CONFIG]?.mode||"disabled",status:d[SCANNER_SYNC_STATUS]?.scope===c.scope&&d[SCANNER_SYNC_STATUS]?.cloudAccount===state.accountId&&d[SCANNER_SYNC_STATUS]?.deviceId===state.deviceId?d[SCANNER_SYNC_STATUS]:null};
+    return {ok:true,role:c.role,causalScanner:c.causalScanner===true,personaCorrections:c.personaCorrections===true,interval:c.interval||15,scope:c.scope||null,label:c.label||"",unlocked,linked:!!(state.accountId&&auth.token),paused:state.paused,receipt:scannerScope(receipt?.key)?{key:receipt.key,label:receipt.label,checkedAt:receipt.checkedAt}:null,scanMode:d[SCANNER_SCAN_CONFIG]?.mode==="background"?"foreground slices":d[SCANNER_SCAN_CONFIG]?.mode||"disabled",status:d[SCANNER_SYNC_STATUS]?.scope===c.scope&&d[SCANNER_SYNC_STATUS]?.cloudAccount===state.accountId&&d[SCANNER_SYNC_STATUS]?.deviceId===state.deviceId?d[SCANNER_SYNC_STATUS]:null};
   }
   async function scannerSetStatus(c,patch){
     const previous=(await strictStorageGet([SCANNER_SYNC_STATUS]))[SCANNER_SYNC_STATUS];
     const old=previous?.scope===c.scope&&previous?.cloudAccount===c.cloudAccount&&previous?.deviceId===c.deviceId?previous:{};
-    await storageSet({[SCANNER_SYNC_STATUS]:{...old,...patch,scope:c.scope,cloudAccount:c.cloudAccount,deviceId:c.deviceId,at:now()}});
+    const value={...old,...patch,scope:c.scope,cloudAccount:c.cloudAccount,deviceId:c.deviceId,at:now()};
+    if(!await storageSet({[SCANNER_SYNC_STATUS]:value})||!equalValue((await strictStorageGet([SCANNER_SYNC_STATUS]))[SCANNER_SYNC_STATUS],value))throw Error("Scanner status write not confirmed.");
   }
   async function ensureScannerAlarm(){/* The foreground sync scheduler owns timing. */}
   async function scannerConfigure(message){
@@ -3061,7 +3310,7 @@
     const old=d[SCANNER_SYNC_CONFIG],receipt=d[SCANNER_RECEIPT],scan=d[SCANNER_SCAN_CONFIG]||{};
     let scope=message.scope||old?.scope||receipt?.key||scan.key;
     if(role==="local"){const native=await verifiedScannerAccount(true);scope=native.key;}
-    const c={version:1,role,personaCorrections:message.personaCorrections===true||(message.personaCorrections===undefined&&old?.scope===scope&&old?.personaCorrections===true),scope:scannerScope(scope)?scope:null,label:receipt?.key===scope?String(receipt.label||"").slice(0,80):old?.scope===scope?old.label:"",cloudAccount:state.accountId,deviceId:state.deviceId,interval:[5,15,30,60,180,720].includes(Number(message.interval))?Number(message.interval):15};
+    const c={version:1,role,causalScanner:message.causalScanner===true||(message.causalScanner===undefined&&old?.scope===scope&&old?.causalScanner===true),personaCorrections:message.personaCorrections===true||(message.personaCorrections===undefined&&old?.scope===scope&&old?.personaCorrections===true),scope:scannerScope(scope)?scope:null,label:receipt?.key===scope?String(receipt.label||"").slice(0,80):old?.scope===scope?old.label:"",cloudAccount:state.accountId,deviceId:state.deviceId,interval:[5,15,30,60,180,720].includes(Number(message.interval))?Number(message.interval):15};
     if(scannerSharing(c)){
       const native=await verifiedScannerAccount(true);if(native.key!==scope)throw Error("Native account changed.");
       c.label=native.label;
@@ -3236,24 +3485,68 @@
     }
     return 'Private Persona sync checked.'+note;
   }
+  const correctionIdentity=r=>scannerUuid(r?.rev)&&Array.isArray(r.parents)&&r.parents.length<=256&&r.parents.every(scannerUuid)&&new Set(r.parents).size===r.parents.length&&!r.parents.includes(r.rev);
+  function correctionCausalValidate(scope,v){
+    if(v?.version!==1||v.account!==scope||!v.corrections?.rows)throw Error("Invalid causal Persona correction snapshot.");
+    const plain=correctionValidate(scope,{version:1,account:scope,rows:v.corrections.rows}),rows={};
+    for(const [id,row] of Object.entries(plain.rows)){
+      const raw=v.corrections.rows[id];if(!correctionIdentity(raw))throw Error("Invalid causal Persona revision.");
+      rows[id]={...row,rev:raw.rev,parents:[...raw.parents].sort()};
+    }
+    return {version:1,account:scope,corrections:{rows}};
+  }
+  function correctionCausalMerge(scope,local,remote){
+    const rows={...(remote?.corrections?.rows||{})},legacy=correctionValidate(scope,{version:1,account:scope,rows:local?.rows||{}});let conflicts=0;
+    for(const [id,row] of Object.entries(legacy.rows)){
+      const source=local.rows[id],old=rows[id];
+      const candidate={...row,rev:correctionIdentity(source)?source.rev:randomUuid(),parents:correctionIdentity(source)?[...source.parents].sort():[]};
+      if(!old){rows[id]=candidate;continue;}
+      if(old.botId!==row.botId){conflicts++;continue;}
+      const same=old.at===row.at&&old.reset===row.reset&&old.personaId===row.personaId;
+      if(old.rev===candidate.rev){if(!same||!equalValue(old.parents,candidate.parents))throw Error("Conflicting Persona correction revision; existing copies retained.");continue;}
+      if(candidate.parents.includes(old.rev)&&old.parents.every(p=>candidate.parents.includes(p))){rows[id]=candidate;continue;}
+      if(old.parents.includes(candidate.rev)&&candidate.parents.every(p=>old.parents.includes(p)))continue;
+      if(same){
+        if(!correctionIdentity(source))continue;
+        const parents=[...new Set([old.rev,candidate.rev,...old.parents,...candidate.parents])].sort();
+        if(parents.length<=256){rows[id]={...row,rev:randomUuid(),parents};continue;}
+      }
+      conflicts++;
+    }
+    return {value:correctionCausalValidate(scope,{version:1,account:scope,corrections:{rows}}),conflicts};
+  }
+  function correctionCausalSeed(scope,legacy){
+    return correctionCausalMerge(scope,legacy,null).value;
+  }
   async function syncPersonaCorrections(c,base,verify){
     if(c.personaCorrections!==true)return "";
     const scope=c.scope,key=correctionKey(scope),imported=correctionImportedKey(scope);
     const d=await strictStorageGet([key,imported]),local=d[key]===undefined?null:correctionValidate(scope,{...d[key],account:scope});
     const r=await privateScannerTransport({action:"read",scope,kind:"personaCorrections"},null,true);
-    let remote=await scannerDecrypt(scope,r,base,"personaCorrections"),uploaded=false,downloaded=false;
-    if(scannerUpload(c)&&local){
-      const merged=correctionMerge(scope,local,remote);
+    let remote=await scannerDecrypt(scope,r,base,"personaCorrections"),uploaded=false,downloaded=false,conflicts=0;
+    const formatKey="dsqPersonaCorrectionFormatV1:"+scope,format=(await strictStorageGet([formatKey]))[formatKey];
+    if(format?.cloudAccount===c.cloudAccount&&format?.deviceId===c.deviceId&&format.version===2&&r.manifest?.version!==2)throw Error("Causal Persona history is missing or downgraded; existing copies retained.");
+    const causal=r.manifest?.version===2||c.causalScanner===true;
+    if(scannerUpload(c)&&(local||remote&&causal&&r.manifest?.version!==2)){
+      let merged;
+      if(causal){
+        const seed=r.manifest?.version===2?remote:remote?correctionCausalSeed(scope,remote):null;
+        const result=correctionCausalMerge(scope,d[key]||{rows:{}},seed);merged=result.value;conflicts=result.conflicts;
+      }else merged=correctionMerge(scope,local,remote);
       if(!equalValue(merged,remote)){
-        const encrypted=await scannerEncrypt(scope,merged,base,"personaCorrections");
-        await verify();await privateScannerTransport({action:"write",scope,kind:"personaCorrections",expected:r.manifest,...encrypted},null,true);remote=merged;uploaded=true;
+        const encrypted=causal?await shardEncrypt(scope,merged,base,"personaCorrectionsCausal",r):await scannerEncrypt(scope,merged,base,"personaCorrections");
+        await verify();await privateScannerTransport({action:"write",scope,kind:"personaCorrections",expected:r.manifest,...encrypted},null,true);
+        if(causal){const confirmed=await privateScannerTransport({action:"read",scope,kind:"personaCorrections"},null,true);if(!equalValue(confirmed.manifest,encrypted.manifest))throw Error("Persona correction upload not confirmed.");await scannerDecrypt(scope,confirmed,base,"personaCorrections");}
+        remote=merged;uploaded=true;
       }
     }
     if(scannerDownload(c)&&remote){
-      const prior=d[imported]===undefined?null:correctionValidate(scope,d[imported]),merged=correctionMerge(scope,prior,remote);
-      await verify();if(!equalValue(merged,prior)){if(!await storageSet({[imported]:merged}))throw Error("Could not save received Persona corrections.");downloaded=true;}
+      const prior=d[imported]===undefined?null:correctionValidate(scope,d[imported]);
+      const merged=causal&&remote.corrections?{version:1,account:scope,rows:remote.corrections.rows}:correctionMerge(scope,prior,remote);
+      await verify();if(!equalValue(merged,d[imported])){if(!await storageSet({[imported]:merged})||!equalValue((await strictStorageGet([imported]))[imported],merged))throw Error("Could not verify received Persona corrections.");downloaded=true;}
     }
-    return uploaded||downloaded?"Persona corrections synced.":"Persona corrections up to date.";
+    if(causal&&remote?.corrections){await verify();const pin={cloudAccount:c.cloudAccount,deviceId:c.deviceId,version:2};if(!equalValue(pin,format)&&(!await storageSet({[formatKey]:pin})||!equalValue((await strictStorageGet([formatKey]))[formatKey],pin)))throw Error("Persona causal format acknowledgement not saved.");}
+    return (uploaded||downloaded?"Persona corrections synced.":"Persona corrections up to date.")+(conflicts?" "+conflicts+" concurrent corrections retained; make a new explicit correction to resolve.":"");
   }
   async function autoScannerRun({explicit=false}={}){
     const {state,auth}=await getSyncContext(),d=await strictStorageGet([SCANNER_SYNC_CONFIG,SCANNER_SYNC_STATUS,SCANNER_JOB]),c=d[SCANNER_SYNC_CONFIG];
@@ -3263,35 +3556,47 @@
     try{
       if(Number((await getBackoff()).until||0)>now())return {ok:true,skipped:true,message:"Cloud service temporarily in backoff."};
       await requireScannerScope(c.scope,true);const base=await scannerVault("get",scannerVaultId(c));if(!base)throw Error("Unlock scanner sync with your passphrase on this device.");
-      const verify=async()=>{await requireScannerScope(c.scope,false);const latest=await getSyncContext(),v=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(v,latest.state)||v.scope!==c.scope||v.role!==c.role||v.personaCorrections!==c.personaCorrections||latest.state.paused||latest.auth.token!==auth.token||!await cloudProviderSelected())throw Error("Scanner sync account or device role changed.");};
+      const verify=async()=>{await requireScannerScope(c.scope,false);const latest=await getSyncContext(),v=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(v,latest.state)||v.scope!==c.scope||v.role!==c.role||v.personaCorrections!==c.personaCorrections||v.causalScanner!==c.causalScanner||latest.state.paused||latest.auth.token!==auth.token||!await cloudProviderSelected())throw Error("Scanner sync account or device role changed.");};
       let correctionStatus="",correctionError=false;try{correctionStatus=await syncPersonaCorrections(c,base,verify);}catch(e){correctionError=true;correctionStatus="Persona corrections: "+safeErrorMessage(e);}
-      if( ["0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))try{const result=await syncLibrary(c,base,verify);if(result)correctionStatus=[correctionStatus,result].filter(Boolean).join(' · ');}catch(e){correctionError=true;correctionStatus+=' Persona Library: '+safeErrorMessage(e);}
+      if( ["0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion)))try{const result=await syncLibrary(c,base,verify);if(result)correctionStatus=[correctionStatus,result].filter(Boolean).join(' · ');}catch(e){correctionError=true;correctionStatus+=' Persona Library: '+safeErrorMessage(e);}
       const j=d[SCANNER_JOB],active=j?.key===c.scope&&["queued","running","waiting"].includes(j.phase);
       // Share committed lightweight evidence progressively, independent of deep recovery.
       const local=scannerUpload(c)?scannerProjection(c.scope,await strictStorageGet(scannerDataKeys(c.scope))):null;
       const actualLocal=local&&[local.usage,local.favorites,local.collections,local.metadata,local.inventory].some(Boolean)?local:null;
       const digest=await scannerDigest(actualLocal);
-      const upload=!!actualLocal&&(explicit||digest!==status.lastDigest);
+      const upload=!!actualLocal&&(explicit||digest!==status.lastDigest||c.causalScanner===true&&status.causalFormat!==3);
       if(!upload&&!scannerDownload(c)){const message=correctionStatus||(active?"Scanner working; upload will run when results settle.":"No new scanner results.");await scannerSetStatus(c,{message,lastCheckAt:now()});return {ok:!correctionError,skipped:true,message};}
       const remote=await privateScannerTransport({action:"read",scope:c.scope},null,true);
       let decoded=null;
       if(remote.manifest&&(upload||explicit||remote.manifest.id!==status.lastRemoteId))decoded=await scannerDecrypt(c.scope,remote,base);
 
-      let uploaded=false,downloaded=false,remoteId=remote.manifest?.id||null;
+      let uploaded=false,downloaded=false,remoteId=remote.manifest?.id||null,causalAck=null,causalConflicts=0;
+      if(status.causalFormat===3&&remote.manifest?.version!==3)throw Error("Causal scanner history is missing or downgraded; existing records retained.");
+      const causal=remote.manifest?.version===3||c.causalScanner===true,ackKey="dsqScannerCausalAckV1:"+c.scope;
       if(upload){
-        const merged=scannerMerge(actualLocal,decoded);
-        if(await scannerDigest(merged)!==await scannerDigest(decoded)){
-          const encrypted=remote.manifest?.version===2?await shardEncrypt(c.scope,{...merged,exportedAt:now()},base,"scanner",remote):await scannerEncrypt(c.scope,{...merged,exportedAt:now()},base);await verify();
+        let merged;
+        if(causal){
+          const seed=remote.manifest?.version===3?decoded:decoded?await scannerCausalSeed(c.scope,decoded):await scannerCausalSeed(c.scope,{...actualLocal,favorites:null,collections:null});
+          const prev=(await strictStorageGet([ackKey]))[ackKey];
+          const bound=prev?.cloudAccount===c.cloudAccount&&prev?.deviceId===c.deviceId&&prev?.value?.version===1&&prev.value.records&&typeof prev.value.records==="object"&&!Array.isArray(prev.value.records)&&Object.values(prev.value.records).every(r=>r&&typeof r.hash==="string"&&(r.rev===null||scannerUuid(r.rev)));
+          const resolved=await scannerCausalReconcile(c.scope,actualLocal,seed,bound?prev.value:null);
+          merged=resolved.value;causalConflicts=resolved.conflicts;causalAck={cloudAccount:c.cloudAccount,deviceId:c.deviceId,value:resolved.base};
+        }else merged=scannerMerge(actualLocal,decoded);
+        if(causal&&remote.manifest?.version!==3||await scannerDigest(merged)!==await scannerDigest(decoded)){
+          const encrypted=causal?await shardEncrypt(c.scope,{...merged,exportedAt:now()},base,"scannerCausal",remote):remote.manifest?.version===2?await shardEncrypt(c.scope,{...merged,exportedAt:now()},base,"scanner",remote):await scannerEncrypt(c.scope,{...merged,exportedAt:now()},base);await verify();
           await privateScannerTransport({action:"write",scope:c.scope,expected:remote.manifest,...encrypted},null,true);remoteId=encrypted.manifest.id;uploaded=true;decoded=merged;
+          if(causal){const confirmed=await privateScannerTransport({action:"read",scope:c.scope},null,true);if(!equalValue(confirmed.manifest,encrypted.manifest))throw Error("Causal scanner upload not confirmed.");await scannerDecrypt(c.scope,confirmed,base);}
         }
       }
       if(scannerDownload(c)&&decoded){
         const key="dsqScannerImportedV1:"+c.scope,previous=(await strictStorageGet([key]))[key];
         // Keep locally downloaded evidence separate; never overwrite a native scan or Job.
-        const merged=scannerMerge(previous?.account===c.scope?scannerValidate(c.scope,previous):null,decoded);
+        const payload=scannerCausalPayload(decoded),merged=scannerMerge(previous?.account===c.scope?scannerValidate(c.scope,previous):null,payload);
+        if(decoded.causal){if(payload.favorites)merged.favorites=payload.favorites;if(payload.collections?.complete)merged.collections=payload.collections;}
         await verify();if(await scannerDigest(merged)!==await scannerDigest(previous)){if(!await storageSet({[key]:merged})||!equalValue((await strictStorageGet([key]))[key],merged))throw Error("Could not confirm received scanner results.");downloaded=true;}
       }
-      const patch={message:uploaded&&downloaded?"Scanner data uploaded and received.":uploaded?"Scanner results uploaded automatically.":downloaded?"Scanner results received automatically.":remote.manifest?"Scanner sync up to date.":"Waiting for a scanning device to upload results.",lastCheckAt:now(),lastRemoteId:remoteId};
+      if(causalAck){await verify();if(!await storageSet({[ackKey]:causalAck})||!equalValue((await strictStorageGet([ackKey]))[ackKey],causalAck))throw Error("Causal scanner acknowledgement not confirmed.");}
+      const patch={causalConflicts,...(remote.manifest?.version===3||causal&&uploaded?{causalFormat:3}:{}),message:uploaded&&downloaded?"Scanner data uploaded and received.":uploaded?"Scanner results uploaded automatically.":downloaded?"Scanner results received automatically.":remote.manifest?"Scanner sync up to date.":"Waiting for a scanning device to upload results.",lastCheckAt:now(),lastRemoteId:remoteId};
       if(correctionStatus)patch.message+=" · "+correctionStatus;if(upload)patch.lastDigest=digest;if(uploaded)patch.lastUploadAt=now();if(downloaded)patch.lastDownloadAt=now();
       await scannerSetStatus(c,patch);return {ok:!correctionError,uploaded,downloaded,message:patch.message};
     }catch(e){await scannerSetStatus(c,{message:safeErrorMessage(e),lastCheckAt:now()});return {ok:false,message:safeErrorMessage(e)};}
@@ -3299,7 +3604,7 @@
   function scannerOptionsSender(sender){return sender?.id===chrome.runtime.id&&typeof sender.url==="string"&&sender.url.split(/[?#]/)[0]===chrome.runtime.getURL("options.html");}
 
   // Separate, explicitly invoked encrypted snapshot transport. Never project into settings.
-  async function privateForYouTransport(message, sender) {
+  async function privateForYouTransport(message, sender, causalInternal=false) {
     if(IS_ANDROID_OPTIONS)throw Error('Private For You requires the main WebView.');
     await requireScannerScope(String(message.scope||''),true);
     const scope = String(message.scope || '');
@@ -3330,8 +3635,8 @@
     const value=values[key]??null;
     const saltOk=v=>/^[A-Za-z0-9+/=]{24}$/.test(v?.salt||'');
     const validChunk=v=>v&&/^[A-Za-z0-9+/=]{16}$/.test(v.iv||'')&&typeof v.cipher==='string'&&v.cipher.length<=48000&&/^[A-Za-z0-9+/=]+$/.test(v.cipher);
-    const valid=(v,chunks)=>v&&saltOk(v)&&(v.version===1&&validChunk(v)||(v.version===2&&scannerUuid(v.id)&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19||v.version===3&&shardShape(v))&&Array.isArray(chunks)&&chunks.length===v.count&&chunks.every(validChunk));
-    const chunks=[2,3].includes(value?.version)&&Number.isInteger(value.count)&&value.count>=1&&value.count<=19?Array.from({length:value.count},(_,i)=>values[chunkKey(i)]):[];
+    const valid=(v,chunks)=>v&&saltOk(v)&&(v.version===1&&validChunk(v)||(v.version===2&&scannerUuid(v.id)&&Number.isInteger(v.count)&&v.count>=1&&v.count<=19||[3,4].includes(v.version)&&shardShape(v))&&Array.isArray(chunks)&&chunks.length===v.count&&chunks.every(validChunk));
+    const chunks=[2,3,4].includes(value?.version)&&Number.isInteger(value.count)&&value.count>=1&&value.count<=19?Array.from({length:value.count},(_,i)=>values[chunkKey(i)]):[];
     if(value!==null&&!valid(value,chunks))throw Error('Unrecognized or incomplete private cloud snapshot; nothing overwritten.');
     if(!await storageSet({[cacheKey]:{scope,cloudAccount:state.accountId,deviceId:state.deviceId,revision,values}}))throw Error('Could not retain private ciphertext cache.');
     if(message.action==='read')return {ok:true,value,chunks,revision};
@@ -3341,18 +3646,22 @@
       const base=manualPrivatePassphrase(message.passphrase),remote={manifest:value,chunks};
       const decoded=async()=>value?.version===1?privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(value.salt)),scannerUn64(value.iv),new TextEncoder().encode("qol-private-for-you-v1:"+scope),scannerUn64(value.cipher))))):await scannerDecrypt(scope,remote,base,"forYou");
       if(message.action==="read-decoded"){
-        if(value?.version!==3)throw Error("Incremental For You snapshot unavailable.");
-        const result=await decoded();await verifyManual();return {ok:true,decoded:result};
+        if(![3,4].includes(value?.version))throw Error("Incremental For You snapshot unavailable.");
+        const result=await decoded();await verifyManual();return {ok:true,decoded:privateFyCausalPayload(result)};
       }
       if(message.action==="convert-format"){
-        if(!value||!["legacy","incremental"].includes(message.format))throw Error("Private snapshot or conversion format is invalid.");
-        const snapshot=await decoded();
+        if(!value||!["legacy","incremental","causal"].includes(message.format))throw Error("Private snapshot or conversion format is invalid.");
+        const previous=await decoded(),snapshot=privateFyCausalPayload(previous);
         await verifyManual();
-        if((message.format==="incremental")===(value.version===3))return {ok:true,unchanged:true};
-        legacyRecovery=message.format==="legacy";
-        const encrypted=legacyRecovery?await scannerEncrypt(scope,snapshot,base,"forYou"):await shardEncrypt(scope,snapshot,base,"forYou",remote);
-        message={...message,action:"write",value:{...encrypted.manifest,version:legacyRecovery?2:3},chunks:encrypted.chunks};
+        const target=message.format==="causal"?4:message.format==="incremental"?3:2;
+        if(value.version===target)return {ok:true,unchanged:true};
+        if(value.version===4)throw Error("Causal history downgrade is disabled on Android.");
+        legacyRecovery=target===2;
+        const encrypted=target===4?await shardEncrypt(scope,await privateFyCausalBuild(scope,snapshot,null),base,"forYouCausal",remote):legacyRecovery?await scannerEncrypt(scope,snapshot,base,"forYou"):await shardEncrypt(scope,snapshot,base,"forYou",remote);
+        causalInternal=target===4;
+        message={...message,action:"write",value:{...encrypted.manifest,version:target},chunks:encrypted.chunks};
       }else{
+        if(value?.version===4)throw Error("Use automatic private sync to reconcile causal records.");
         if(value)await decoded();
         const snapshot=privateFyValidate(scope,message.snapshot);
         if(!snapshot)throw Error("No private profile snapshot.");
@@ -3361,13 +3670,13 @@
       }
       await verifyManual();
     }
-    if(message.action!=='write'||!valid(message.value,message.chunks)||!equalValue(value,message.expected)||value?.version===3&&message.value.version!==3&&!legacyRecovery)throw Error('Cloud snapshot changed or is invalid; reopen and retry.');
+    if(message.action!=='write'||!valid(message.value,message.chunks)||!equalValue(value,message.expected)||(value?.version===4&&message.value.version!==4||value?.version===3&&message.value.version<3&&!legacyRecovery)||message.value.version===4&&!causalInternal)throw Error('Cloud snapshot changed or is invalid; reopen and retry.');
     const latest=await getSyncContext();
     if(latest.state.accountId!==state.accountId||latest.state.deviceId!==state.deviceId||latest.auth.token!==auth.token||latest.state.paused||!await cloudProviderSelected()||(await strictStorageGet([consentKey]))[consentKey]!==true)throw Error('Sync account or consent changed.');
     await requireScannerScope(scope,false);
-    const next=message.value,count=[2,3].includes(next.version)?next.count:0,changes={[key]:next};
+    const next=message.value,count=[2,3,4].includes(next.version)?next.count:0,changes={[key]:next};
     for(let i=0;i<count;i++)if(!equalValue(chunks[i],message.chunks[i]))changes[chunkKey(i)]=message.chunks[i];
-    const deletedKeys=Array.from({length:Math.max(0,([2,3].includes(value?.version)?value.count:0)-count)},(_,i)=>chunkKey(count+i));
+    const deletedKeys=Array.from({length:Math.max(0,([2,3,4].includes(value?.version)?value.count:0)-count)},(_,i)=>chunkKey(count+i));
     if(manual)await verifyManual();
     await api('/v1/sync',{method:'POST',token:auth.token,body:{changes,deletedKeys,baseRevision:revision}});
     return {ok:true};
@@ -3388,6 +3697,98 @@
     if(JSON.stringify(v).length>2000000)throw Error("Private For You snapshot exceeds the local safety limit.");
     return v;
   }
+  function privateFyRecordMap(v){
+    if(!v)return null;
+    const records=new Map([["selected",v.profiles.selected]]);
+    for(const [id,p] of Object.entries(v.profiles.profiles))records.set("p:"+id,p);
+    for(const [id,r] of Object.entries(v.reviews.records))records.set("r:"+id,r);
+    return records;
+  }
+  // Version 4 adds an authenticated, durable operation identity for every
+  // live record and deletion. No wall-clock ordering or tombstone expiry.
+  const privateFyCausalPayload=v=>v?{version:v.version,account:v.account,profiles:v.profiles,reviews:v.reviews}:null;
+  const privateFyCausalKey=k=>k==="selected"||/^p:.{1,200}$/u.test(k)||k.startsWith("r:chatbot:")&&scannerUuid(k.slice(10));
+  async function privateFyCausalValidate(scope,v){
+    const payload=privateFyValidate(scope,privateFyCausalPayload(v)),ops=v?.causal?.records;
+    if(!payload||v?.causal?.version!==1||!ops||typeof ops!=="object"||Array.isArray(ops)||Object.keys(ops).length>15031)throw Error("Invalid causal record history.");
+    const rows=privateFyRecordMap(payload);
+    for(const [k,op] of Object.entries(ops)){
+      if(!privateFyCausalKey(k)||!scannerUuid(op?.rev)||typeof op.deleted!=="boolean"||op.deleted===rows.has(k)||op.deleted&&k==="selected"||op.deleted&&op.hash!==""||!op.deleted&&!/^[a-f0-9]{64}$/.test(op.hash))throw Error("Invalid causal record operation.");
+    }
+    for(const [k,row] of rows)if(!Object.hasOwn(ops,k)||ops[k].hash!==await privateFyDigest(row))throw Error("Causal record hash mismatch.");
+    return {...payload,causal:{version:1,records:ops}};
+  }
+  async function privateFyCausalBuild(scope,payload,prior){
+    const rows=privateFyRecordMap(payload),old=prior?.causal?.records||{},ops=Object.create(null);
+    for(const k of new Set([...Object.keys(old),...rows.keys()])){
+      const hash=rows.has(k)?await privateFyDigest(rows.get(k)):"",before=Object.hasOwn(old,k)?old[k]:null;
+      ops[k]=before&&before.hash===hash?before:{rev:crypto.randomUUID(),deleted:!rows.has(k),hash};
+    }
+    return privateFyCausalValidate(scope,{...payload,causal:{version:1,records:ops}});
+  }
+  async function privateFyCausalReconcile(scope,local,remote,base,mode){
+    const payload=privateFyCausalPayload(remote),rd=await privateFyDigest(payload),ld=await privateFyDigest(local);
+    if(!base?.causal){
+      // A newly enrolled or legacy device must not resurrect unknown history.
+      if(ld===rd||mode!=="upload"&&(!local||base?.digest===ld&&!privateFyUnverifiedResurrection(local,payload,base)))return {snapshot:remote,payload,changed:false};
+      return null;
+    }
+    if(!local)return null;
+    const ops=remote.causal.records,prior=base.causal,l=privateFyRecordMap(local),r=privateFyRecordMap(payload),merged=new Map();
+    if(base.version!==1||typeof prior!=="object"||Array.isArray(prior)||!base.records||Object.entries(prior).some(([k,op])=>!privateFyCausalKey(k)||!scannerUuid(op?.rev)||typeof op.deleted!=="boolean"||(op.deleted?(!op||op.hash!==""||Object.hasOwn(base.records,k)):op.hash!==base.records[k]))||Object.keys(base.records).some(k=>!Object.hasOwn(prior,k)))return null;
+    const keys=new Set([...Object.keys(prior),...Object.keys(ops),...l.keys()]);
+    if(keys.size>15031)return null;
+    for(const k of keys){
+      const before=Object.hasOwn(prior,k)?prior[k]:null,after=Object.hasOwn(ops,k)?ops[k]:null;
+      if(before&&(!after||before.rev===after.rev&&before.hash!==after.hash))return null;
+      const bh=before?.hash||"",lh=l.has(k)?await privateFyDigest(l.get(k)):"",rh=after?.hash||"";
+      const lc=lh!==bh,rc=(before?.rev||"")!==(after?.rev||"");
+      // Re-adds after an acknowledged tombstone require manual review.
+      if(before?.deleted&&lc&&lh||lc&&rc&&lh!==rh)return null;
+      const selected=lc?l:r;
+      if(selected.has(k))merged.set(k,selected.get(k));
+    }
+    const next={version:1,account:scope,profiles:{version:1,selected:merged.get("selected"),profiles:Object.fromEntries([...merged].filter(([k])=>k.startsWith("p:")).map(([k,v])=>[k.slice(2),v]))},reviews:{version:1,records:Object.fromEntries([...merged].filter(([k])=>k.startsWith("r:")).map(([k,v])=>[k.slice(2),v]))}};
+    try{privateFyValidate(scope,next);}catch{return null;}
+    const digest=await privateFyDigest(next);
+    if(mode==="receive"&&digest!==rd||mode==="upload"&&digest!==ld)return null;
+    return {snapshot:digest===rd?remote:await privateFyCausalBuild(scope,next,remote),payload:next,changed:digest!==rd};
+  }
+  async function privateFyRecordLedger(v,digest,previous=null){
+    const records=privateFyRecordMap(v);
+    if(!records||!digest)return null;
+    const pairs=await Promise.all([...records].map(async ([k,value])=>[k,await privateFyDigest(value)]));
+    const present=Object.fromEntries(pairs),deleted=new Set(Array.isArray(previous?.deleted)?previous.deleted:[]);
+    for(const key of Object.keys(previous?.records||{}))if(!Object.hasOwn(present,key)&&key!=="selected")deleted.add(key);
+    for(const key of Object.keys(present))deleted.delete(key);
+    if(deleted.size>10000)throw Error("Private deletion history limit reached; explicit reconciliation required.");
+    return {version:1,digest,records:present,deleted:[...deleted].sort()};
+  }
+  async function privateFyThreeWay(scope,local,remote,base){
+    if(!local||!remote||base?.version!==1||!base.records||Object.keys(base.records).length>5031)return null;
+    const l=privateFyRecordMap(local),r=privateFyRecordMap(remote),keys=new Set([...Object.keys(base.records),...l.keys(),...r.keys()]);
+    if(keys.size>10061)return null;
+    const hashes=await Promise.all([...keys].map(async k=>[k,l.has(k)?await privateFyDigest(l.get(k)):"",r.has(k)?await privateFyDigest(r.get(k)):""]));
+    const merged=new Map();
+    for(const [k,lh,rh] of hashes){
+      const prior=Object.hasOwn(base.records,k)?base.records[k]:"";
+      if(prior!==""&&!/^[a-f0-9]{64}$/.test(prior))return null;
+      let side;
+      if(lh===rh||rh===prior)side=l;
+      else if(lh===prior)side=r;
+      else return null;
+      if(side.has(k))merged.set(k,side.get(k));
+    }
+    const value={version:1,account:scope,profiles:{version:1,selected:merged.get("selected"),profiles:Object.fromEntries([...merged].filter(([k])=>k.startsWith("p:")).map(([k,v])=>[k.slice(2),v]))},reviews:{version:1,records:Object.fromEntries([...merged].filter(([k])=>k.startsWith("r:")).map(([k,v])=>[k.slice(2),v]))}};
+    try{return privateFyValidate(scope,value);}catch{return null;}
+  }
+  function privateFyUnverifiedResurrection(local,remote,base){
+    if(!local||!remote||!Array.isArray(base?.deleted))return false;
+    const l=privateFyRecordMap(local),r=privateFyRecordMap(remote);
+    // A legacy or stale device can resend a record after its deletion was
+    // acknowledged here. Absence of causal metadata cannot prove a re-add.
+    return base.deleted.some(key=>key!=="selected"&&!l.has(key)&&r.has(key));
+  }
   function privateFyDecision(local,remote,last,mode){
     if(local===remote)return "equal";
     if(!last){if(!local&&remote)return mode==="upload"?"conflict":"download";if(local&&!remote)return mode==="receive"?"conflict":"upload";return "conflict";}
@@ -3407,7 +3808,7 @@
       await requireScannerScope(scope,true);
       const pass=String(message.passphrase||"");if(pass.length<12||pass.length>512)throw Error("Enter the shared passphrase (12–512 characters).");
       const mode=["both","receive","upload"].includes(message.mode)?message.mode:"both",interval=[5,15,30,60,180,720].includes(Number(message.interval))?Number(message.interval):30;
-      const c={version:1,scope,cloudAccount:state.accountId,deviceId:state.deviceId,mode,interval,lastDigest:matches(old)?old.lastDigest||"":""};
+      const c={version:1,scope,cloudAccount:state.accountId,deviceId:state.deviceId,mode,interval,lastDigest:matches(old)?old.lastDigest||"":"",baseLedger:matches(old)?old.baseLedger||null:null,pendingLedger:matches(old)?old.pendingLedger||null:null,pendingDigest:matches(old)?old.pendingDigest||null:null};
       const base={password:pass};
       // Do not replace the existing device key until the supplied passphrase
       // authenticates any existing cloud snapshot.
@@ -3432,7 +3833,7 @@
       const actual=privateFyValidate(scope,{version:1,account:scope,profiles:saved[profileKey],reviews:{version:1,records}});
       if(saved[consent]!==true||!matches(saved[key])||saved[key].pendingDigest!==message.digest||await privateFyDigest(actual)!==message.digest)throw Error("Private snapshot save is unconfirmed; receipt retained for retry.");
       await requireScannerScope(scope,false);
-      if(!await storageSet({[key]:{...saved[key],lastDigest:message.digest,pendingDigest:null,lastSuccessAt:now(),message:"Private snapshot received."}}))throw Error("Private receipt could not be saved.");
+      if(!await storageSet({[key]:{...saved[key],lastDigest:message.digest,baseLedger:saved[key].pendingLedger||saved[key].baseLedger||null,pendingLedger:null,pendingDigest:null,lastSuccessAt:now(),message:"Private snapshot received."}}))throw Error("Private receipt could not be saved.");
       return {ok:true};
     }
     if(message.action!=="reconcile")throw Error("Unknown private For You sync action.");
@@ -3443,11 +3844,33 @@
     try{
       const local=privateFyValidate(scope,message.snapshot??null),ld=await privateFyDigest(local),r=await privateForYouTransport({scope,action:"read"},sender),aad=new TextEncoder().encode("qol-private-for-you-v1:"+scope);
       let remote=null;
-      if([2,3].includes(r.value?.version)){remote=await scannerDecrypt(scope,{manifest:r.value,chunks:r.chunks},base,"forYou");}else if(r.value){const v=r.value;remote=privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),aad,scannerUn64(v.cipher)))));}
+      if([2,3,4].includes(r.value?.version)){remote=await scannerDecrypt(scope,{manifest:r.value,chunks:r.chunks},base,"forYou");}else if(r.value){const v=r.value;remote=privateFyValidate(scope,JSON.parse(new TextDecoder().decode(await privateCrypto("decrypt",await scannerDerive(base,scannerUn64(v.salt)),scannerUn64(v.iv),aad,scannerUn64(v.cipher)))));}
+      if(r.value?.version===4){
+        const source=await strictStorageGet(["dsqRecommendationPrefsV1:"+scope,"dsqPrivateReviewsV1:"+scope]);
+        if(old.baseLedger?.causal&&(!source["dsqRecommendationPrefsV1:"+scope]||!source["dsqPrivateReviewsV1:"+scope]&&Object.keys(old.baseLedger.records||{}).some(k=>k.startsWith("r:")))){
+          const message="A previously present local private store is missing. Restore or review before reconciling deletions.";await verify();await checkpoint({message});return {ok:true,conflict:true,message};
+        }
+        const envelope={manifest:r.value,chunks:r.chunks},result=await privateFyCausalReconcile(scope,local,remote,old.baseLedger,old.mode);
+        await verify();
+        if(!result){const message="Causal private records conflict; local and cloud data retained.";await checkpoint({message});return {ok:true,conflict:true,message};}
+        if(result.changed){
+          const encrypted=await shardEncrypt(scope,result.snapshot,base,"forYouCausal",envelope);await verify();
+          await privateForYouTransport({scope,action:"write",expected:r.value,value:encrypted.manifest,chunks:encrypted.chunks},sender,true);
+          const confirmed=await privateForYouTransport({scope,action:"read"},sender);if(!equalValue(confirmed.value,encrypted.manifest))throw Error("Causal For You write not confirmed.");await scannerDecrypt(scope,{manifest:confirmed.value,chunks:confirmed.chunks},base,"forYou");
+        }
+        const digest=await privateFyDigest(result.payload),ledger={...await privateFyRecordLedger(result.payload,digest,old.baseLedger),causal:result.snapshot.causal.records};
+        await verify();
+        if(digest!==ld){await checkpoint({pendingDigest:digest,pendingLedger:ledger,message:"Causal snapshot received; awaiting local save."});return {ok:true,download:result.payload,digest};}
+        await checkpoint({lastDigest:digest,baseLedger:ledger,pendingLedger:null,pendingDigest:null,lastSuccessAt:now(),message:"Causal private records verified."});return {ok:true,message:"Causal private records verified."};
+      }
+      if(old.baseLedger?.causal)throw Error("Causal private history missing or downgraded; existing copies retained.");
+      if(privateFyUnverifiedResurrection(local,remote,old.baseLedger)){
+        const message="A deleted private record reappeared without verified causal history; review before changing data.";await verify();await checkpoint({message});return {ok:true,conflict:true,message};
+      }
       const rd=await privateFyDigest(remote),decision=privateFyDecision(ld,rd,old.lastDigest||"",old.mode);
       await verify();
       if(decision==="conflict"){await checkpoint({message:"Different local and cloud snapshots. Resolve using manual upload/download; nothing overwritten."});return {ok:true,conflict:true,message:"Private sync conflict; local and cloud data retained."};}
-      if(decision==="download"){await checkpoint({pendingDigest:rd,message:"Encrypted snapshot received; awaiting local save."});return {ok:true,download:remote,digest:rd};}
+      if(decision==="download"){await checkpoint({pendingDigest:rd,pendingLedger:await privateFyRecordLedger(remote,rd,old.baseLedger),message:"Encrypted snapshot received; awaiting local save."});return {ok:true,download:remote,digest:rd};}
       if(decision==="upload"){
         let payload;
         const plain=new TextEncoder().encode(JSON.stringify(local));
@@ -3463,7 +3886,7 @@
         }
         await verify();await privateForYouTransport({scope,action:"write",expected:r.value,...payload},sender);
       }
-      await checkpoint({lastDigest:ld,pendingDigest:null,lastSuccessAt:now(),message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."});return {ok:true,message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."};
+      await checkpoint({lastDigest:ld,baseLedger:await privateFyRecordLedger(local,ld,old.baseLedger),pendingLedger:null,pendingDigest:null,lastSuccessAt:now(),message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."});return {ok:true,message:decision==="upload"?"Private snapshot uploaded.":"Private data up to date."};
     }catch(e){await verify().then(()=>checkpoint({message:"Private sync failed; saved snapshots retained."})).catch(()=>{});throw e;}
   }
 
@@ -3526,6 +3949,67 @@
     return result?.ok?{ok:true,count:ids.length}:result;
   }
 
+  async function blockedQuarantineReview(confirmation = "") {
+    const {state, auth, prefs} = await getSyncContext();
+    const scope = "blockedBots", key = LIST_SOURCES[scope].storage;
+    if (!state.accountId || !auth.token || !listMayDownload(prefs, scope)) throw Error("Enable blocked-list downloads on a linked device before reviewing.");
+    if (!await cloudProviderSelected()) throw Error("QoL Cloud is not selected.");
+    const original = await readListLedger();
+    const local = (await storageGet([key]))[key];
+    requireLocalListShape(scope, local);
+    const ids = listIds(local, scope);
+    // Fetch from the last confirmed list revision, not a settings cursor.
+    // Keep this candidate ledger in memory until the complete read succeeds.
+    const ledger = normalizeListLedger(JSON.parse(JSON.stringify(original)));
+    for(const [id,ops] of Object.entries(listOperationSets(ledger,scope))){const parents=observedBlockParents(ledger,id,ops);if(parents.length)ledger.blockSeen[id]=parents;}
+    let cursor = state.lastListRevision, complete = false;
+    for (let page = 0; page < 40; page++) {
+      const result = await api(`/v1/sync?since=${encodeURIComponent(cursor)}`, {token:auth.token});
+      if(!cloudObject(result.changes)||!Array.isArray(result.deletedKeys)||!Number.isSafeInteger(result.revision)||result.revision<cursor)throw Error("Invalid cloud review page");
+      for (const [name, value] of Object.entries(result.changes || {})) {
+        if (parseListDataKey(name)?.scope === scope) ledger.cloud[name] = value;
+      }
+      for (const name of result.deletedKeys || []) if (parseListDataKey(name)?.scope === scope) delete ledger.cloud[name];
+      if (!result.hasMore) { complete = true; break; }
+      const next = Number(result.maxReturnedRevision || 0);
+      if (next <= cursor) throw Error("Cloud list review did not advance");
+      cursor = next;
+    }
+    if (!complete) throw Error("Cloud list review incomplete; local data retained");
+    rememberBlockedParents(ledger);
+    const best = bestListOperations(ledger, scope);
+    const sets=listOperationSets(ledger,scope);
+    const affected = ids.filter(id => (sets[id]||[]).some(op=>op[1]===0) && (!removalProof(best[id]) || !observedBlockParents(ledger,id,sets[id]||[]).every(t=>best[id][2].parents.includes(t))));
+    // Bind an explicit decision to exact membership and the observed removal
+    // revisions. The digest is local; no additional private values are uploaded.
+    const review = await privateFyDigest([state.accountId,state.deviceId,ids,affected.map(id=>[id,best[id]])]);
+    const latest = await getSyncContext();
+    const check = await storageGet([key, LIST_LEDGER_KEY]);
+    if (latest.state.accountId !== state.accountId || latest.state.deviceId !== state.deviceId ||
+        latest.auth.token !== auth.token || !equalValue(latest.prefs,prefs) ||
+        !equalValue(check[key],local) || !equalValue(normalizeListLedger(check[LIST_LEDGER_KEY]),original)) {
+      throw Error("Local list or sync ownership changed during review; retry.");
+    }
+    if (!confirmation) return {ok:true,count:affected.length,canKeep:listMayUpload(prefs,scope),review};
+    if (!listMayUpload(prefs,scope)) throw Error("Receive-only devices cannot publish retained blocks. Review on a sharing device.");
+    if (confirmation !== review || affected.length < 1) throw Error("Quarantine changed or no longer applies. Review again before continuing.");
+    const ops = ledger.local[scope] ||= {};
+    const dirty = new Set(ledger.dirty[scope] || []);
+    for (const id of affected) {
+      const stamp = Math.max(now(), Number(best[id][0]) + 1);
+      if (!Number.isSafeInteger(stamp) || stamp > now() + 86400000) throw Error("Cloud operation has an implausible future revision; local data retained.");
+      ops[id] = [stamp, 1, {kind:"block",rev:randomUuid()}];
+      dirty.add(listShard(id));
+    }
+    ledger.dirty[scope] = [...dirty];
+    ledger.due[scope] = now();
+    // Never remove local entries or acknowledge a cloud upload here.
+    await compareCloudStorage({[key]:local,[LIST_LEDGER_KEY]:check[LIST_LEDGER_KEY]??null},{[LIST_LEDGER_KEY]:ledger});
+    if (!equalValue(await readListLedger(),ledger)) throw Error("Retained block journal could not be verified");
+    await armAndroidListUpload();
+    return {ok:true,count:affected.length,message:"Retained blocks journaled. Use Sync now to publish and verify them."};
+  }
+
   async function mutateAndroidBlockedRecords(message) {
     if(!syncForeground())return {ok:false,error:"foreground-tab-required"};
     const add=message.type==="DS_BLOCKED_BOT_ADD_RECORDS";
@@ -3552,9 +4036,10 @@
       const index=[...new Set([...(data[INDEX_KEY]||[]),"blockedBotIds","blockedBotNames"])].sort();
       const expected=Object.fromEntries(keys.map(k=>[k,data[k]??null]));
       const payload={[primary]:next,[iKey]:next.ids,[nKey]:next.names,[INDEX_KEY]:index};
-      const {prefs}=await getSyncContext();
-      if(prefs.listModes[primary]!=="off"){
+      const {prefs,state}=await getSyncContext();
+      if(prefs.listModes[primary]!=="off"&&(!data[LIST_LEDGER_KEY]?.cloudAccount||data[LIST_LEDGER_KEY].cloudAccount===state.accountId)){
         const ledger=normalizeListLedger(data[LIST_LEDGER_KEY] === undefined ? undefined : JSON.parse(JSON.stringify(data[LIST_LEDGER_KEY])));
+        if(state.accountId)ledger.cloudAccount=state.accountId;
         const prior=listIds(before,primary),after=listIds(next,primary);
         // Do not convert missing historical entries to explicit removals.
         if(data[LIST_LEDGER_KEY]!==undefined&&(!cloudObject(data[LIST_LEDGER_KEY])||data[LIST_LEDGER_KEY].version!==1||["local","cloud","lastIds","dirty"].some(k=>!cloudObject(data[LIST_LEDGER_KEY][k]))))throw Error("Invalid Cloud Sync ledger");
@@ -3564,6 +4049,11 @@
           !ledger.lastIds[primary].every(validListMember))) throw Error("Invalid blocked journal baseline");
         if (ledger.local[primary] !== undefined && !cloudObject(ledger.local[primary])) throw Error("Invalid blocked operations");
         if (ledger.dirty[primary] !== undefined && !Array.isArray(ledger.dirty[primary])) throw Error("Invalid blocked journal shards");
+        if(needsCausalBlockedBridge(ledger)){
+          if(!state.accountId)throw Error("Cloud account unavailable");
+          causalBlockedEdit(ledger,prior,after,[...ids,...[...names].map(n=>"name:"+n)],add,prefs,state);
+          payload[LIST_LEDGER_KEY]=ledger;
+        }else{
         if(!Array.isArray(ledger.lastIds[primary]))reconcileListJournal(ledger,primary,prior);
         const priorSet=new Set(prior),afterSet=new Set(after);
         const baseline=new Set(ledger.lastIds[primary]);
@@ -3576,6 +4066,7 @@
           }
         }
         ledger.lastIds[primary]=[...baseline].sort();payload[LIST_LEDGER_KEY]=ledger;
+        }
       }
       await compareCloudStorage(expected,payload);
       const confirmed=await storageGet(Object.keys(payload));
@@ -3587,6 +4078,10 @@
   async function handleAndroidSyncMessage(message) {
     const type = String(message?.type || "");
     if (["DS_BLOCKED_BOT_ADD_RECORDS","DS_BLOCKED_BOT_REMOVE_RECORDS"].includes(type)) return queued(()=>mutateAndroidBlockedRecords(message));
+    if (type==="DS_QOL_SYNC_REVIEW_BLOCKED_QUARANTINE"||type==="DS_QOL_SYNC_KEEP_QUARANTINED_BLOCKS"){
+      if(!IS_ANDROID_OPTIONS)throw Error("Review quarantined blocks in QoL Settings.");
+      return queued(()=>blockedQuarantineReview(type==="DS_QOL_SYNC_KEEP_QUARANTINED_BLOCKS"?String(message.review||"invalid"):""));
+    }
     if (!type.startsWith("DS_QOL_SYNC_")) {
       return { ok: false, error: "unknown_sync_action", message: "Unknown QoL sync action." };
     }

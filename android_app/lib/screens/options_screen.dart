@@ -49,10 +49,14 @@ class _OptionsScreenState extends State<OptionsScreen> {
   bool _rendererGone = false;
   bool get _documentCurrent => mounted && !_rendererGone;
   bool _isLoading = true;
+  late final String _optionsHtml;
+  late final Map<String, String?> _optionsSupport;
 
   @override
   void initState() {
     super.initState();
+    _optionsHtml = widget.bundleService.optionsHtml;
+    _optionsSupport = {for (final name in const ['CHANGELOG.md', 'CHANGELOG-LEGACY.md', 'features.md']) name: widget.bundleService.optionsSupportText(name)};
     unawaited(AppLogService.instance.log('AndroidOptions', 'Options route created'));
   }
 
@@ -293,7 +297,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
     register(
       handlerName: 'androidPrivateSyncVault',
       callback: (args) async {
-        if (!_documentCurrent || !const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(widget.extensionVersion) || args.isEmpty) return {'ok':false};
+        if (!_documentCurrent || !const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(widget.extensionVersion) || args.isEmpty) return {'ok':false};
         try {
           final account = await widget.onSendMainTabMessage({'type':'DSQ_ANDROID_PRIVATE_SCOPE'});
           return await AndroidPrivateSyncVault.request(args.first, settingsService, account is String ? account : null, () => _documentCurrent);
@@ -644,7 +648,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
         }
 
         try {
-          return widget.bundleService.optionsSupportText(name) ??
+          return _optionsSupport[name] ??
               await rootBundle.loadString('assets/options/$name');
         } catch (e) {
           debugPrint('[Options] Could not read bundled $name: $e');
@@ -709,7 +713,7 @@ class _OptionsScreenState extends State<OptionsScreen> {
           if (!_rendererGone)
           InAppWebView(
             initialData: InAppWebViewInitialData(
-              data: widget.bundleService.optionsHtml,
+              data: _optionsHtml,
               mimeType: 'text/html',
               encoding: 'utf-8',
             ),

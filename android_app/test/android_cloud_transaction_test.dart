@@ -56,4 +56,27 @@ void main() {
       expect(await File('${directory.path}/qol_android_cloud_transaction_v1.json').exists(),isFalse);
     } finally { settings.dispose(); await directory.delete(recursive:true); }
   });
+  test('account-bound list journal requires matching authoritative account', () async {
+    final directory = await Directory.systemTemp.createTemp('qol-cloud-account-');
+    SharedPreferences.setMockInitialValues({});
+    final settings = SettingsService(storageDirectoryForTests:directory);
+    const stateKey = 'qolSyncStateV1';
+    const ledgerKey = 'qolSyncListLedgerV1';
+    final account = <String,dynamic>{'accountId':'account-a'};
+    final ledger = <String,dynamic>{'version':1,'local':{},'cloud':{},
+      'lastIds':{},'dirty':{},'cloudAccount':'account-a'};
+    try {
+      await settings.init();
+      await settings.storageSet({stateKey:account});
+      await expectLater(settings.androidCompareCloudStorage({ledgerKey:null},
+        {ledgerKey:ledger},isCurrent:()=>true),throwsStateError);
+      await settings.androidCompareCloudStorage({ledgerKey:null,stateKey:account},
+        {ledgerKey:ledger},isCurrent:()=>true);
+      await settings.storageSet({stateKey:{'accountId':'account-b'}});
+      await expectLater(settings.androidCompareCloudStorage({ledgerKey:ledger,stateKey:account},
+        {ledgerKey:{...ledger,'dirty':{'blockedBots':true}}},isCurrent:()=>true),throwsStateError);
+      expect(jsonDecode((await settings.storageGetJson([ledgerKey])).response)[ledgerKey],ledger);
+    } finally { settings.dispose(); await directory.delete(recursive:true); }
+  });
+
 }
