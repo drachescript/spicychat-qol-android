@@ -86,6 +86,22 @@ class AndroidUiService extends ChangeNotifier {
     if (!value) await savePageCheckpoint(null);
   }
 
+  bool _backgroundCloudSync = false;
+  bool get backgroundCloudSync => _backgroundCloudSync;
+  Future<void> setBackgroundCloudSync(bool value) async {
+    _backgroundCloudSync = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.backgroundCloudSync', value);
+  }
+
+  bool _persistChatDrafts = false;
+  bool get persistChatDrafts => _persistChatDrafts;
+  Future<void> setPersistChatDrafts(bool value) async {
+    _persistChatDrafts = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.persistChatDrafts', value);
+  }
+
   Future<void> setQolRuntimeEnabled(bool value) async {
     _qolRuntimeEnabled = value;
     notifyListeners();
@@ -148,6 +164,8 @@ class AndroidUiService extends ChangeNotifier {
       _prefs = await SharedPreferences.getInstance();
       _restoreSinglePage = _prefs?.getBool('android.ui.restoreSinglePage') ?? true;
       _qolRuntimeEnabled = _prefs?.getBool('android.ui.qolRuntimeEnabled') ?? true;
+      _persistChatDrafts = _prefs?.getBool('android.ui.persistChatDrafts') ?? false;
+      _backgroundCloudSync = _prefs?.getBool('android.ui.backgroundCloudSync') ?? false;
       final saved = _prefs?.getString(_controlsPositionKey);
       if (saved != null && allowedPositions.contains(saved)) {
         _controlsPosition = saved;

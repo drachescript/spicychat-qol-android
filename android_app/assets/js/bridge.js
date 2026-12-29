@@ -850,6 +850,7 @@
     return IS_ANDROID_OPTIONS || (!window.__dsAndroidOptionsSyncPaused &&
       (state ? state.foreground && state.appVisible && !state.handoff : document.visibilityState === "visible"));
   };
+  let ordinaryBackgroundDeadline=0;
   const ANDROID_SYNC_BUILD = "0.2.47-android-parity-1";
   const API_BASE = "https://syncqol.drache.uk";
   const STATE_KEY = "qolSyncStateV1";
@@ -1163,6 +1164,12 @@
   }
 
   function storageSet(value) {
+    // Only the ordinary controller may use the native background lease. The
+    // public chrome.storage API remains foreground-only.
+    if(ordinaryBackgroundDeadline&&!syncForeground()) {
+      return window.flutter_inappwebview.callHandler("storageSetWithChanges",JSON.stringify(value))
+        .then(raw=>(typeof raw==="string"?JSON.parse(raw):raw)?.ok===true).catch(()=>false);
+    }
     return new Promise(resolve => {
       try {
         chrome.storage.local.set(value, () => resolve(!chrome.runtime.lastError));
@@ -1270,6 +1277,13 @@
     }
   }
   async function apiOnce(path, { method = "GET", token = "", body = null, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+    if(ordinaryBackgroundDeadline&&!syncForeground()) {
+      if(Date.now()>=ordinaryBackgroundDeadline ||
+        await window.flutter_inappwebview.callHandler("androidBackgroundCloudAllowed")!==true)
+        throw Error("Background sync window expired; retry when active.");
+      timeoutMs=Math.min(timeoutMs,Math.max(1000,ordinaryBackgroundDeadline-Date.now()));
+    }
+
     const backoff=await getCloudBackoff();
     if(Number(backoff.until||0)>Date.now()){
       const error=new Error(`Cloud sync temporarily waiting until ${new Date(backoff.until).toISOString()}. Local changes are retained.`);
@@ -4175,6 +4189,28 @@
     // issue network reads on every quick app switch. Manual sync is unchanged.
     // One due-time timer, no service-worker emulation or background polling.
     // The Options WebView only persists preferences; the main WebView owns sync.
+    // A single native-admitted ordinary sync window on Activity departure.
+    // Do not relax syncForeground(): scanners and private transfers still require it.
+    window.__dsAndroidRunDueBackgroundCloudSync=()=>{
+      if(syncForeground()||ordinaryBackgroundDeadline||window.__dsAndroidOptionsSyncPaused)return Promise.resolve("skipped");
+      const deadline=Date.now()+22000;
+      ordinaryBackgroundDeadline=deadline;
+      const task=async()=>{
+        if(syncForeground()||Date.now()>=deadline||await window.flutter_inappwebview.callHandler("androidBackgroundCloudAllowed")!==true)return "deferred";
+        const {state,auth,prefs}=await getSyncContext();
+        if(!state.accountId||!auth.token||state.paused||!state.automatic||!await cloudProviderSelected())return "skipped";
+        if(Number((await getCloudBackoff()).until||0)>Date.now())return "deferred";
+        const interval=prefs.syncIntervalMinutes*60000;
+        const due=interval>0&&(!["off","manual"].includes(prefs.mode)||anyListsActive(prefs))&&Date.now()-Math.max(state.lastSyncAt||0,state.lastSyncAttemptAt||0)>=interval;
+        if(!due)return "skipped";
+        try{const result=await syncNowInternal();return result?.partial?"partial":result?.receipt?"completed":result?.ok?"skipped":"deferred";}
+        catch{return "deferred";}
+      };
+      syncQueued++;
+      const run=syncChain.then(task,task).finally(()=>{ordinaryBackgroundDeadline=0;syncQueued--;});
+      syncChain=run.catch(()=>{});
+      return run;
+    };
     let autoTimer = null;
     let autoInFlight = false;
     let autoRecheckPending = false;

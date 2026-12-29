@@ -289,6 +289,19 @@ class AndroidSettingsScreen extends StatelessWidget {
                     value: androidUi.qolRuntimeEnabled,
                     onChanged: (value) => androidUi.setQolRuntimeEnabled(value),
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Allow brief background Cloud Sync'),
+                    subtitle: const Text('When leaving the app, finish due ordinary settings and saved-list sync for up to 25 seconds if Android keeps the WebView alive. No scanner jobs or new WebViews.'),
+                    value: androidUi.backgroundCloudSync,
+                    onChanged: androidUi.setBackgroundCloudSync,
+                  ),
+                  const ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(Icons.extension),
+                    title: Text('Optional extension workspace'),
+                    subtitle: Text('Open the separate signed SpicyChat Extension Workspace from the Android launcher. It uses its own login and storage, without the native QoL bridge.'),
+                  ),
                   const SizedBox(height: 10),
                   Text(
                     qolUpdates.hasDownloadedBundle
@@ -848,6 +861,13 @@ class AndroidSettingsScreen extends StatelessWidget {
                     subtitle: const Text('Restore a safe SpicyChat route and scroll position after restarting.'),
                     value: androidUi.restoreSinglePage,
                     onChanged: (value) => androidUi.setRestoreSinglePage(value),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Save encrypted chat drafts on this device'),
+                    subtitle: const Text('Requires verified QoL account evidence. Restore manually from the Android menu; no cloud upload. Turning off retains existing encrypted drafts.'),
+                    value: androidUi.persistChatDrafts,
+                    onChanged: androidUi.setPersistChatDrafts,
                   ),
                   DropdownButtonFormField<String>(
                     initialValue: androidUi.defaultStartPage,
