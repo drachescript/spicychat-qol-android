@@ -1,7 +1,7 @@
 plugins { id 'com.android.application' version '9.4.0' }
 android {
     namespace 'uk.drache.spicychatqol.extensions'
-    compileSdk 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId 'uk.drache.spicychatqol.extensions'
         minSdk 24
