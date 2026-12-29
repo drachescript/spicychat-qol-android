@@ -341,7 +341,7 @@ function Update-BundleList {
     # doing that would delete its QolUpdateService constructor, downloaded
     # Options support, and reload hooks. Only update the bundled fallback
     # version and manifest-ordered bundled JS list.
-    if (-not $Content.Contains("JsBundleService({required this.qolUpdates})")) {
+    if (-not ($Content.Contains("JsBundleService({required this.qolUpdates,") -or $Content.Contains("JsBundleService({required this.qolUpdates})"))) {
         Fail "js_bundle_service.dart is not the updater-aware Android loader. Refusing to overwrite it."
     }
 
@@ -892,7 +892,7 @@ if (-not $BundleText.Contains("String get extensionVersion")) {
 if (-not $BundleText.Contains("__spicyChatQolBundledVersion")) {
     Fail "Verification failed: js_bundle_service.dart lost the JavaScript extension-version bridge."
 }
-if (-not $BundleText.Contains("JsBundleService({required this.qolUpdates})")) {
+if (-not ($BundleText.Contains("JsBundleService({required this.qolUpdates,") -or $BundleText.Contains("JsBundleService({required this.qolUpdates})"))) {
     Fail "Verification failed: js_bundle_service.dart lost the QoL updater constructor."
 }
 if (-not $BundleText.Contains("Future<void> reloadAfterQolUpdate()")) {

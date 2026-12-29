@@ -5,13 +5,18 @@ async function run(file){
  const id="abcdefab-cdef-abcd-efab-cdefabcdefab",id2="bbcdefab-cdef-abcd-efab-cdefabcdefab";
  const clone=x=>JSON.parse(JSON.stringify(x));let values={blockedBots:{ids:[id],names:[],meta:{}}, "s:blockedBotIds":[id],"s:blockedBotNames":[],index:["blockedBotIds","blockedBotNames"]};
  let commits=0,fail=false,dropLedger=false,quarantined=false,networkConfirmed=true,receiptState={},ctxIdentity={state:{accountId:"a",deviceId:"d"},auth:{token:"t"},prefs:{listModes:{blockedBots:"off"}}};
- const c=vm.createContext({GRANULAR_PREFIX:"s:",INDEX_KEY:"index",LIST_LEDGER_KEY:"ledger",STATE_KEY:"state",LIST_NAMES:["blockedBots","laterBots"],LIST_SOURCES:{blockedBots:{storage:"blockedBots"},laterBots:{storage:"laterBots"}},activeSyncReceipt:null,LIST_SHARDS:32,expectedListWrites:new Map(),pendingListSources:new Set(),listSyncTimer:null,clearTimeout:()=>{},armAndroidListUpload:async()=>{},listMayUpload:()=>true,parseListDataKey:()=>null,
+ const c=vm.createContext({window:{__spicyChatQolBundledVersion:"0.3.37"},GRANULAR_PREFIX:"s:",INDEX_KEY:"index",LIST_LEDGER_KEY:"ledger",STATE_KEY:"state",LIST_NAMES:["blockedBots","laterBots"],LIST_SOURCES:{blockedBots:{storage:"blockedBots"},laterBots:{storage:"laterBots"}},activeSyncReceipt:null,LIST_SHARDS:32,expectedListWrites:new Map(),pendingListSources:new Set(),listSyncTimer:null,clearTimeout:()=>{},armAndroidListUpload:async()=>{},listMayUpload:()=>true,parseListDataKey:()=>null,
    syncForeground:()=>true,storageGet:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(values,k)).map(k=>[k,clone(values[k])])),getSyncContext:async()=>ctxIdentity,
    retryCloudConflict:async f=>f(),compareCloudStorage:async(expected,payload)=>{if(fail)throw Error("write not durable");for(const [k,v] of Object.entries(expected))assert.deepEqual(clone(values[k]??null),clone(v));Object.assign(values,clone(payload));if(dropLedger)delete values.ledger;commits++;},
    equalValue:(a,b)=>JSON.stringify(a)===JSON.stringify(b),now:()=>1234,saveStatePatch:async p=>{Object.assign(receiptState,clone(p));values.state=receiptState;},
    recordFailure:async e=>({ok:false,message:e.message}),syncNowCore:async()=>{c.activeSyncReceipt.networkConfirmed=networkConfirmed;return {ok:true,quarantined:quarantined?{blockedBots:"quarantined"}:{}};}
  });
- vm.runInContext(slice("  function listShard(","  function listDataKey(")+slice("  function listIds(","  const cloudLedgerBaselines")+slice("  async function mutateAndroidBlockedRecords(","  async function handleAndroidSyncMessage")+slice("  async function syncNowInternal(","  async function syncNowCore"),c);
+ vm.runInContext(slice("  function listShard(","  function listDataKey(")+slice("  function listIds(","  const cloudLedgerBaselines")+slice("  function hasCausalBlockedJournal(","  function reconcileListJournal(")+slice("  async function mutateAndroidBlockedRecords(","  async function handleAndroidSyncMessage")+slice("  async function syncNowInternal(","  async function syncNowCore"),c);
+ assert.equal(vm.runInContext('needsCausalBlockedBridge({local:{blockedBots:{a:[1,1,{rev:"x"}]}}})',c),true);
+ c.window.__spicyChatQolBundledVersion="0.3.38";
+ assert.throws(()=>vm.runInContext('requireCompatibleBlockedBridge({},"blockedBots")',c),/causal journal compatibility/);
+ assert.doesNotThrow(()=>vm.runInContext('requireCompatibleBlockedBridge({},"laterBots")',c));
+ c.window.__spicyChatQolBundledVersion="0.3.37";
  c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[id2],names:[],meta:{}};
  assert.equal((await vm.runInContext("mutateAndroidBlockedRecords(msg)",c)).ok,true);assert.deepEqual(values.blockedBots.ids,[id,id2]);assert.deepEqual(values["s:blockedBotIds"],[id,id2]);
  c.msg={type:"DS_BLOCKED_BOT_REMOVE_RECORDS",ids:[id],names:[]};

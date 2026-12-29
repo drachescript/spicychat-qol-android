@@ -287,6 +287,8 @@ class SettingsService extends ChangeNotifier {
     'dsqPersonaCorrectionsCloudCacheV1',
     'dsqPersonaLibraryCloudCacheV1',
     'dsqPrivateFyCipherCacheV2',
+    'qolSyncBlockedRemovalProofsV1',
+    'qolSyncBlockProtectionV1',
   };
 
   static bool _localRpKey(String key) {
@@ -297,8 +299,8 @@ class SettingsService extends ChangeNotifier {
 
   static bool _durableScannerKey(String key) =>
       _localRpKey(key) ||
-      const {'qolSyncStateV1','qolSyncDevicePrefsV1','qolSyncSettingsBaselineV1','dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
-      const ['dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
+      const {'qolSyncBlockedRemovalProofsV1','qolSyncBlockProtectionV1','qolSyncStateV1','qolSyncDevicePrefsV1','qolSyncSettingsBaselineV1','dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
+      const ['dsqScannerCausalAckV1:', 'dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
@@ -314,7 +316,15 @@ class SettingsService extends ChangeNotifier {
   ].any((prefix) => key.startsWith(prefix));
   bool _hasLargeValue(String key) => _largeStringValues.containsKey(key) || _coldScannerKeys.contains(key);
   void _rememberLargeValue(String key, String value) {
-    if (_coldScannerKey(key) && (value.length >= 1024 * 1024 || !_canReuseProjection)) {
+    // Bound the combined hot scanner cache, not merely individual entries.
+    var retainedScannerChars = 0;
+    if (_coldScannerKey(key)) {
+      for (final entry in _largeStringValues.entries) {
+        if (entry.key != key && _coldScannerKey(entry.key)) retainedScannerChars += entry.value.length;
+      }
+    }
+    if (_coldScannerKey(key) && (value.length >= 1024 * 1024 ||
+        retainedScannerChars + value.length > 2 * 1024 * 1024 || !_canReuseProjection)) {
       _largeStringValues.remove(key);
       _coldScannerKeys.add(key);
     } else {
@@ -1980,6 +1990,7 @@ class SettingsService extends ChangeNotifier {
   static bool _devicePrivateBackupKey(String key) =>
       _localRpKey(key) ||
       _qolSyncPrivateBackupKeys.contains(key) ||
+      key.startsWith('dsqScannerCausalAckV1:') ||
       key.startsWith('dsqPrivateForYouAutoV1:') ||
       key.startsWith('dsqPrivateForYouSyncConsentV1:') ||
       const ['dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:', 'dsqPersonaAutoDevicesV1:'].any((prefix) => key.startsWith(prefix));

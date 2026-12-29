@@ -282,6 +282,13 @@ class AndroidSettingsScreen extends StatelessWidget {
                       ),
                     ],
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Enable QoL extension'),
+                    subtitle: const Text('Applies after restarting the app. Disabling keeps all QoL data and uses native SpicyChat.'),
+                    value: androidUi.qolRuntimeEnabled,
+                    onChanged: (value) => androidUi.setQolRuntimeEnabled(value),
+                  ),
                   const SizedBox(height: 10),
                   Text(
                     qolUpdates.hasDownloadedBundle
@@ -835,6 +842,13 @@ class AndroidSettingsScreen extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Restore last page in single-tab mode'),
+                    subtitle: const Text('Restore a safe SpicyChat route and scroll position after restarting.'),
+                    value: androidUi.restoreSinglePage,
+                    onChanged: (value) => androidUi.setRestoreSinglePage(value),
+                  ),
                   DropdownButtonFormField<String>(
                     initialValue: androidUi.defaultStartPage,
                     isExpanded: true,

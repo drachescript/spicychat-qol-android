@@ -259,10 +259,20 @@ async function testExportAdapter(){
   const dart=fs.readFileSync(path.join(__dirname,"../lib/services/js_bundle_service.dart"),"utf8");
   const source=fs.readFileSync(process.argv[2]||path.join(__dirname,"../assets/js/chat-export.js"),"utf8");
   let adapted=source;
-  const block=dart.slice(dart.indexOf("if(blob=='bd3f3905"),dart.indexOf("if (file.endsWith('/options-account-sync.js'))"));
+  const block=dart.slice(dart.indexOf("if(blob=='276b31ae"),dart.indexOf("if (file.endsWith('/options-account-sync.js'))"));
   const pairs=[...block.matchAll(/\(r'''([\s\S]*?)''',\s*r'''([\s\S]*?)'''\)/g)];
   assert(pairs.length>=8);
-  for(const [,old,replacement] of pairs){assert.equal(adapted.split(old).length,2);adapted=adapted.replace(old,()=>replacement);}
+  for(const [,old,replacement] of pairs){
+    let a=old,b=replacement;
+    if(source.includes('boundedLocal=false')&&old.includes('async function loadAllMessagesViaApiLegacy')){
+      a=a.replace('onProgress = null','onProgress = null, boundedLocal=false');
+      b=b.replace('onProgress = null','onProgress = null, boundedLocal=false');
+    }else if(source.includes('loadLegacyExportWithRecovery')&&old.includes('return loadAllMessagesViaApiLegacy({settings,lock,onProgress})')){
+      a=a.replace('loadAllMessagesViaApiLegacy','loadLegacyExportWithRecovery');
+      b=b.replace('loadAllMessagesViaApiLegacy','loadLegacyExportWithRecovery');
+    }
+    assert.equal(adapted.split(a).length,2);adapted=adapted.replace(a,()=>b);
+  }
   new vm.Script(adapted);
   if(adapted.includes("DS_ANDROID_CHAT_EXPORT_CAPTURE"))await testExportCapture(adapted);
 

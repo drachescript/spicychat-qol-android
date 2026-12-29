@@ -349,7 +349,7 @@
         return Promise.resolve(response);
       }
       // DS_ANDROID_NATIVE_BACKLOG: reviewed 0.3.22 read-only and private evidence contracts.
-      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
+      if (["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion || "")) &&
           ["DSQ_MESSAGE_METADATA_LOOKUP", "DSQ_FAVORITES_SCAN_JOURNAL", "DS_NATIVE_MEMORY_PROBE", "DS_FAVORITES_RECOVERY_SEARCH", "DS_FETCH_PERSONA_IMAGE_DATA_URL"].includes(message?.type)) {
         const fail=()=>({ok:false,status:"native-evidence-unavailable",error:"Native evidence unavailable; existing data retained"});
         const operation=(async()=>{
@@ -361,7 +361,7 @@
           const before=await DS.readObservedAccountScope();
           if(!/^[a-f0-9]{64}$/.test(before?.scope||"")||!current())return fail();
           if(message.type==="DSQ_FAVORITES_SCAN_JOURNAL" && message.scope!==(before.importedScope||before.scope))return fail();
-          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion||""));
+          const isNew=["0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion||""));
           const payload=isNew&&message.type==="DS_NATIVE_MEMORY_PROBE"?{...message,accountScope:before.scope}:message;
           if(["DSQ_MESSAGE_METADATA_LOOKUP","DS_NATIVE_MEMORY_PROBE"].includes(payload.type)&&payload.accountScope!==before.scope)return fail();
           const raw=await window.flutter_inappwebview.callHandler("runtimeMessage",JSON.stringify(payload),token);
@@ -419,7 +419,7 @@
           if(window.top!==window)return {ok:false,error:"Top-level document required"};
           const token=String(window.__spicyChatQolAndroidDocumentToken||""),path=location.pathname;
           let payload=message;
-          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion||""))){
+          if(message.type==="DSQ_MESSAGE_METADATA_PATCH"&&["0.3.22","0.3.23","0.3.24","0.3.25","0.3.26","0.3.27","0.3.28","0.3.29","0.3.30","0.3.31","0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion||""))){
             // This is a request claim, not admission. Native code independently
             // verifies the current observed account. Avoid redundant JS readback
             // before the bridge call, especially at generation completion.
@@ -1702,7 +1702,20 @@
   // has one latest operation per ID, so repeated refreshes don't add duplicates.
   // Recover missed additions without manufacturing a recent unblock/reblock.
   // Missing members or a known newer tombstone require explicit reconciliation.
+  function hasCausalBlockedJournal(ledger) {
+    return Object.values(ledger?.local?.blockedBots||{}).some(op=>Array.isArray(op)&&op.length>2) ||
+      Object.entries(ledger?.cloud||{}).some(([k,v])=>parseListDataKey(k)?.scope==="blockedBots"&&v?.causal!=null);
+  }
+  function needsCausalBlockedBridge(ledger) {
+    return String(window.__spicyChatQolBundledVersion||"")==="0.3.38" || hasCausalBlockedJournal(ledger);
+  }
+  function requireCompatibleBlockedBridge(ledger,scope) {
+    if(scope==="blockedBots"&&needsCausalBlockedBridge(ledger))throw Object.assign(
+      Error("Blocked cloud sync paused: causal journal compatibility required. Local blocks and pending operations retained."),
+      {listQuarantine:scope});
+  }
   function reconcileListJournal(ledger, scope, ids) {
+    requireCompatibleBlockedBridge(ledger,scope);
     const prior=ledger.lastIds[scope];
     const known=Array.isArray(prior);
     const current=new Set(ids), before=new Set(known?prior:[]);
@@ -1769,6 +1782,7 @@
     }
     expectedListWrites.delete(scope);
     const ledger = await readListLedger();
+    requireCompatibleBlockedBridge(ledger,scope);
     if (!Array.isArray(ledger.lastIds[scope])) {
       // Never guess which old entries were removed before syncing was enabled.
       await initializeSelectedLists(prefs);
@@ -1849,6 +1863,7 @@
     for (const [scope, info] of Object.entries(LIST_SOURCES)) {
       if (!listMayDownload(prefs, scope)||initQuarantines.has(scope)) continue;
       try {
+      requireCompatibleBlockedBridge(ledger,scope);
       const best = {};
       for (const [id, op] of Object.entries(ledger.local[scope] || {})) best[id] = op;
       for (const [key, snapshot] of Object.entries(ledger.cloud || {})) {
@@ -2007,6 +2022,7 @@
     let ledger = await readListLedger();
     for (const scope of LIST_NAMES) {
       if (initQuarantines.has(scope)) continue;
+      if(scope==="blockedBots"&&needsCausalBlockedBridge(ledger)){scopeQuarantines.set(scope,"Causal blocked journal compatibility required; pending operations retained.");continue;}
       // Upload-only scopes never run mergeRemoteLists; revalidate their
       // native state below rather than permanently retaining a stale error.
       if (!listMayDownload(prefs,scope)) scopeQuarantines.delete(scope);
@@ -2882,6 +2898,7 @@
     const role=String(message.role||"");if(!SCANNER_ROLES.includes(role))throw Error("Choose a scanner device preset.");
     const {state,auth}=await getSyncContext(),d=await strictStorageGet([SCANNER_SYNC_CONFIG,SCANNER_RECEIPT,SCANNER_SCAN_CONFIG,SCANNER_JOB]);
     const old=d[SCANNER_SYNC_CONFIG],receipt=d[SCANNER_RECEIPT],scan=d[SCANNER_SCAN_CONFIG]||{};
+    if(message.causalScanner===true||old?.causalScanner===true)throw Error("Causal scanner format requires an updated native bridge; existing preset and keys retained.");
     let scope=message.scope||old?.scope||receipt?.key||scan.key;
     if(role==="local"){const native=await verifiedScannerAccount(true);scope=native.key;}
     const c={version:1,role,personaCorrections:message.personaCorrections===true||(message.personaCorrections===undefined&&old?.scope===scope&&old?.personaCorrections===true),scope:scannerScope(scope)?scope:null,label:receipt?.key===scope?String(receipt.label||"").slice(0,80):old?.scope===scope?old.label:"",cloudAccount:state.accountId,deviceId:state.deviceId,interval:[5,15,30,60,180,720].includes(Number(message.interval))?Number(message.interval):15};
@@ -3088,7 +3105,7 @@
       await (explicit?requireScannerScope(c.scope,true):requireScannerScope(c.scope,false).catch(()=>requireScannerScope(c.scope,true)));const base=await scannerVault("get",scannerVaultId(c));if(!base)throw Error("Unlock scanner sync with your passphrase on this device.");
       const verify=async()=>{await requireScannerScope(c.scope,false);const latest=await getSyncContext(),v=(await strictStorageGet([SCANNER_SYNC_CONFIG]))[SCANNER_SYNC_CONFIG];if(!scannerConfigMatches(v,latest.state)||v.scope!==c.scope||v.role!==c.role||v.personaCorrections!==c.personaCorrections||latest.state.paused||latest.auth.token!==auth.token||!await cloudProviderSelected())throw Error("Scanner sync account or device role changed.");};
       let correctionStatus="",correctionError=false;try{correctionStatus=await syncPersonaCorrections(c,base,verify);}catch(e){correctionError=true;correctionStatus="Persona corrections: "+safeErrorMessage(e);}
-      if( ["0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))try{const result=await syncLibrary(c,base,verify);if(result)correctionStatus=[correctionStatus,result].filter(Boolean).join(' · ');}catch(e){correctionError=true;correctionStatus+=' Persona Library: '+safeErrorMessage(e);}
+      if( ["0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion)))try{const result=await syncLibrary(c,base,verify);if(result)correctionStatus=[correctionStatus,result].filter(Boolean).join(' · ');}catch(e){correctionError=true;correctionStatus+=' Persona Library: '+safeErrorMessage(e);}
       const j=d[SCANNER_JOB],active=j?.key===c.scope&&["queued","running","waiting"].includes(j.phase);
       // Share committed lightweight evidence progressively, independent of deep recovery.
       const local=scannerUpload(c)?scannerProjection(c.scope,await strictStorageGet(scannerDataKeys(c.scope))):null;
@@ -3313,7 +3330,7 @@
     return navigator.locks.request("dsq-android-shared-scanner-v1",{ifAvailable:true},lock=>lock?runAndroidScannerSliceOwned():undefined);
   }
   async function runAndroidScannerSliceOwned(){
-    if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))return;
+    if(IS_ANDROID_OPTIONS||scannerSliceRunning||!syncForeground()||!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion)))return;
     const DS=window.DragonScriptQoL;
     if(!DS?.readAndroidScanner||DS.state?.settings?.enabled===false||DS.state?.chatExportLock?.active||DS.chatAutomationWorkObserved?.()||DS.nativeGenerationActivityObserved?.()||document.activeElement?.matches?.("textarea,input,[contenteditable=true]"))return;
     const readKeys=[SCANNER_SYNC_CONFIG,SCANNER_SCAN_CONFIG,SCANNER_JOB,SCANNER_LAST_SCAN,"dsqSharedScannerCommandV2"];
@@ -3578,7 +3595,7 @@
       const expected=Object.fromEntries(keys.map(k=>[k,data[k]??null]));
       const payload={[primary]:next,[iKey]:next.ids,[nKey]:next.names,[INDEX_KEY]:index};
       const {prefs}=await getSyncContext();
-      if(prefs.listModes[primary]!=="off"){
+      if(prefs.listModes[primary]!=="off"&&!hasCausalBlockedJournal(data[LIST_LEDGER_KEY])){
         const ledger=normalizeListLedger(data[LIST_LEDGER_KEY] === undefined ? undefined : JSON.parse(JSON.stringify(data[LIST_LEDGER_KEY])));
         const prior=listIds(before,primary),after=listIds(next,primary);
         // Do not convert missing historical entries to explicit removals.
@@ -3612,8 +3629,9 @@
   async function handleAndroidSyncMessage(message) {
     const type = String(message?.type || "");
     if (!syncForeground()) return {ok:false,error:'foreground-tab-required'};
-    if (/^DS_QOL_SYNC_(?:SCANNER_|PRIVATE_)/.test(type)&&!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37"].includes(String(window.__spicyChatQolBundledVersion)))return {ok:false,error:"unsupported_version"};
+    if (/^DS_QOL_SYNC_(?:SCANNER_|PRIVATE_)/.test(type)&&!["0.3.32","0.3.33","0.3.34","0.3.35","0.3.36","0.3.37","0.3.38"].includes(String(window.__spicyChatQolBundledVersion)))return {ok:false,error:"unsupported_version"};
     if (["DS_BLOCKED_BOT_ADD_RECORDS","DS_BLOCKED_BOT_REMOVE_RECORDS"].includes(type)) return queued(()=>mutateAndroidBlockedRecords(message));
+    if (type==="DS_QOL_SYNC_REVIEW_BLOCKED_QUARANTINE"||type==="DS_QOL_SYNC_KEEP_QUARANTINED_BLOCKS")return {ok:false,error:"causal_bridge_required",message:"Review causal blocked-list reconciliation on an updated desktop. No Android data was changed."};
     if (!type.startsWith("DS_QOL_SYNC_")) {
       return { ok: false, error: "unknown_sync_action", message: "Unknown QoL sync action." };
     }

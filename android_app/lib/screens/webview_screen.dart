@@ -1,5 +1,6 @@
 import '../services/android_compatibility_registry.dart';
 import '../services/android_incoming_link.dart';
+import '../services/android_page_checkpoint.dart';
 import '../services/android_private_sync_vault.dart';
 import 'dart:async';
 import 'dart:collection';
@@ -398,6 +399,74 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   int _androidTabSwitchEpoch = 0;
   Timer? _androidTabSwitchTimer;
   bool _androidTabRestoreRunning = false;
+  AndroidPageCheckpoint? _pendingSinglePageRestore;
+  AndroidPageCheckpoint? _singlePageCheckpoint;
+  Timer? _singlePageScrollTimer;
+  bool _singlePageRestoreRunning = false;
+
+  void _checkpointSinglePage({Map<String, dynamic>? anchor}) {
+    if (!mounted || !_ownsForeground || context.read<AndroidTabsService>().enabled ||
+        _rendererExitBlocksCurrentWebView || _pendingSinglePageRestore != null) return;
+    final prior = _singlePageCheckpoint;
+    final route = _lastKnownUrl;
+    final value = AndroidPageCheckpoint.create(route, _scrollByUrl[route] ?? 0,
+        anchor: anchor != null ? anchor['id'] : prior?.route == route ? prior?.anchor : null,
+        offset: anchor != null ? anchor['offset'] : prior?.route == route ? prior?.offset : null);
+    if (value == null) return;
+    _singlePageCheckpoint = value;
+    unawaited(context.read<AndroidUiService>().savePageCheckpoint(value));
+  }
+
+  void _restoreSinglePageScroll(InAppWebViewController controller) {
+    final target = _pendingSinglePageRestore;
+    if (target == null || _singlePageRestoreRunning || !mounted) return;
+    final key = _webViewKey;
+    final nav = _navigationSequence;
+    _singlePageRestoreRunning = true;
+    bool current() => mounted && _ownsForeground && key == _webViewKey &&
+        nav == _navigationSequence && controller == _webController &&
+        _pendingSinglePageRestore == target && !_rendererExitBlocksCurrentWebView;
+    unawaited(() async {
+      try {
+        for (var i = 0; i < 6 && current(); i++) {
+          final value = await controller.evaluateJavascript(source: '''
+            (() => {
+              if (location.href !== ${jsonEncode(target.route)} || document.readyState === 'loading') return null;
+              const anchor = ${jsonEncode(target.anchor)};
+              const row = anchor && document.getElementById(anchor);
+              if (row?.isConnected) {
+                for(let p=row.parentElement;p&&p!==document.body;p=p.parentElement) {
+                  if (/auto|scroll/.test(getComputedStyle(p).overflowY) && p.scrollHeight>p.clientHeight+4) {
+                    p.scrollTop += row.getBoundingClientRect().top - ${target.offset};
+                    return true;
+                  }
+                }
+                window.scrollBy(0,row.getBoundingClientRect().top-${target.offset});
+                return true;
+              }
+              const el=document.scrollingElement;
+              if(!el || ($i<5 && (anchor || el.scrollHeight-el.clientHeight+4<${target.scrollY}))) return null;
+              window.scrollTo(0,${target.scrollY});
+              return true;
+            })()
+          ''').timeout(const Duration(seconds: 2));
+          if (!current()) return;
+          if (value == true) {
+            _pendingSinglePageRestore = null;
+            return;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+      } catch (_) { /* Never reload for a failed scroll restore. */ }
+      finally {
+        if (mounted && _pendingSinglePageRestore == target && key == _webViewKey && nav == _navigationSequence) {
+          _pendingSinglePageRestore = null;
+        }
+        _singlePageRestoreRunning = false;
+      }
+    }());
+  }
+
   // Drafts are session memory only, never preferences, exports or logs.
   final Map<String, String> _localAndroidTabDrafts = <String, String>{};
   Map<String, String> get _androidTabDrafts => widget._host?.drafts ?? _localAndroidTabDrafts;
@@ -447,6 +516,14 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _initialWebUri = WebUri(restored.url);
       _pendingTabSwitchId = restored.id;
       _pendingTabRestoreScrollY = restored.scrollY;
+    } else if (!tabsService.enabled && androidUi.restoreSinglePage) {
+      final restored = androidUi.pageCheckpoint;
+      if (restored != null) {
+        _singlePageCheckpoint = restored;
+        _pendingSinglePageRestore = restored;
+        _lastKnownUrl = restored.route;
+        _initialWebUri = WebUri(restored.route);
+      }
     }
 
     unawaited(_appLog.log('WebView', 'WebView screen created'));
@@ -463,6 +540,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   void dispose() {
     ++_androidTabSwitchEpoch;
     _androidTabSwitchTimer?.cancel();
+    _singlePageScrollTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _healthTimer?.cancel();
     _cancelStartupInjectionFallback();
@@ -530,6 +608,9 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _visualGuardGeneration++;
       _cancelStartupInjectionFallback();
       _backgroundCheckpointKey = null;
+      _singlePageScrollTimer?.cancel();
+      _singlePageScrollTimer = null;
+      _checkpointSinglePage();
       unawaited(_saveActiveAndroidTabState(includeTitle: false, captureRecovery: true));
       // Flush once on leaving the app; ordinary lifecycle messages are batched.
       unawaited(_appLog.flush());
@@ -770,6 +851,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       _startupDocumentRecoveries++;
       if (documentWasLoading) {
         _restorePendingAndroidTabScroll(controller);
+        _restoreSinglePageScroll(controller);
+        _checkpointSinglePage();
         _scheduleHealthCheck('startup-fallback', delay: const Duration(seconds: 5));
         _scheduleVisualGuardForCurrentPage('startup-fallback');
         _scheduleActiveAndroidTabTitleRefresh();
@@ -1453,7 +1536,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 // On WebViews without document-start support the plugin uses
                 // its earliest available injection; it cannot guarantee order.
                 initialUserScripts: UnmodifiableListView<UserScript>([
-                  UserScript(
+                  if (widget.bundleService.runtimeEnabled) UserScript(
                     source: '$_lifecycleBootstrap\n${widget.bundleService.earlyCardTokenMainScript}',
                     injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
                     forMainFrameOnly: true,
@@ -1461,6 +1544,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                 ]),
                 initialSettings: InAppWebViewSettings(
                   javaScriptEnabled: true,
+                  useOnRenderProcessGone: true,
                   javaScriptCanOpenWindowsAutomatically: true,
                   supportMultipleWindows: true,
                   useShouldOverrideUrlLoading: true,
@@ -1697,6 +1781,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   if (url != null) {
                     _lastKnownUrl = url.toString();
                     _initialWebUri = url;
+                    if (_pendingSinglePageRestore?.route != _lastKnownUrl) _pendingSinglePageRestore = null;
+                    _checkpointSinglePage();
                     widget._host?._scheduleOpenedMembership();
                   }
                   _loadStartedAt = null;
@@ -1756,6 +1842,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                       injectedTokenAtStop != null &&
                       injectedTokenAtStop == _lastInjectedDocumentToken;
                   _restorePendingAndroidTabScroll(controller);
+                  _restoreSinglePageScroll(controller);
+                  _checkpointSinglePage();
                   if (!duplicateDocumentStop) {
                     _scheduleHealthCheck(
                       'post-load',
@@ -1801,6 +1889,10 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     route,
                   );
                   _lastKnownUrl = route;
+                  if (route != previousRoute) {
+                    if (_pendingSinglePageRestore?.route != route) _pendingSinglePageRestore = null;
+                    _checkpointSinglePage();
+                  }
                   widget._host?._scheduleOpenedMembership();
                   _blankHealthFailures = 0;
                   if (duplicate) return;
@@ -1866,8 +1958,6 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     context,
                     listen: false,
                   );
-                  if (!tabsService.enabled) return;
-
                   _lastScrollY = y.toDouble();
                   // Virtual chat tabs retain their own saved positions. This
                   // in-memory history only needs the most recent routes.
@@ -1877,6 +1967,12 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                     _scrollByUrl.remove(_scrollByUrl.keys.first);
                   }
                   _scrollByUrl[_lastKnownUrl] = _lastScrollY;
+                  if (!tabsService.enabled) {
+                    _singlePageScrollTimer ??= Timer(const Duration(seconds: 2), () {
+                      _singlePageScrollTimer = null;
+                      _checkpointSinglePage(anchor: const {});
+                    });
+                  }
                 },
                 onPageCommitVisible: (controller, url) {
                   if (!mounted || _webViewKey != callbackWebViewKey ||
@@ -2434,8 +2530,6 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       context,
       listen: false,
     );
-    if (!tabsService.enabled) return;
-
     final tabId = tabsService.activeTabId;
     final route = _lastKnownUrl;
     final scrollY = _scrollByUrl[route] ?? _lastScrollY;
@@ -2498,6 +2592,10 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           _androidTabDrafts.remove(_androidTabDrafts.keys.first);
         }
       }
+    }
+    if (!tabsService.enabled) {
+      _checkpointSinglePage(anchor: anchor);
+      return;
     }
     await tabsService.updateActiveState(
       url: route, scrollY: scrollY, title: title, expectedTabId: tabId,
@@ -2989,12 +3087,13 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final messenger = ScaffoldMessenger.maybeOf(context);
     final controller = _webController;
     final tab = tabs.activeTab;
-    if (controller == null || tab == null || !AndroidTabsService.isResolvedChat(tab.url)) return;
-    final route = AndroidTabsService.normalizedRoute(tab.url);
+    final target = tabs.enabled ? tab?.url : _lastKnownUrl;
+    if (controller == null || target == null || !AndroidTabsService.isResolvedChat(target)) return;
+    final route = AndroidTabsService.normalizedRoute(target);
     final draft = _androidTabDrafts[route];
     if (draft == null || draft.isEmpty) return;
     final nav = _navigationSequence, spa = _spaRouteSequence;
-    bool current() => mounted && _ownsForeground && !_switchingAndroidTab && tabs.activeTabId == tab.id &&
+    bool current() => mounted && _ownsForeground && !_switchingAndroidTab && (!tabs.enabled || tabs.activeTabId == tab?.id) &&
         controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence;
     bool restored = false;
     try {
@@ -3678,7 +3777,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final nav = _navigationSequence, spa = _spaRouteSequence;
         bool current() => mounted && _slotAlive && _foregroundBridge &&
             controller == _webController && _optionsPageOpen &&
-            const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) && _lastInjectionVerified &&
+            const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion) && _lastInjectionVerified &&
             (Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl))) &&
             nav == _navigationSequence && spa == _spaRouteSequence &&
             expectedToken == _lastInjectedDocumentToken;
@@ -3833,6 +3932,11 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
   }
 
   bool _requestOpenOptionsPage() {
+    if (mounted && !widget.bundleService.runtimeEnabled) {
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(const SnackBar(
+        content: Text('QoL is disabled. Enable it in Android Settings and restart.')));
+      return false;
+    }
     if (!mounted || !_foregroundBridge || _optionsPageOpen) return false;
     if (!_AndroidOptionsRouteGate.tryAcquire()) {
       if (_shouldPersistDiagnostic('android-options-duplicate-open')) {
@@ -3890,6 +3994,8 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     final changes = AndroidOptionsChanges();
 
     try {
+      await widget.bundleService.ensureOptionsAssets();
+      if (!mounted) return;
       final paused = await _pauseMainSyncForOptions(true);
       if (!mounted) return;
       if (!paused || !_foregroundBridge) {
@@ -3941,6 +4047,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         );
       } finally {
         _optionsPageOpen = false;
+        widget.bundleService.releaseOptionsAssets();
         if (mounted) context.read<SettingsService>().releaseAndroidOptionsProjectionCache();
         await _pauseMainSyncForOptions(false);
         _AndroidOptionsRouteGate.release();
@@ -4192,7 +4299,7 @@ $source
         final nav=_navigationSequence, spa=_spaRouteSequence;
         bool current()=>mounted&&_slotAlive&&_foregroundBridge&&controller==_webController&&
             !_rendererExitBlocksCurrentWebView&&_lastInjectionVerified&&token.isNotEmpty&&
-            token==_lastInjectedDocumentToken&&const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion)&&
+            token==_lastInjectedDocumentToken&&const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion)&&
             nav==_navigationSequence&&spa==_spaRouteSequence;
         if (!current() || !RegExp(r'^[a-fA-F0-9-]{36}$').hasMatch(id) ||
             !const {'start','touch','end'}.contains(phase) ||
@@ -4238,7 +4345,7 @@ $source
             !mounted || !_slotAlive || controller != _webController ||
             nav != _navigationSequence || token.isEmpty ||
             token != _lastInjectedDocumentToken ||
-            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
+            !const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion) || sequence <= _exportModalSequence ||
             (visible && !_foregroundBridge)) {
           return false;
         }
@@ -4272,7 +4379,7 @@ $source
           final keys = args.isNotEmpty ? jsonDecode(args[0].toString()) : null;
           final readStart = clock.elapsedMilliseconds;
           // DS_ANDROID_STORAGE_PRESSURE_V1: avoid large decode/encode on UI.
-          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) &&
+          final initialStartupRead = const {'0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion) &&
               !_lastInjectionVerified && keys is List &&
               keys.contains('settings') &&
               keys.contains('generationMetadataDefaultsMigrationV01841');
@@ -4468,7 +4575,7 @@ $source
         bool current() => mounted && _foregroundBridge && !_optionsPageOpen &&
             _webController == controller && !_rendererExitBlocksCurrentWebView &&
             _lastInjectionVerified && token.isNotEmpty && token == _lastInjectedDocumentToken &&
-            nav == _navigationSequence && spa == _spaRouteSequence && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion) &&
+            nav == _navigationSequence && spa == _spaRouteSequence && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion) &&
             Uri.tryParse(_lastKnownUrl) != null && AndroidPrivateStorage.trusted(Uri.parse(_lastKnownUrl));
         if (!current() || !await _isCurrentUrlTrusted(controller)) return {'ok':false};
         try {
@@ -4528,7 +4635,7 @@ $source
             final token=args.length>1?args[1].toString():'';
             bool current()=>mounted&&_slotAlive&&_foregroundBridge&&!_optionsPageOpen&&_lastInjectionVerified&&
                 key==_webViewKey&&nav==_navigationSequence&&spa==_spaRouteSequence&&epoch==_liveLifecycleEpoch&&
-                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion)&&
+                controller==_webController&&!_rendererExitBlocksCurrentWebView&&const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion)&&
                 token.isNotEmpty&&token==_lastInjectedDocumentToken;
             if(!current())return jsonEncode(AndroidNativeEvidence.failure('document-not-ready'));
             final live=await controller.getUrl().timeout(const Duration(seconds:3));
@@ -4602,10 +4709,10 @@ $source
             bool authorized() => current() && AndroidLocalFeatureStorage.permits(request, uri,
                 foreground: _foregroundBridge);
             if (!authorized()) return jsonEncode({'ok':false,'code':'conversation-changed','error':'Invalid local feature scope'});
-            request['androidExportModelEvidence'] = metadata && const {'0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion);
+            request['androidExportModelEvidence'] = metadata && const {'0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion);
             final ledgerScope=request['androidLedgerScope'];
             final conversation=AndroidLocalFeatureStorage.conversation(uri);
-            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(_documentQolVersion)
+            final ledgerRequired=metadata && const {'0.3.22','0.3.23','0.3.24','0.3.25','0.3.26','0.3.27','0.3.28','0.3.29','0.3.30','0.3.31','0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(_documentQolVersion)
                 && AndroidNativeEvidence.ledgerRequested(request['rows'] as List)>0;
             String? ledgerAccount;
             var admission='scope-unverified';
@@ -4691,8 +4798,8 @@ $source
               return jsonEncode({'ok': false, 'error': 'foreground-tab-required'});
             }
             final version = _documentQolVersion ?? '';
-            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(version);
-            final reviewedCapture = type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE' && const {'0.3.33','0.3.34','0.3.35','0.3.36','0.3.37'}.contains(version);
+            final reviewedStream = type == 'DS_ANDROID_CHAT_EXPORT_STREAM' && const {'0.3.32','0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(version);
+            final reviewedCapture = type == 'DS_ANDROID_CHAT_EXPORT_CAPTURE' && const {'0.3.33','0.3.34','0.3.35','0.3.36','0.3.37','0.3.38'}.contains(version);
             if (!reviewedStream && !reviewedCapture && !AndroidPrivateStorage.supportsVersion(version)) {
               return jsonEncode({'ok': false, 'error': 'Private storage contract is not reviewed for this QoL version'});
             }
@@ -6242,6 +6349,15 @@ $source
   }
 
   Future<bool> _injectScripts(InAppWebViewController controller, {bool forceVerify = false}) async {
+    if (!widget.bundleService.runtimeEnabled) {
+      if (!mounted || !_ownsForeground || !_slotAlive || _rendererExitBlocksCurrentWebView) return false;
+      final url = await controller.getUrl().timeout(const Duration(seconds: 3));
+      if (!mounted || url == null || !_isSpicyChat(url)) return false;
+      _lastStartupStage = 'disabled';
+      // Native features are independent of extension injection.
+      await _installAndroidEditableClipboardBridge(controller);
+      return true;
+    }
     if (!_ownsForeground || !_slotAlive) return false;
     final key = _webViewKey;
     final nav = _navigationSequence;
@@ -7525,6 +7641,9 @@ $source
       if (mounted) {
         final tabs = context.read<AndroidTabsService>();
         final tab = tabs.activeTab;
+        if (!tabs.enabled && _singlePageCheckpoint?.route == target) {
+          _pendingSinglePageRestore = _singlePageCheckpoint;
+        }
         if (tabs.enabled && tab != null &&
             AndroidTabsService.matchesTargetRoute(tab.url, target)) {
           _androidTabSwitchTimer?.cancel();
