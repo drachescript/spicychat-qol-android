@@ -99,10 +99,10 @@ internal class PrivateSyncVault(private val context: Context) {
                 val accepted = if (fy) {
                     text == "qol-private-for-you-v1:$scope" ||
                         text.matches(Regex("qol-private-for-you-chunks-v2:$scope:$chunk")) ||
-                        text.matches(Regex("qol-private-record-shards-v1:forYou:$scope:$part"))
+                        text.matches(Regex("qol-private-record-shards-v1:(?:forYou|forYouCausal):$scope:$part"))
                 } else {
                     text.matches(Regex("qol-private-(?:scanner|persona-corrections|persona-library)-v1:$scope:$chunk")) ||
-                        text.matches(Regex("qol-private-record-shards-v1:scanner:$scope:$part"))
+                        text.matches(Regex("qol-private-record-shards-v1:(?:scanner|scannerCausal|personaCorrectionsCausal):$scope:$part"))
                 }
                 require(accepted)
                 if (cachedKey == null || cachedId != id || cachedSalt != saltText) {

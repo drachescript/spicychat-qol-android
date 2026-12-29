@@ -300,7 +300,7 @@ class SettingsService extends ChangeNotifier {
   static bool _durableScannerKey(String key) =>
       _localRpKey(key) ||
       const {'qolSyncBlockedRemovalProofsV1','qolSyncBlockProtectionV1','qolSyncStateV1','qolSyncDevicePrefsV1','qolSyncSettingsBaselineV1','dsqScannerSyncConfigV1','dsqScannerVerifiedSessionV1','dsqScannerSyncStatusV1','dsqIdleReadConfigV1','dsqSharedScannerJobV2','dsqSharedScannerCommandV2','dsqAndroidScannerLastScanV1'}.contains(key) ||
-      const ['dsqScannerCausalAckV1:', 'dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
+      const ['dsqScannerCausalAckV1:', 'dsqPersonaCorrectionFormatV1:', 'dsqScannerInventoryV2:', 'dsqScannerFavoritesWorkV2:', 'dsqScannerCollectionsWorkV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:', 'dsqNativeMemoryEvidenceV1:', 'dsqHistoryInvalidationsV1:', 'dsqForYouUsageV1:', 'dsqIdleFavoritesV1:', 'dsqScannerCollectionsV2:', 'dsqScannerImportedV1:', 'dsqCloneAncestryV1:', 'dsqPrivateForYouSyncConsentV1:', 'dsqPrivateForYouAutoV1:', 'dsqRecommendationPrefsV1:', 'dsqPrivateReviewsV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:'].any((prefix) => key.startsWith(prefix));
 
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
@@ -958,7 +958,7 @@ class SettingsService extends ChangeNotifier {
       throw StateError('Cloud transaction recovery pending; reopen app');
     }
     if (!isCurrent() || payload.isEmpty || expected.isEmpty ||
-        expected.keys.any((key) => !permitted.contains(key)) ||
+        expected.keys.any((key) => !permitted.contains(key) && key != 'qolSyncStateV1') ||
         payload.keys.any((key) => !permitted.contains(key) || !expected.containsKey(key))) {
       throw StateError('Invalid or stale cloud list mutation');
     }
@@ -971,6 +971,14 @@ class SettingsService extends ChangeNotifier {
       before[entry.key] = value;
     }
     if (!isCurrent()) throw StateError('Cloud document stale');
+    final nextLedger = payload['qolSyncListLedgerV1'];
+    if (nextLedger is Map && nextLedger['cloudAccount'] is String &&
+        (nextLedger['cloudAccount'] as String).isNotEmpty) {
+      final account = before['qolSyncStateV1'];
+      if (account is! Map || account['accountId'] != nextLedger['cloudAccount']) {
+        throw StateError('Cloud list changed; retry from authoritative storage');
+      }
+    }
     if (confirmedRemovalKey != null) {
       _validateConfirmedBulk(confirmedRemovalKey, confirmedRemovalIds ?? <String>{}, before, payload);
     }
@@ -1991,6 +1999,7 @@ class SettingsService extends ChangeNotifier {
       _localRpKey(key) ||
       _qolSyncPrivateBackupKeys.contains(key) ||
       key.startsWith('dsqScannerCausalAckV1:') ||
+      key.startsWith('dsqPersonaCorrectionFormatV1:') ||
       key.startsWith('dsqPrivateForYouAutoV1:') ||
       key.startsWith('dsqPrivateForYouSyncConsentV1:') ||
       const ['dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:', 'dsqPersonaConsentV1:', 'dsqPersonaImageV1:', 'dsqPersonaAutoDevicesV1:'].any((prefix) => key.startsWith(prefix));

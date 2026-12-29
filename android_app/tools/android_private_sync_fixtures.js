@@ -18,7 +18,7 @@ async function test(file) {
     if(r.action==="decrypt"||r.action==="encrypt"){
       const parts=JSON.parse(r.id.replace(/^for-you:/,"")),scope=parts[2],fy=r.id.startsWith("for-you:"),aad=Buffer.from(r.aad,"base64").toString("utf8");
       const uuid="[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",part="(?:manifest:"+uuid+"|shard:(?:[0-9]|1[0-8]))",chunk=uuid+":(?:[0-9]|1[0-8]):(?:[1-9]|1[0-9])";
-      assert.ok(fy?aad==="qol-private-for-you-v1:"+scope||new RegExp("^qol-private-for-you-chunks-v2:"+scope+":"+chunk+"$").test(aad)||new RegExp("^qol-private-record-shards-v1:forYou:"+scope+":"+part+"$").test(aad):new RegExp("^qol-private-(?:scanner|persona-corrections|persona-library)-v1:"+scope+":"+chunk+"$").test(aad)||new RegExp("^qol-private-record-shards-v1:scanner:"+scope+":"+part+"$").test(aad),"native vault AAD");
+      assert.ok(fy?aad==="qol-private-for-you-v1:"+scope||new RegExp("^qol-private-for-you-chunks-v2:"+scope+":"+chunk+"$").test(aad)||new RegExp("^qol-private-record-shards-v1:(?:forYou|forYouCausal):"+scope+":"+part+"$").test(aad):new RegExp("^qol-private-(?:scanner|persona-corrections|persona-library)-v1:"+scope+":"+chunk+"$").test(aad)||new RegExp("^qol-private-record-shards-v1:(?:scanner|scannerCausal|personaCorrectionsCausal):"+scope+":"+part+"$").test(aad),"native vault AAD");
       const vaultKey=r.id+"|"+r.salt;const k=vaultKeys.get(vaultKey)||await crypto.subtle.deriveKey({name:"PBKDF2",salt:Buffer.from(r.salt,"base64"),iterations:600000,hash:"SHA-256"},await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveKey"]),{name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
       vaultKeys.set(vaultKey,k);
       const value=await crypto.subtle[r.action]({name:"AES-GCM",iv:Buffer.from(r.iv,"base64"),additionalData:Buffer.from(r.aad,"base64")},k,Buffer.from(r.data,"base64"));
@@ -30,7 +30,7 @@ async function test(file) {
     storageGet:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(data,k)).map(k=>[k,data[k]])),
     storageSet:async values=>{Object.assign(data,values);return true;},storageRemove:async keys=>{keys.forEach(k=>delete data[k]);return true;},
     getSyncContext:async()=>({state,auth}),getCloudBackoff:async()=>({}),syncForeground:()=>true,IS_ANDROID_OPTIONS:false,
-    equalValue:(a,b)=>JSON.stringify(a)===JSON.stringify(b),safeErrorMessage:e=>e.message,now:()=>Date.now(),
+    randomUuid:()=>crypto.randomUUID(),equalValue:(a,b)=>JSON.stringify(a)===JSON.stringify(b),safeErrorMessage:e=>e.message,now:()=>Date.now(),
     api:async(_url,options)=>{if(options.method==="POST"){writes++;Object.assign(cloud,options.body.changes);for(const key of options.body.deletedKeys||[])delete cloud[key];return {revision:2};}return {revision:1,changes:cloud,deletedKeys:[],hasMore:false};},
     document:{activeElement:null},navigator:{locks:{request:async(_name,_opts,cb)=>cb({})}},scope,password,config,data,
     chrome:{storage:{local:{get:async keys=>Object.fromEntries(keys.map(k=>[k,data[k]]))}}}});
@@ -83,6 +83,29 @@ async function test(file) {
   assert.equal(data["dsqScannerImportedV1:"+scope].favorites.ids[0],snapshot.favorites.ids[0]);
   assert.equal(data.dsqSharedScannerJobV2.phase,"paused");
   assert.equal(writes,0);
+  if(source.includes("async function scannerCausalValidate")){
+    // A genuine authenticated v3 receiver import replaces complete membership,
+    // without running a scanner or uploading the receiver's local state.
+    ctx.emptySnapshot={...snapshot,favorites:{...snapshot.favorites,ids:[]}};
+    const seed=await run("scannerCausalSeed(scope,snapshot)");ctx.seed=seed;
+    const removed=await run('scannerCausalValidate(scope,{...emptySnapshot,causal:{version:1,records:Object.fromEntries(Object.entries(seed.causal.records).map(([id,op])=>[id,{rev:crypto.randomUUID(),deleted:true,hash:""}]))}})');
+    ctx.removed=removed;
+    const causal=await run('shardEncrypt(scope,removed,{id:scannerVaultId(config)},"scannerCausal",null)');
+    assert.equal(causal.manifest.version,3);
+    cloud[prefix]=causal.manifest;causal.chunks.forEach((c,i)=>cloud[prefix+"_"+i]=c);
+    delete data.dsqScannerCloudCacheV1;
+    assert.equal((await run("autoScannerRun({explicit:true})")).downloaded,true);
+    assert.equal(data["dsqScannerImportedV1:"+scope].favorites.ids.length,0);
+    assert.equal(data.dsqScannerSyncStatusV1.causalFormat,3);
+    assert.equal(writes,0);assert.equal(nativeReads,0);
+    cloud[prefix]=encrypted.manifest;encrypted.chunks.forEach((c,i)=>cloud[prefix+"_"+i]=c);
+    delete data.dsqScannerCloudCacheV1;
+    assert.equal((await run("autoScannerRun({explicit:true})")).ok,false);
+    assert.equal(data["dsqScannerImportedV1:"+scope].favorites.ids.length,0);
+    assert.equal(writes,0);
+    delete data.dsqScannerSyncStatusV1; // isolate later legacy transport fixtures
+    console.log("PASS authenticated causal scanner receive-only deletion and downgrade protection");
+  }
   if(source.includes("async function runAndroidScannerSlice")){
     await run("runAndroidScannerSlice()");
     assert.equal(nativeReads,0);
@@ -201,6 +224,23 @@ async function test(file) {
     data["dsqPrivateReviewsV1:"+scope]=fy.reviews;
     assert.equal((await run('privateFyAuto({scope,action:"ack",digest},null)')).ok,true);
     assert.equal(data[cfgKey].pendingDigest,null);assert.equal(data[cfgKey].lastDigest,digest);
+    if(source.includes("async function privateFyCausalValidate")){
+      ctx.expected=cloud[fyKey];
+      await run('privateForYouTransport({scope,action:"convert-format",passphrase:password,expected,format:"causal"},null)');
+      assert.equal(cloud[fyKey].version,4);
+      ctx.expected=cloud[fyKey];
+      const verified=await run('privateForYouTransport({scope,action:"read-decoded",passphrase:password,expected},null)');
+      assert.equal(verified.decoded.profiles.profiles.p.name,"fixture");
+      assert.equal(verified.decoded.causal,undefined);
+      before=writes;
+      await assert.rejects(run('privateForYouTransport({scope,action:"convert-format",passphrase:password,expected,format:"legacy"},null)'),/downgrade/);
+      assert.equal(writes,before);
+      let result=await run('privateFyAuto({scope,action:"reconcile",snapshot:fy,force:true},null)');
+      assert.equal(result.ok,true);
+      assert.ok(data[cfgKey].baseLedger.causal);
+      assert.equal(writes,before); // receive mode cannot upload.
+      console.log("PASS authenticated For You causal conversion, receiver and downgrade protection");
+    }
     console.log("PASS explicit authenticated snapshot conversion both directions, wrong key, stale revision, receiver, consent, and verified local For You receipt");
   }
   if(source.includes("async function syncLibrary")){

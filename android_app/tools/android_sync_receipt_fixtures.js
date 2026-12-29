@@ -8,14 +8,23 @@ async function run(file){
  const c=vm.createContext({window:{__spicyChatQolBundledVersion:"0.3.37"},GRANULAR_PREFIX:"s:",INDEX_KEY:"index",LIST_LEDGER_KEY:"ledger",STATE_KEY:"state",LIST_NAMES:["blockedBots","laterBots"],LIST_SOURCES:{blockedBots:{storage:"blockedBots"},laterBots:{storage:"laterBots"}},activeSyncReceipt:null,LIST_SHARDS:32,expectedListWrites:new Map(),pendingListSources:new Set(),listSyncTimer:null,clearTimeout:()=>{},armAndroidListUpload:async()=>{},listMayUpload:()=>true,parseListDataKey:()=>null,
    syncForeground:()=>true,storageGet:async keys=>Object.fromEntries(keys.filter(k=>Object.hasOwn(values,k)).map(k=>[k,clone(values[k])])),getSyncContext:async()=>ctxIdentity,
    retryCloudConflict:async f=>f(),compareCloudStorage:async(expected,payload)=>{if(fail)throw Error("write not durable");for(const [k,v] of Object.entries(expected))assert.deepEqual(clone(values[k]??null),clone(v));Object.assign(values,clone(payload));if(dropLedger)delete values.ledger;commits++;},
+   randomUuid:()=>require("node:crypto").randomUUID(),androidListDelay:()=>2,
    equalValue:(a,b)=>JSON.stringify(a)===JSON.stringify(b),now:()=>1234,saveStatePatch:async p=>{Object.assign(receiptState,clone(p));values.state=receiptState;},
    recordFailure:async e=>({ok:false,message:e.message}),syncNowCore:async()=>{c.activeSyncReceipt.networkConfirmed=networkConfirmed;return {ok:true,quarantined:quarantined?{blockedBots:"quarantined"}:{}};}
  });
  vm.runInContext(slice("  function listShard(","  function listDataKey(")+slice("  function listIds(","  const cloudLedgerBaselines")+slice("  function hasCausalBlockedJournal(","  function reconcileListJournal(")+slice("  async function mutateAndroidBlockedRecords(","  async function handleAndroidSyncMessage")+slice("  async function syncNowInternal(","  async function syncNowCore"),c);
  assert.equal(vm.runInContext('needsCausalBlockedBridge({local:{blockedBots:{a:[1,1,{rev:"x"}]}}})',c),true);
- c.window.__spicyChatQolBundledVersion="0.3.38";
- assert.throws(()=>vm.runInContext('requireCompatibleBlockedBridge({},"blockedBots")',c),/causal journal compatibility/);
- assert.doesNotThrow(()=>vm.runInContext('requireCompatibleBlockedBridge({},"laterBots")',c));
+ // A legacy tombstone never beats an observed causal block, even with a newer clock.
+ const rev="11111111-1111-4111-8111-111111111111", concurrent="22222222-2222-4222-8222-222222222222";
+ c.ledger={local:{blockedBots:{[id]:[10,1,{kind:"block",rev}]}},cloud:{},blockSeen:{[id]:[rev]}};
+ assert.equal(vm.runInContext('bestListOperations(ledger,"blockedBots")',c)[id][1],1);
+ c.ledger.local.blockedBots[id]=[20,0,{kind:"user-unblock",parents:[rev]}];
+ assert.equal(vm.runInContext('bestListOperations(ledger,"blockedBots")',c)[id][1],0);
+ c.ledger.blockSeen[id].push(concurrent);
+ // An unobserved concurrent add prevents accepting the tombstone; the merge retains membership.
+ assert.equal(vm.runInContext('observedBlockParents(ledger,Object.keys(ledger.blockSeen)[0],[]).length',c),2);
+ c.ledger.local.blockedBots[id]=[30,0];
+ assert.equal(vm.runInContext('causalBlockedPatch(ledger,0,[[Object.keys(ledger.local.blockedBots)[0],30,0]]).entries.length',c),0);
  c.window.__spicyChatQolBundledVersion="0.3.37";
  c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[id2],names:[],meta:{}};
  assert.equal((await vm.runInContext("mutateAndroidBlockedRecords(msg)",c)).ok,true);assert.deepEqual(values.blockedBots.ids,[id,id2]);assert.deepEqual(values["s:blockedBotIds"],[id,id2]);
@@ -45,6 +54,17 @@ async function run(file){
  const beforeEvent=clone(values.ledger);
  await assert.rejects(vm.runInContext('recordLocalListChange("blockedBots",eventNew,eventOld)',c),/prior list differs/);
  assert.deepEqual(values.ledger,beforeEvent);
+ // Causal explicit add/unblock: journal and membership commit together.
+ c.window.__spicyChatQolBundledVersion="0.3.38";
+ c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[fresh],names:[]};
+ assert.equal((await vm.runInContext("mutateAndroidBlockedRecords(msg)",c)).ok,true);
+ const added=clone(values.ledger.local.blockedBots[fresh]);
+ assert.equal(added[2].kind,"block");
+ c.msg={type:"DS_BLOCKED_BOT_REMOVE_RECORDS",ids:[fresh],names:[]};
+ assert.equal((await vm.runInContext("mutateAndroidBlockedRecords(msg)",c)).ok,true);
+ assert.equal(values.ledger.local.blockedBots[fresh][2].kind,"user-unblock");
+ assert(values.ledger.local.blockedBots[fresh][2].parents.includes(added[2].rev));
+ assert(values.ledger.blockSeen[fresh].includes(added[2].rev));
  const saved=clone(values.ledger);
  dropLedger=true;
  c.msg={type:"DS_BLOCKED_BOT_ADD_RECORDS",ids:[id],names:[]};
