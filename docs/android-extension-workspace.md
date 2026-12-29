@@ -6,7 +6,7 @@ privileged Flutter WebView. The optional GeckoView companion has a separate
 application ID, UID, profile, and login; it receives no native bridge, tokens,
 drafts, or storage. Launch the companion separately from the Android launcher. Both projects build independently on GitHub.
 
-The companion supports the official Firefox S.AI Toolkit distribution and local
+The companion requires Android 8.0 (API 26) or newer and supports the official Firefox S.AI Toolkit distribution and local
 Mozilla-signed Firefox XPIs (16 MiB import bound). Install and new permissions
 require user approval; extension-declared data collection is denied. Explicit
 enable/disable/update/remove and extension settings/actions are available. This
