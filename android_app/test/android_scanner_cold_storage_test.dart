@@ -50,4 +50,34 @@ void main() {
       await root.delete(recursive: true);
     }
   });
+  test('cold archive survives pressure, partial reads, merge and restart', () async {
+    SharedPreferences.setMockInitialValues({});
+    final root = await Directory.systemTemp.createTemp('ds_archive_cold_test');
+    final service = SettingsService(storageDirectoryForTests: root);
+    const key = 'botArchive';
+    final meta = {for (var i=0;i<1000;i++) 'bot-$i': {'name':'fixture-$i', 'description': List.filled(200,'x').join()}};
+    final initial = {'version':3,'meta':meta};
+    try {
+      await service.init();
+      expect((await service.storageLargeReplace({key:initial}))['ok'],true);
+      final bytes = await service.storageGetBytesInUse([key]);
+      service.noteAndroidMemoryPressure();
+      expect(service.androidProjectionSummary,contains('coldRecordKeys=1'));
+      expect(await service.storageLargeRecordStats([key]),{key:1000});
+      expect(await service.storageGetBytesInUse([key]),bytes);
+      final selected = jsonDecode(await service.storageLargeRecordsJson(key,['bot-3']));
+      expect(selected['records'],{'bot-3':meta['bot-3']});
+      expect((await service.storageLargeMerge(key,{'new-bot':{'name':'new'}}))['ok'],true);
+      expect(await service.storageLargeRecordStats([key]),{key:1001});
+      final reopened = SettingsService(storageDirectoryForTests:root);
+      try {
+        await reopened.init();
+        expect(await reopened.storageLargeRecordStats([key]),{key:1001});
+        final data = (await reopened.storageGet([key]))[key] as Map;
+        expect(data['meta']['bot-3'],meta['bot-3']);
+        expect(data['meta']['new-bot']['name'],'new');
+      } finally { reopened.dispose(); }
+    } finally { service.dispose(); await root.delete(recursive:true); }
+  });
+
 }

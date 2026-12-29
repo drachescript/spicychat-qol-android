@@ -305,8 +305,8 @@ class SettingsService extends ChangeNotifier {
   SharedPreferences? _prefs;
   Directory? _largeStorageDir;
   final Map<String, String> _largeStringValues = <String, String>{};
-  // Only durable, account-scoped scanner data is eligible. Keep saved lists,
-  // credentials, settings and arbitrary extension data on their existing path.
+  // Only durable scanner data and the explicitly supported record stores are
+  // eligible. Keep saved lists, credentials and ordinary settings hot.
   final Set<String> _coldScannerKeys = <String>{};
   static bool _coldScannerKey(String key) => const [
     'dsqScannerInventoryV2:', 'dsqScannerMetadataV2:', 'dsqIdleScanV1:',
@@ -314,6 +314,7 @@ class SettingsService extends ChangeNotifier {
     'dsqForYouUsageV1:', 'dsqPersonaLibraryV1:', 'dsqPersonaInboxV1:',
     'dsqPersonaImageV1:', 'dsqNativeMemoryEvidenceV1:',
   ].any((prefix) => key.startsWith(prefix));
+  static bool _coldRecordKey(String key) => _countableQolStores.contains(key);
   bool _hasLargeValue(String key) => _largeStringValues.containsKey(key) || _coldScannerKeys.contains(key);
   void _rememberLargeValue(String key, String value) {
     // Bound the combined hot scanner cache, not merely individual entries.
@@ -324,7 +325,8 @@ class SettingsService extends ChangeNotifier {
       }
     }
     if (_coldScannerKey(key) && (value.length >= 1024 * 1024 ||
-        retainedScannerChars + value.length > 2 * 1024 * 1024 || !_canReuseProjection)) {
+        retainedScannerChars + value.length > 2 * 1024 * 1024 || !_canReuseProjection) ||
+        _coldRecordKey(key) && (value.length >= 2 * 1024 * 1024 || !_canReuseProjection)) {
       _largeStringValues.remove(key);
       _coldScannerKeys.add(key);
     } else {
@@ -333,7 +335,7 @@ class SettingsService extends ChangeNotifier {
     }
   }
   void _evictScannerRawCache() {
-    for (final key in _largeStringValues.keys.where(_coldScannerKey).toList()) {
+    for (final key in _largeStringValues.keys.where((key) => _coldScannerKey(key) || _coldRecordKey(key)).toList()) {
       _largeStringValues.remove(key);
       _coldScannerKeys.add(key);
     }
@@ -411,7 +413,7 @@ class SettingsService extends ChangeNotifier {
   String get androidProjectionSummary => '${_readFlights.summary}; '
       'workerInputChars=$_projectionInputChars; workerOutputChars=$_projectionOutputChars; '
       'largestInputChars=$_largestProjectionInput; largestOutputChars=$_largestProjectionOutput; '
-      'cachedRawLargeKeys=${_largeStringValues.length}; coldScannerKeys=${_coldScannerKeys.length}; '
+      'cachedRawLargeKeys=${_largeStringValues.length}; coldScannerKeys=${_coldScannerKeys.where(_coldScannerKey).length}; coldRecordKeys=${_coldScannerKeys.where(_coldRecordKey).length}; '
       'cachedRawLargeChars=${_largeStringValues.values.fold<int>(0, (n, value) => n + value.length)}; '
       'memoryFallbackKeys=${_memoryFallback.length}; countCacheKeys=${_qolCountCache.length}; readFlightLimit=$_readFlightLimit; '
       'completedProjectionHits=${_projectionReuse.hits}; completedProjectionChars=${_projectionReuse.chars}; '
@@ -543,7 +545,7 @@ class SettingsService extends ChangeNotifier {
     try {
       await _projectInOrder(() => compute(writeNativeLargeEnvelope, <String, String>{
         'path': file.path, 'key': key, 'value': value,
-        if (cloudTransaction || AndroidCloudTransaction.allowedKeys.contains(key) || _durableScannerKey(key)) 'verify': 'true',
+        if (cloudTransaction || AndroidCloudTransaction.allowedKeys.contains(key) || _durableScannerKey(key) || _coldRecordKey(key)) 'verify': 'true',
       }));
 
       _rememberLargeValue(key, value);
@@ -1371,6 +1373,7 @@ class SettingsService extends ChangeNotifier {
   // only. Android stores JSON blobs, not the desktop IndexedDB record index.
   Future<Map<String, int>> storageLargeRecordStats(dynamic keys) async {
     final countEpoch = _countCacheEpoch;
+    final revision = await _stableReadRevision();
     final requested = (_requestedKeys(keys) ?? _countableQolStores.toList())
         .where(_countableQolStores.contains).toSet();
     final counts = <String, int>{};
@@ -1381,6 +1384,15 @@ class SettingsService extends ChangeNotifier {
       final dir = _largeStorageDir;
       if (prefs == null || dir == null) {
         throw StateError('Native record storage unavailable');
+      }
+      if (_coldScannerKeys.contains(key)) {
+        final coldCount = await _projectInOrder(() async {
+          final raw = await _checkedNativeLargeRaw(key);
+          return compute(_countQolRecords, <String,Object?>{key:raw});
+        });
+        if (!_readRevision.matches(revision)) throw const AndroidReadCanceled('storage-changed');
+        counts.addAll(coldCount);
+        continue;
       }
       final Object? raw;
       if (_largeStringValues.containsKey(key)) {
@@ -1404,12 +1416,14 @@ class SettingsService extends ChangeNotifier {
       for (final entry in fresh.entries) {
         final raw = pending[entry.key];
         // Do not cache a count if the underlying value changed while counting.
-        if (_canReuseProjection && countEpoch == _countCacheEpoch && identical(_rawGet(entry.key), raw)) {
+        if (_canReuseProjection && countEpoch == _countCacheEpoch &&
+            !_coldScannerKeys.contains(entry.key) && identical(_rawGet(entry.key), raw)) {
           _qolCountCache[entry.key] = (raw, entry.value);
         }
         counts[entry.key] = entry.value;
       }
     }
+    if (!_readRevision.matches(revision)) throw const AndroidReadCanceled('storage-changed');
     return counts;
   }
 
@@ -1842,10 +1856,7 @@ class SettingsService extends ChangeNotifier {
         entries.length > 10000 || _prefs == null || _largeStorageDir == null) {
       throw const FormatException('Native record merge unavailable');
     }
-    final raw = _rawGet(key);
-    if (raw == null && await _largeFileForKey(key)!.exists()) {
-      throw StateError('Saved record file could not be read');
-    }
+    final raw = await _checkedNativeLargeRaw(key);
     final String? merged;
     try {
       merged = await _projectInOrder(() => compute(mergeNativeStorageRecords,
