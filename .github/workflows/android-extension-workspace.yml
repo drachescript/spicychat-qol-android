@@ -33,7 +33,7 @@ jobs:
           gradle-version: '9.6.0'
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-37 build-tools;36.0.0'
+          packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
       - name: Compile independent companion
         run: gradle -p extension_workspace :app:assembleDebug --no-daemon
       - name: Build signed companion on explicit request
@@ -48,7 +48,7 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/extension-workspace.jks"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/extension-workspace.jks"
           gradle -p extension_workspace :app:assembleRelease --no-daemon
-          tools="$ANDROID_HOME/build-tools/36.0.0"
+          tools="$ANDROID_HOME/build-tools/37.0.0"
           mkdir -p "$RUNNER_TEMP/extension-release"
           "$tools/zipalign" -P 16 -f 4 extension_workspace/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/extension-workspace.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$RUNNER_TEMP/extension-release/spicychat-extension-workspace.apk" "$RUNNER_TEMP/aligned.apk"
