@@ -1,7 +1,7 @@
 name: spicychat_qol_app
 description: "SpicyChat QOL - Android App"
 publish_to: 'none'
-version: 0.1.93+171
+version: 0.1.94+172
 environment:
   sdk: ^3.10.7
 
