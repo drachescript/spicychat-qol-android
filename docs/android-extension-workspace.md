@@ -29,8 +29,9 @@ files, with exact verified native account and conversation identifiers. Manual
 restore fills an empty composer only; it never sends a message. An independent
 opt-in automatic restore checks the exact account and conversation and aborts
 if the composer has been edited. A trusted native send click followed by an
-observed empty composer can clear the saved draft; this is UI evidence, not a
-server receipt. No draft content
+observed empty composer suppresses automatic restoration without deleting the
+encrypted backup; this is UI evidence, not a server receipt. A scoped,
+confirmed Forget saved draft action deletes only that conversation's backup. No draft content
 is logged or transferred. Durable capture requires verified QoL account evidence;
 the native-only app retains its existing session draft behavior. Process death
 before a debounced capture may lose the latest keystrokes.

@@ -3196,6 +3196,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           const rows=[...document.querySelectorAll(selector)].filter(valid);
           if(rows.length!==1||!rows[0].value)return;
           remember();
+          clearTimeout(timer);
           const route=location.href;
           // The native send action must actually empty the composer; a click
           // alone is not evidence. Failed/ambiguous UI transitions retain data.
@@ -3243,7 +3244,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       })()''').timeout(const Duration(seconds:2));
       if (!current() || text is! String || await _draftScope(controller) != scope || !current()) return;
       await _draftChannel.invokeMethod<dynamic>('chatDraftVault', {
-        'action':text.isEmpty?'clear':'write','scope':scope,'route':route,'text':text,
+        'action':text.isEmpty?'suppress':'write','scope':scope,'route':route,'text':text,
       });
     } catch (_) { /* Never expose draft content to diagnostics. */ }
     finally {
@@ -3270,6 +3271,34 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         key != '$_navigationSequence|$_spaRouteSequence' ||
         !context.read<AndroidUiService>().autoRestoreChatDrafts) return;
     await _restoreAndroidTabDraft(automatic: true);
+  }
+
+  Future<void> _forgetDurableDraft() async {
+    if (!mounted || !_foregroundBridge || !_lastInjectionVerified ||
+        !context.read<AndroidUiService>().persistChatDrafts) return;
+    final controller = _webController;
+    final route = AndroidTabsService.normalizedRoute(_lastKnownUrl);
+    if (controller == null || !AndroidTabsService.isResolvedChat(route)) return;
+    final nav = _navigationSequence, spa = _spaRouteSequence;
+    bool current() => mounted && _foregroundBridge && _lastInjectionVerified &&
+        controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence;
+    final scope = await _draftScope(controller);
+    if (!current() || scope == null) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Forget saved draft?'),
+      content: const Text('Only the encrypted backup for this verified conversation will be deleted. Current composer text is unchanged.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Forget')),
+      ],
+    ));
+    if (confirmed != true || !current() || await _draftScope(controller) != scope || !current()) return;
+    try {
+      final result = await _draftChannel.invokeMapMethod<String,dynamic>('chatDraftVault',
+        {'action':'clear','scope':scope,'route':route});
+      if (current()) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text(result?['ok'] == true ? 'Saved draft forgotten.' : 'Draft removal unconfirmed.')));
+    } catch (_) { /* No private data in logs. */ }
   }
 
   Future<void> _restoreAndroidTabDraft({bool automatic = false}) async {
@@ -3299,6 +3328,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final reply = await _draftChannel.invokeMapMethod<String,dynamic>('chatDraftVault',
           {'action':'read','scope':scope,'route':route});
         if (!current() || reply?['ok'] != true || await _draftScope(controller) != scope || !current()) return;
+        if (automatic && reply?['automaticAllowed'] != true) return;
         draft = reply?['text'] is String ? reply!['text'] as String : null;
       }
       if (draft == null || draft.isEmpty) {
@@ -8727,6 +8757,10 @@ $source
           Navigator.pop(sheetContext);
           unawaited(_openAndroidChatBackgroundMenu());
         },
+        onForgetDraft: () {
+          Navigator.pop(sheetContext);
+          unawaited(_forgetDurableDraft());
+        },
         onRestoreDraft: () {
           Navigator.pop(sheetContext);
           unawaited(_restoreAndroidTabDraft());
@@ -8829,6 +8863,7 @@ class _QuickMenuSheet extends StatelessWidget {
   final VoidCallback onBlockCurrentBot;
   final VoidCallback onChatBackground;
   final VoidCallback onRestoreDraft;
+  final VoidCallback onForgetDraft;
   final VoidCallback onReloadScripts;
   final VoidCallback onCheckChatScroll;
   final VoidCallback onCheckUnlockScroll;
@@ -8853,6 +8888,7 @@ class _QuickMenuSheet extends StatelessWidget {
     required this.onBlockCurrentBot,
     required this.onChatBackground,
     required this.onRestoreDraft,
+    required this.onForgetDraft,
     required this.onReloadScripts,
     required this.onCheckChatScroll,
     required this.onCheckUnlockScroll,
@@ -8948,6 +8984,8 @@ class _QuickMenuSheet extends StatelessWidget {
             ),
           if (isChatPage)
             _QuickMenuItem(icon: Icons.edit_note,label: 'Restore saved draft',onTap: onRestoreDraft),
+          if (isChatPage && androidUi.persistChatDrafts)
+            _QuickMenuItem(icon: Icons.delete_outline,label: 'Forget saved draft',onTap: onForgetDraft),
           if (androidUi.isQuickMenuItemVisible('reinjectScripts'))
           _QuickMenuItem(
             icon: Icons.code,

@@ -4191,14 +4191,14 @@
     // The Options WebView only persists preferences; the main WebView owns sync.
     // A single native-admitted ordinary sync window on Activity departure.
     // Do not relax syncForeground(): scanners and private transfers still require it.
-    const runDueOrdinary=async(admitted)=>{
+    const runDueOrdinary=async(admitted,recovering=false)=>{
       if(!await admitted())return "deferred";
       const {state,auth,prefs}=await getSyncContext();
       if(!state.accountId||!auth.token)return "deferred";
       if(state.paused||!state.automatic||!await cloudProviderSelected())return "skipped";
       if(Number((await getCloudBackoff()).until||0)>Date.now())return "deferred";
       const interval=prefs.syncIntervalMinutes*60000;
-      const due=interval>0&&(!["off","manual"].includes(prefs.mode)||anyListsActive(prefs))&&Date.now()-Math.max(state.lastSyncAt||0,state.lastSyncAttemptAt||0)>=interval;
+      const due=interval>0&&(!["off","manual"].includes(prefs.mode)||anyListsActive(prefs))&&Date.now()-Math.max(state.lastSyncAt||0,recovering?0:state.lastSyncAttemptAt||0)>=interval;
       if(!due)return "skipped";
       if(!await admitted())return "deferred";
       try{const result=await syncNowInternal();return result?.partial?"partial":result?.receipt?"completed":result?.ok?"skipped":"deferred";}
@@ -4207,7 +4207,7 @@
     window.__dsAndroidResumePendingCloudSync=()=>{
       if(!syncForeground()||syncQueued||ordinaryBackgroundDeadline||window.__dsAndroidOptionsSyncPaused)return Promise.resolve("deferred");
       syncQueued++;
-      const task=()=>runDueOrdinary(async()=>syncForeground()&&!window.__dsAndroidOptionsSyncPaused);
+      const task=()=>runDueOrdinary(async()=>syncForeground()&&!window.__dsAndroidOptionsSyncPaused,true);
       const run=syncChain.then(task,task).finally(()=>{syncQueued--;});
       syncChain=run.catch(()=>{});
       return run;

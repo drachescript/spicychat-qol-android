@@ -49,7 +49,7 @@ const assert=require("node:assert/strict"), fs=require("node:fs"),vm=require("no
  const resume=()=>bg.window.__dsAndroidResumePendingCloudSync();
  state.lastSyncAt=0;state.lastSyncAttemptAt=0;
  active=false;assert.equal(await resume(),"deferred");
- active=true;assert.equal(await resume(),"completed");
+ active=true;state.lastSyncAttemptAt=Date.now();assert.equal(await resume(),"completed");
  assert.equal(ordinary,before+2);
  bg.window.__dsAndroidOptionsSyncPaused=true;
  assert.equal(await resume(),"deferred");
