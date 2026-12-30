@@ -53,9 +53,10 @@ jobs:
           "$tools/zipalign" -P 16 -f 4 extension_workspace/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/extension-workspace.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$RUNNER_TEMP/extension-release/spicychat-extension-workspace.apk" "$RUNNER_TEMP/aligned.apk"
           "$tools/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/extension-release/spicychat-extension-workspace.apk"
+          (cd "$RUNNER_TEMP/extension-release" && sha256sum spicychat-extension-workspace.apk > SHA256SUMS)
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' && inputs.signed && github.ref == 'refs/heads/main'
         with:
           name: signed-extension-workspace
-          path: ${{ runner.temp }}/extension-release/spicychat-extension-workspace.apk
+          path: ${{ runner.temp }}/extension-release/
           if-no-files-found: error

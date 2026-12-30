@@ -29,7 +29,7 @@ const assert=require("node:assert/strict"), fs=require("node:fs"),vm=require("no
  prefs.syncIntervalMinutes=30;state.lastSyncAt=0;state.lastSyncAttemptAt=0;values.config={...preset,role:"both"};values.scan.mode="background";values.status.lastCheckAt=0;values["fy:"+scope].lastCheckAt=0;events=[];vm.runInContext("lastAutoAttempt=0; lastAutoSuccess=0",ctx);
  await tick();assert.deepEqual(events,["ordinary","scanner","fy","scan"]);
  // Native-admitted background window runs only due ordinary sync.
- const bgStart=source.indexOf("    window.__dsAndroidRunDueBackgroundCloudSync=");
+ const bgStart=source.indexOf("    const runDueOrdinary=");
  const bgEnd=source.indexOf("    let autoTimer = null;",bgStart);
  assert.ok(bgStart>=0&&bgEnd>bgStart);
  let admitted=true;
@@ -46,6 +46,20 @@ const assert=require("node:assert/strict"), fs=require("node:fs"),vm=require("no
  admitted=false;assert.equal(await background(),"deferred");assert.equal(ordinary,before+1);
  admitted=true;active=true;assert.equal(await background(),"skipped");
  assert.equal(ordinary,before+1);
+ const resume=()=>bg.window.__dsAndroidResumePendingCloudSync();
+ state.lastSyncAt=0;state.lastSyncAttemptAt=0;
+ active=false;assert.equal(await resume(),"deferred");
+ active=true;assert.equal(await resume(),"completed");
+ assert.equal(ordinary,before+2);
+ bg.window.__dsAndroidOptionsSyncPaused=true;
+ assert.equal(await resume(),"deferred");
+ bg.window.__dsAndroidOptionsSyncPaused=false;
+ state.lastSyncAt=Date.now();assert.equal(await resume(),"skipped");
+ state.lastSyncAt=0;vm.runInContext("syncQueued=1",bg);
+ assert.equal(await resume(),"deferred");
+ vm.runInContext("syncQueued=0",bg);
+ assert.equal(ordinary,before+2);
+ console.log("PASS restart catch-up, owner fencing and no extra work before due");
  console.log("PASS bounded native-admitted ordinary background sync");
  console.log("PASS independent due times, resume catch-up, receive-only, ordinary failure isolation and cloud-first scheduling");
 })().catch(e=>{console.error(e);process.exitCode=1;});
