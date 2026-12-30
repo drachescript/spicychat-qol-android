@@ -292,6 +292,11 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     }
     if (!mounted || !_ownsForeground) return;
     widget._host?._scheduleOpenedMembership();
+    final controller = _webController;
+    if (controller != null) {
+      unawaited(_resumePendingCloudSync(controller));
+      unawaited(_prepareDraftRestoration(controller));
+    }
     if (appResume) return; // The existing app-resume path owns its health checks.
     _scheduleHealthCheck('retained-tab-foreground', delay: const Duration(seconds: 3));
     _scheduleActiveAndroidTabTitleRefresh();
@@ -1903,6 +1908,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
                   _lastSpaRouteAt = now;
                   if (route != previousRoute) {
                     _spaRouteSequence++;
+                    unawaited(_prepareDraftRestoration(controller));
                     widget._slot?.work.clearExportProgress();
                     unawaited(_appLog.log('AndroidNavigation',
                         'History route spa=$_spaRouteSequence nativeNav=$_navigationSequence '
@@ -3078,7 +3084,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
           final live = _webController;
           if (mounted && live != null) {
             await _installAndroidEditableClipboardBridge(live);
-            await _installNativeDraftObserver(live);
+            await _prepareDraftRestoration(live);
           }
           await _syncAndroidChatHeaderGear();
     _scheduleAndroidTopBarGearPosition(reason: 'settings');
@@ -3100,15 +3106,43 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         'autoBlockWordExceptionsV1','autoBlockTagExceptionsV1',
       }.contains);
 
+  bool _resumingCloudSync = false;
+
+  Future<void> _resumePendingCloudSync(InAppWebViewController controller) async {
+    if (!mounted || !_foregroundBridge || !_lastInjectionVerified ||
+        _optionsPageOpen || _rendererExitBlocksCurrentWebView || _resumingCloudSync ||
+        _documentQolVersion != '0.3.38' || controller != _webController) return;
+    final ui = context.read<AndroidUiService>();
+    final ticket = ui.pendingBackgroundSync;
+    if (!ui.backgroundCloudSync || ticket == null) return;
+    _resumingCloudSync = true;
+    final nav = _navigationSequence;
+    try {
+      final result = await controller.callAsyncJavaScript(functionBody:
+        'return await window.__dsAndroidResumePendingCloudSync?.();')
+        .timeout(const Duration(seconds:45));
+      if (mounted && _foregroundBridge && controller == _webController &&
+          nav == _navigationSequence && const {'completed','skipped'}.contains(result?.value)) {
+        await ui.finishBackgroundSync(ticket);
+        unawaited(_appLog.log('CloudSync','Pending background check: ${result?.value}'));
+      }
+    } catch (_) {
+      // Intent survives; the normal foreground scheduler remains authoritative.
+    } finally { _resumingCloudSync = false; }
+  }
+
   Future<void> _tryBackgroundCloudSync() async {
     if (!mounted || !context.read<AndroidUiService>().backgroundCloudSync ||
         _documentQolVersion != '0.3.38' || _optionsPageOpen || !_lastInjectionVerified) return;
     final controller = _webController;
     if (controller == null) return;
     final nav = _navigationSequence;
+    if (_backgroundCloudLease) return;
+    final ui = context.read<AndroidUiService>();
+    final ticket = DateTime.now().microsecondsSinceEpoch;
+    if (!await ui.markBackgroundSync(ticket)) return;
     await Future<void>.delayed(const Duration(milliseconds:500));
     if (!mounted || _appIsResumed || nav != _navigationSequence || _webController != controller) return;
-    if (_backgroundCloudLease) return;
     final lease = DateTime.now().add(const Duration(seconds:25));
     _backgroundCloudUntil = lease;
     if (!_backgroundCloudLease) { _backgroundCloudUntil = null; return; }
@@ -3118,6 +3152,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         .timeout(const Duration(seconds:25));
       final status = result?.value;
       if (status is String && const {'completed','partial','skipped','deferred'}.contains(status)) {
+        if (status == 'completed' || status == 'skipped') await ui.finishBackgroundSync(ticket);
         unawaited(_appLog.log('CloudSync','Background window: $status'));
       }
     } catch (_) {
@@ -3147,15 +3182,38 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         if(window.__dsNativeDraftObserverV1) return;
         window.__dsNativeDraftObserverV1=true;
         let timer;
+        const selector='textarea[placeholder="Message..."],textarea[maxlength="10000"]';
+        const valid=el=>el?.matches?.(selector)&&el.isConnected&&el.getClientRects().length&&
+          el.getAttribute('aria-hidden')!=='true'&&el.getAttribute('data-testid')!=='MarkdownTextarea-AutosizeMeasure'&&
+          !el.closest('[id^="message-"],#ds-qol-panel,#ds-chat-export-modal');
+        const touched=new Set();
+        const routeKey=()=>{const u=new URL(location.href);u.hash='';return u.href;};
+        window.__dsNativeDraftWasEdited=()=>touched.has(routeKey());
+        const remember=()=>{if(touched.size>=64)touched.clear();touched.add(routeKey());};
+        const capture=route=>window.flutter_inappwebview?.callHandler('androidDraftInput',route).catch(()=>{});
+        document.addEventListener('click',e=>{
+          if(!e.isTrusted||!e.target?.closest?.('button[aria-label="send-message"]'))return;
+          const rows=[...document.querySelectorAll(selector)].filter(valid);
+          if(rows.length!==1||!rows[0].value)return;
+          remember();
+          clearTimeout(timer);
+          const route=location.href;
+          // The native send action must actually empty the composer; a click
+          // alone is not evidence. Failed/ambiguous UI transitions retain data.
+          setTimeout(()=>{
+            const live=[...document.querySelectorAll(selector)].filter(valid);
+            if(location.href===route&&live.length===1&&!live[0].value)capture(route);
+          },350);
+        },true);
         document.addEventListener('input', e => {
-          if(!e.isTrusted||!e.target?.matches?.('textarea[placeholder="Message..."],textarea[maxlength="10000"]'))return;
-          if(e.target.closest('[id^="message-"],#ds-qol-panel,#ds-chat-export-modal'))return;
+          if(!e.isTrusted||!valid(e.target))return;
+          remember();
           const el=e.target, route=location.href;
           clearTimeout(timer);
           timer=setTimeout(()=>{
             if(location.href!==route||!el.isConnected)return;
-            window.flutter_inappwebview?.callHandler('androidDraftInput',route).catch(()=>{});
-          },700);
+            capture(route);
+          },300);
         },true);
       })()''').timeout(const Duration(seconds: 2));
     } catch (_) {}
@@ -3186,7 +3244,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       })()''').timeout(const Duration(seconds:2));
       if (!current() || text is! String || await _draftScope(controller) != scope || !current()) return;
       await _draftChannel.invokeMethod<dynamic>('chatDraftVault', {
-        'action':text.isEmpty?'clear':'write','scope':scope,'route':route,'text':text,
+        'action':text.isEmpty?'suppress':'write','scope':scope,'route':route,'text':text,
       });
     } catch (_) { /* Never expose draft content to diagnostics. */ }
     finally {
@@ -3197,20 +3255,69 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _restoreAndroidTabDraft() async {
+  String? _automaticDraftAttempt;
+  Future<void> _prepareDraftRestoration(InAppWebViewController controller) async {
+    await _installNativeDraftObserver(controller);
+    if (!mounted || !_foregroundBridge || !_lastInjectionVerified ||
+        _optionsPageOpen || controller != _webController ||
+        !context.read<AndroidUiService>().autoRestoreChatDrafts ||
+        !AndroidTabsService.isResolvedChat(_lastKnownUrl)) return;
+    final key = '$_navigationSequence|$_spaRouteSequence';
+    if (_automaticDraftAttempt == key) return;
+    _automaticDraftAttempt = key;
+    // Bounded settling period for the site's composer; no polling/reloads.
+    await Future<void>.delayed(const Duration(milliseconds:900));
+    if (!mounted || !_foregroundBridge || controller != _webController ||
+        key != '$_navigationSequence|$_spaRouteSequence' ||
+        !context.read<AndroidUiService>().autoRestoreChatDrafts) return;
+    await _restoreAndroidTabDraft(automatic: true);
+  }
+
+  Future<void> _forgetDurableDraft() async {
+    if (!mounted || !_foregroundBridge || !_lastInjectionVerified ||
+        !context.read<AndroidUiService>().persistChatDrafts) return;
+    final controller = _webController;
+    final route = AndroidTabsService.normalizedRoute(_lastKnownUrl);
+    if (controller == null || !AndroidTabsService.isResolvedChat(route)) return;
+    final nav = _navigationSequence, spa = _spaRouteSequence;
+    bool current() => mounted && _foregroundBridge && _lastInjectionVerified &&
+        controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence;
+    final scope = await _draftScope(controller);
+    if (!current() || scope == null) return;
+    final confirmed = await showDialog<bool>(context: context, builder: (dialogContext) => AlertDialog(
+      title: const Text('Forget saved draft?'),
+      content: const Text('Only the encrypted backup for this verified conversation will be deleted. Current composer text is unchanged.'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Forget')),
+      ],
+    ));
+    if (confirmed != true || !current() || await _draftScope(controller) != scope || !current()) return;
+    try {
+      final result = await _draftChannel.invokeMapMethod<String,dynamic>('chatDraftVault',
+        {'action':'clear','scope':scope,'route':route});
+      if (current()) ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text(result?['ok'] == true ? 'Saved draft forgotten.' : 'Draft removal unconfirmed.')));
+    } catch (_) { /* No private data in logs. */ }
+  }
+
+  Future<void> _restoreAndroidTabDraft({bool automatic = false}) async {
     if (!mounted || !_ownsForeground || _switchingAndroidTab) return;
     final tabs = context.read<AndroidTabsService>();
     final messenger = ScaffoldMessenger.maybeOf(context);
     final controller = _webController;
     final tab = tabs.activeTab;
-    final target = tabs.enabled ? tab?.url : _lastKnownUrl;
+    final target = automatic ? _lastKnownUrl : (tabs.enabled ? tab?.url : _lastKnownUrl);
     if (controller == null || target == null || !AndroidTabsService.isResolvedChat(target)) return;
+    if (automatic && (!_foregroundBridge || !_lastInjectionVerified || _optionsPageOpen)) return;
     final route = AndroidTabsService.normalizedRoute(target);
     final durable = context.read<AndroidUiService>().persistChatDrafts;
+    if (automatic && !durable) return;
     String? draft = durable ? null : _androidTabDrafts[route];
     final nav = _navigationSequence, spa = _spaRouteSequence;
     bool current() => mounted && _ownsForeground && !_switchingAndroidTab && (!tabs.enabled || tabs.activeTabId == tab?.id) &&
-        controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence;
+        controller == _webController && nav == _navigationSequence && spa == _spaRouteSequence &&
+        (!automatic || (_foregroundBridge && !_optionsPageOpen && context.read<AndroidUiService>().autoRestoreChatDrafts));
     bool restored = false;
     try {
       final actual = await controller.getUrl().timeout(const Duration(seconds: 2));
@@ -3221,10 +3328,11 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
         final reply = await _draftChannel.invokeMapMethod<String,dynamic>('chatDraftVault',
           {'action':'read','scope':scope,'route':route});
         if (!current() || reply?['ok'] != true || await _draftScope(controller) != scope || !current()) return;
+        if (automatic && reply?['automaticAllowed'] != true) return;
         draft = reply?['text'] is String ? reply!['text'] as String : null;
       }
       if (draft == null || draft.isEmpty) {
-        if (current() && messenger != null && messenger.mounted) {
+        if (!automatic && current() && messenger != null && messenger.mounted) {
           messenger.showSnackBar(const SnackBar(content:Text('No saved draft for this verified conversation.')));
         }
         return;
@@ -3234,6 +3342,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
       final value = await controller.evaluateJavascript(source: '''(() => {
         const url = new URL(location.href); url.hash = '';
         if (url.href !== new URL($expected).href) return false;
+        if ($automatic && (typeof window.__dsNativeDraftWasEdited!=='function'||window.__dsNativeDraftWasEdited())) return false;
         const composers = [...document.querySelectorAll('textarea[placeholder="Message..."],textarea[maxlength="10000"]')]
           .filter(el => el.isConnected && el.getClientRects().length && el.getAttribute('aria-hidden') !== 'true' &&
             el.getAttribute('data-testid') !== 'MarkdownTextarea-AutosizeMeasure' &&
@@ -3253,7 +3362,7 @@ class _WebViewScreenState extends State<WebViewScreen> with WidgetsBindingObserv
     } catch (_) {
       // Never log draft content or automatically retry a write.
     }
-    if (current() && messenger != null && messenger.mounted) {
+    if ((!automatic || restored) && current() && messenger != null && messenger.mounted) {
       messenger.showSnackBar(SnackBar(content: Text(restored
           ? 'Draft restored. Review it before sending.'
           : 'Draft kept. Open its exact chat with an empty composer and retry.')));
@@ -6464,7 +6573,8 @@ $source
               _lastInjectionBridgeReady == true &&
               _lastInjectionQolPresent == true && runtimeReady) {
             _lastInjectionVerified = true;
-            unawaited(_installNativeDraftObserver(controller));
+            unawaited(_prepareDraftRestoration(controller));
+            unawaited(_resumePendingCloudSync(controller));
             widget._host?._scheduleOpenedMembership();
             final host = widget._host;
             if (host != null) {
@@ -8647,6 +8757,10 @@ $source
           Navigator.pop(sheetContext);
           unawaited(_openAndroidChatBackgroundMenu());
         },
+        onForgetDraft: () {
+          Navigator.pop(sheetContext);
+          unawaited(_forgetDurableDraft());
+        },
         onRestoreDraft: () {
           Navigator.pop(sheetContext);
           unawaited(_restoreAndroidTabDraft());
@@ -8749,6 +8863,7 @@ class _QuickMenuSheet extends StatelessWidget {
   final VoidCallback onBlockCurrentBot;
   final VoidCallback onChatBackground;
   final VoidCallback onRestoreDraft;
+  final VoidCallback onForgetDraft;
   final VoidCallback onReloadScripts;
   final VoidCallback onCheckChatScroll;
   final VoidCallback onCheckUnlockScroll;
@@ -8773,6 +8888,7 @@ class _QuickMenuSheet extends StatelessWidget {
     required this.onBlockCurrentBot,
     required this.onChatBackground,
     required this.onRestoreDraft,
+    required this.onForgetDraft,
     required this.onReloadScripts,
     required this.onCheckChatScroll,
     required this.onCheckUnlockScroll,
@@ -8868,6 +8984,8 @@ class _QuickMenuSheet extends StatelessWidget {
             ),
           if (isChatPage)
             _QuickMenuItem(icon: Icons.edit_note,label: 'Restore saved draft',onTap: onRestoreDraft),
+          if (isChatPage && androidUi.persistChatDrafts)
+            _QuickMenuItem(icon: Icons.delete_outline,label: 'Forget saved draft',onTap: onForgetDraft),
           if (androidUi.isQuickMenuItemVisible('reinjectScripts'))
           _QuickMenuItem(
             icon: Icons.code,

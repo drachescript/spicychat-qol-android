@@ -292,7 +292,7 @@ class AndroidSettingsScreen extends StatelessWidget {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Allow brief background Cloud Sync'),
-                    subtitle: const Text('When leaving the app, finish due ordinary settings and saved-list sync for up to 25 seconds if Android keeps the WebView alive. No scanner jobs or new WebViews.'),
+                    subtitle: const Text('Finish due ordinary sync for up to 25 seconds if Android keeps the WebView alive. Interrupted work is checked upon reopening. No background scanner jobs or new WebViews.'),
                     value: androidUi.backgroundCloudSync,
                     onChanged: androidUi.setBackgroundCloudSync,
                   ),
@@ -865,9 +865,16 @@ class AndroidSettingsScreen extends StatelessWidget {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Save encrypted chat drafts on this device'),
-                    subtitle: const Text('Requires verified QoL account evidence. Restore manually from the Android menu; no cloud upload. Turning off retains existing encrypted drafts.'),
+                    subtitle: const Text('Requires verified QoL account evidence. No cloud upload. Turning off retains existing encrypted drafts.'),
                     value: androidUi.persistChatDrafts,
                     onChanged: androidUi.setPersistChatDrafts,
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Automatically restore saved chat drafts'),
+                    subtitle: const Text('Only into the empty composer of the exact verified conversation. Never sends a message. You can also restore manually.'),
+                    value: androidUi.autoRestoreChatDrafts,
+                    onChanged: androidUi.persistChatDrafts ? androidUi.setAutoRestoreChatDrafts : null,
                   ),
                   DropdownButtonFormField<String>(
                     initialValue: androidUi.defaultStartPage,

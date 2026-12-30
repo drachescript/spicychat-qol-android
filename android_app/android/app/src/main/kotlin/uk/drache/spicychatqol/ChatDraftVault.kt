@@ -34,6 +34,9 @@ internal class ChatDraftVault(private val context: Context) {
         val dir = File(context.noBackupFilesDir, "chat_drafts_v1")
         check(dir.isDirectory || dir.mkdirs())
         val file = AtomicFile(File(dir, name))
+        // A cleared composer is not a server-confirmed delivery. Suppress
+        // automatic restore but keep the encrypted backup for manual recovery.
+        val suppressed = File(dir, "$name.suppressed")
         return when (request["action"]) {
             "read" -> {
                 if (!file.baseFile.exists() && !File(dir, "$name.bak").exists()) return mapOf("ok" to true, "text" to "")
@@ -44,13 +47,13 @@ internal class ChatDraftVault(private val context: Context) {
                     updateAAD(aad)
                     doFinal(bytes.copyOfRange(12, bytes.size))
                 }
-                try { mapOf("ok" to true, "text" to plain.toString(Charsets.UTF_8)) } finally { plain.fill(0) }
+                try { mapOf("ok" to true, "text" to plain.toString(Charsets.UTF_8), "automaticAllowed" to !suppressed.exists()) } finally { plain.fill(0) }
             }
             "write" -> {
                 val text = request["text"] as? String ?: error("Missing draft")
                 require(text.length in 1..10000)
                 // Refuse new entries at the bound rather than silently discard drafts.
-                require(file.baseFile.exists() || (dir.list()?.size ?: 256) < 256)
+                require(file.baseFile.exists() || (dir.list()?.count { it.matches(Regex("[a-f0-9]{64}")) } ?: 256) < 256)
                 val plain = text.toByteArray(Charsets.UTF_8)
                 val encrypted = try {
                     Cipher.getInstance("AES/GCM/NoPadding").run {
@@ -62,9 +65,17 @@ internal class ChatDraftVault(private val context: Context) {
                 val stream = file.startWrite()
                 try { stream.write(encrypted); file.finishWrite(stream) }
                 catch (e: Exception) { file.failWrite(stream); throw e }
+                // If this fails, retain conservative manual-only restoration.
+                suppressed.delete()
                 mapOf("ok" to true)
             }
-            "clear" -> { file.delete(); mapOf("ok" to true) }
+            "suppress" -> {
+                if (file.baseFile.exists() || File(dir, "$name.bak").exists()) {
+                    check(suppressed.exists() || suppressed.createNewFile())
+                }
+                mapOf("ok" to true)
+            }
+            "clear" -> { file.delete(); suppressed.delete(); mapOf("ok" to true) }
             else -> error("Invalid draft action")
         }
     }

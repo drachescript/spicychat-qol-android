@@ -92,6 +92,28 @@ class AndroidUiService extends ChangeNotifier {
     _backgroundCloudSync = value;
     notifyListeners();
     await _prefs?.setBool('android.ui.backgroundCloudSync', value);
+    if (!value) await _prefs?.remove('android.ui.pendingBackgroundSync');
+  }
+
+  // Durable intent only, not a sync receipt or account credential.
+  int? get pendingBackgroundSync => _prefs?.getInt('android.ui.pendingBackgroundSync');
+  Future<bool> markBackgroundSync(int ticket) async {
+    if (!_backgroundCloudSync) return false;
+    return await _prefs?.setInt('android.ui.pendingBackgroundSync', ticket) ?? false;
+  }
+
+  Future<void> finishBackgroundSync(int ticket) async {
+    if (pendingBackgroundSync == ticket) {
+      await _prefs?.remove('android.ui.pendingBackgroundSync');
+    }
+  }
+
+  bool _autoRestoreChatDrafts = false;
+  bool get autoRestoreChatDrafts => _autoRestoreChatDrafts && _persistChatDrafts;
+  Future<void> setAutoRestoreChatDrafts(bool value) async {
+    _autoRestoreChatDrafts = value;
+    notifyListeners();
+    await _prefs?.setBool('android.ui.autoRestoreChatDrafts', value);
   }
 
   bool _persistChatDrafts = false;
@@ -165,6 +187,7 @@ class AndroidUiService extends ChangeNotifier {
       _restoreSinglePage = _prefs?.getBool('android.ui.restoreSinglePage') ?? true;
       _qolRuntimeEnabled = _prefs?.getBool('android.ui.qolRuntimeEnabled') ?? true;
       _persistChatDrafts = _prefs?.getBool('android.ui.persistChatDrafts') ?? false;
+      _autoRestoreChatDrafts = _prefs?.getBool('android.ui.autoRestoreChatDrafts') ?? false;
       _backgroundCloudSync = _prefs?.getBool('android.ui.backgroundCloudSync') ?? false;
       final saved = _prefs?.getString(_controlsPositionKey);
       if (saved != null && allowedPositions.contains(saved)) {
